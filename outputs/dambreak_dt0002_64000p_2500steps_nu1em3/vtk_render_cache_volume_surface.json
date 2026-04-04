@@ -1,0 +1,15 @@
+{
+  "cache_key": {
+    "snapshot_count": 251,
+    "first_snapshot": "snapshot_00000.npz",
+    "last_snapshot": "snapshot_02500.npz",
+    "first_mtime_ns": 1775233563055723800,
+    "last_mtime_ns": 1775245216096194500
+  },
+  "speed_low": 0.0,
+  "speed_high": 6.077507495880127,
+  "accel_low": 1.3925076723098755,
+  "accel_high": 201.76438903808594,
+  "speed_max": 10.89637279510498,
+  "accel_max": 639.788818359375
+}
