@@ -1,0 +1,592 @@
+from __future__ import annotations
+
+"""PlotOptiX water renderer from particle data.
+
+The liquid bulk is reconstructed into one smooth triangle surface from particle
+positions, while diffuse spray / foam / bubbles stay as particles. PlotOptiX
+does not expose a native SPH fluid surface primitive, so this is the minimal
+representation that gives coherent refraction instead of a cloud of beads.
+"""
+
+import argparse
+import json
+import subprocess
+import sys
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+from vtk.util.numpy_support import vtk_to_numpy
+
+import vtk
+from plotoptix import NpOptiX
+from plotoptix.enums import MaterialType
+from plotoptix.materials import make_material
+
+from render_vtk import (
+    CameraState,
+    DiffuseOptions,
+    DiffuseSimulator,
+    DiffuseState,
+    FluidConfig,
+    classify_whitewater_fast,
+    load_frame_by_step,
+    load_frames,
+    load_frames_until_step,
+)
+
+
+@dataclass(slots=True)
+class PlotOptiXRenderOptions:
+    width: int = 1920
+    height: int = 1080
+    fps: int = 50
+    stride: int = 1
+    max_frames: int = 0
+    accum_frames: int = 16
+    use_denoiser: bool = True
+    surface_dims: tuple[int, int, int] = (300, 200, 200)
+    surface_splat_scale: float = 1.4
+    surface_sigma: float = 1.3
+    surface_iso_ratio: float = 0.22
+    surface_iso_floor: float = 0.03
+    smooth_iterations: int = 35
+    smooth_passband: float = 0.06
+    decimate_reduction: float = 0.18
+    water_attenuation: tuple[float, float, float] = (0.60, 0.78, 1.0)
+    spray_radius_scale: float = 0.12
+    foam_radius_scale: float = 0.22
+    bubble_radius_scale: float = 0.10
+
+
+@dataclass(slots=True)
+class MeshData:
+    vertices: np.ndarray
+    faces: np.ndarray
+    normals: np.ndarray | None
+
+
+def encode_mp4(frame_dir: Path, output_path: Path, fps: int) -> None:
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-framerate",
+        str(fps),
+        "-i",
+        str(frame_dir / "frame_%05d.png"),
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-crf",
+        "17",
+        str(output_path),
+    ]
+    subprocess.run(cmd, check=True)
+
+
+def make_environment_map(width: int = 512, height: int = 256) -> np.ndarray:
+    u = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
+    v = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
+
+    top = np.array([0.92, 0.93, 0.94], dtype=np.float32)
+    bottom = np.array([0.72, 0.74, 0.76], dtype=np.float32)
+    env = bottom[None, None, :] * (1.0 - v[..., None]) + top[None, None, :] * v[..., None]
+    env = np.repeat(env, width, axis=1)
+
+    def add_panel(cx: float, cy: float, sx: float, sy: float, color: tuple[float, float, float], strength: float) -> None:
+        du = np.minimum(np.abs(u - cx), 1.0 - np.abs(u - cx))
+        dv = np.abs(v - cy)
+        panel = np.exp(-0.5 * ((du / sx) ** 2 + (dv / sy) ** 2)).astype(np.float32)
+        env[:] += strength * panel[..., None] * np.asarray(color, dtype=np.float32)
+
+    add_panel(0.70, 0.18, 0.028, 0.08, (1.0, 0.99, 0.97), 1.55)
+    add_panel(0.53, 0.14, 0.040, 0.055, (1.0, 1.0, 1.0), 1.05)
+    add_panel(0.18, 0.32, 0.055, 0.10, (0.92, 0.96, 1.0), 0.16)
+
+    rgba = np.ones((height, width, 4), dtype=np.float32)
+    rgba[..., :3] = np.clip(env, 0.0, 6.0)
+    return rgba
+
+
+def make_domain_box_graph(domain_min: np.ndarray, domain_max: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    x0, y0, z0 = (float(v) for v in domain_min)
+    x1, y1, z1 = (float(v) for v in domain_max)
+    vertices = np.asarray(
+        [
+            [x0, y0, z0],
+            [x1, y0, z0],
+            [x1, y1, z0],
+            [x0, y1, z0],
+            [x0, y0, z1],
+            [x1, y0, z1],
+            [x1, y1, z1],
+            [x0, y1, z1],
+        ],
+        dtype=np.float32,
+    )
+    edges = np.asarray(
+        [
+            [0, 1], [1, 2], [2, 3], [3, 0],
+            [4, 5], [5, 6], [6, 7], [7, 4],
+            [0, 4], [1, 5], [2, 6], [3, 7],
+        ],
+        dtype=np.int32,
+    )
+    return vertices, edges
+
+
+class ParticleSurfaceExtractor:
+    def __init__(self, config: FluidConfig, options: PlotOptiXRenderOptions) -> None:
+        self.config = config
+        self.options = options
+        self.points = np.empty((0, 3), dtype=np.float32)
+        pad = config.particle_diameter * options.surface_splat_scale * 2.0
+        base_dims = np.asarray(options.surface_dims, dtype=np.int32)
+        base_span = config.domain_max - config.domain_min
+        self.model_min = (config.domain_min - pad).astype(np.float32)
+        self.model_max = (config.domain_max + pad).astype(np.float32)
+        padded_span = self.model_max - self.model_min
+        voxel_size = base_span / np.maximum(base_dims - 1, 1)
+        padded_dims = np.ceil(padded_span / voxel_size).astype(np.int32) + 1
+        self.sample_dims = tuple(int(v) for v in np.maximum(padded_dims, 8))
+
+        self.source = vtk.vtkProgrammableSource()
+        self.source.SetExecuteMethod(self._execute)
+
+        self.splatter = vtk.vtkGaussianSplatter()
+        self.splatter.SetInputConnection(self.source.GetOutputPort())
+        self.splatter.SetRadius(config.particle_diameter * options.surface_splat_scale)
+        self.splatter.SetExponentFactor(-10.0)
+        self.splatter.ScalarWarpingOff()
+        self.splatter.SetSampleDimensions(*self.sample_dims)
+        self.splatter.SetModelBounds(
+            float(self.model_min[0]),
+            float(self.model_max[0]),
+            float(self.model_min[1]),
+            float(self.model_max[1]),
+            float(self.model_min[2]),
+            float(self.model_max[2]),
+        )
+
+        self.blur = vtk.vtkImageGaussianSmooth()
+        self.blur.SetInputConnection(self.splatter.GetOutputPort())
+        self.blur.SetStandardDeviations(
+            options.surface_sigma,
+            options.surface_sigma,
+            options.surface_sigma,
+        )
+        self.blur.SetRadiusFactors(2.5, 2.5, 2.5)
+
+        self.contour = vtk.vtkFlyingEdges3D()
+        self.contour.SetInputConnection(self.blur.GetOutputPort())
+        self.contour.SetValue(0, options.surface_iso_floor)
+
+        self.connectivity = vtk.vtkConnectivityFilter()
+        self.connectivity.SetInputConnection(self.contour.GetOutputPort())
+        self.connectivity.SetExtractionModeToLargestRegion()
+
+        self.triangles = vtk.vtkTriangleFilter()
+        self.triangles.SetInputConnection(self.connectivity.GetOutputPort())
+
+        self.clean = vtk.vtkCleanPolyData()
+        self.clean.SetInputConnection(self.triangles.GetOutputPort())
+
+        self.smooth = vtk.vtkWindowedSincPolyDataFilter()
+        self.smooth.SetInputConnection(self.clean.GetOutputPort())
+        self.smooth.SetNumberOfIterations(options.smooth_iterations)
+        self.smooth.BoundarySmoothingOn()
+        self.smooth.FeatureEdgeSmoothingOff()
+        self.smooth.SetPassBand(options.smooth_passband)
+        self.smooth.NonManifoldSmoothingOn()
+        self.smooth.NormalizeCoordinatesOn()
+
+        self.decimate = vtk.vtkQuadricDecimation()
+        self.decimate.SetInputConnection(self.smooth.GetOutputPort())
+        self.decimate.SetTargetReduction(options.decimate_reduction)
+
+        self.normals = vtk.vtkPolyDataNormals()
+        self.normals.SetInputConnection(self.decimate.GetOutputPort())
+        self.normals.SetFeatureAngle(80.0)
+        self.normals.ConsistencyOn()
+        self.normals.SplittingOff()
+        self.normals.AutoOrientNormalsOn()
+
+    def _execute(self) -> None:
+        output = self.source.GetPolyDataOutput()
+        vtk_points = vtk.vtkPoints()
+        if self.points.shape[0] > 0:
+            vtk_points.SetData(vtk.util.numpy_support.numpy_to_vtk(self.points, deep=True))
+        output.SetPoints(vtk_points)
+
+    def extract(self, points: np.ndarray) -> MeshData:
+        self.points = np.ascontiguousarray(points.astype(np.float32, copy=False))
+        self.source.Modified()
+
+        self.blur.Update()
+        scalars = self.blur.GetOutput().GetPointData().GetScalars()
+        if scalars is None:
+            raise RuntimeError("Surface field has no scalars.")
+        peak = max(float(scalars.GetRange()[1]), 1.0e-6)
+        iso = max(self.options.surface_iso_floor, self.options.surface_iso_ratio * peak)
+        self.contour.SetValue(0, iso)
+
+        self.normals.Update()
+        poly = self.normals.GetOutput()
+        if poly.GetNumberOfPoints() == 0 or poly.GetNumberOfPolys() == 0:
+            raise RuntimeError("Extracted surface mesh is empty.")
+
+        vertices = vtk_to_numpy(poly.GetPoints().GetData()).astype(np.float32, copy=False)
+        faces = vtk_to_numpy(poly.GetPolys().GetConnectivityArray()).astype(np.int32, copy=False).reshape(-1, 3)
+        vtk_normals = poly.GetPointData().GetNormals()
+        normals = None
+        if vtk_normals is not None:
+            normals = vtk_to_numpy(vtk_normals).astype(np.float32, copy=False)
+        return MeshData(vertices=vertices, faces=faces, normals=normals)
+
+
+class PlotOptiXRenderer:
+    def __init__(self, config: FluidConfig, camera: CameraState, options: PlotOptiXRenderOptions) -> None:
+        self.config = config
+        self.options = options
+        self._done = threading.Event()
+        self._started = False
+        self._mesh_ready = False
+        self.rt = NpOptiX(
+            on_rt_accum_done=self._on_accum_done,
+            width=options.width,
+            height=options.height,
+            log_level="WARN",
+        )
+        self._configure_scene(camera)
+
+    def _on_accum_done(self, _rt: NpOptiX) -> None:
+        self._done.set()
+
+    def _configure_scene(self, camera: CameraState) -> None:
+        rt = self.rt
+        rt.set_param(
+            min_accumulation_step=self.options.accum_frames,
+            max_accumulation_frames=self.options.accum_frames,
+            light_shading="Soft",
+        )
+        rt.set_uint("path_seg_range", 8, 16)
+        rt.set_float("tonemap_exposure", 1.10)
+        rt.set_float("tonemap_gamma", 2.2)
+        if self.options.use_denoiser:
+            rt.set_float("denoiser_blend", 0.01)
+            try:
+                rt.add_postproc("Denoiser")
+            except Exception:
+                rt.add_postproc("Gamma")
+        else:
+            # PlotOptiX denoiser aborts on shutdown in the current environment.
+            rt.add_postproc("Gamma")
+
+        rt.set_background_mode("TextureEnvironment")
+        rt.set_background(make_environment_map())
+        rt.set_ambient([0.0, 0.0, 0.0])
+
+        water = make_material(
+            MaterialType.Transmissive,
+            color=[1.15, 1.85, 4.1, 1.0],
+            roughness=0.0012,
+            refraction_index=1.34,
+            albedo_color=[1.0, 1.0, 1.0],
+            subsurface_color=[1.0, 1.0, 1.0],
+            radiation_length=0.0,
+            light_emission=0.0,
+        )
+        rt.setup_material("water", water)
+        box_wire = make_material(
+            MaterialType.Reflective,
+            color=[0.95, 0.97, 1.0, 1.0],
+            roughness=0.01,
+            specular=0.9,
+            albedo_color=[1.0, 1.0, 1.0],
+        )
+        rt.setup_material("box_wire", box_wire)
+
+        span = self.config.domain_max - self.config.domain_min
+        floor_y = float(self.config.domain_min[1]) - 0.005 * float(span[1])
+        wall_height = 2.35 * float(span[1])
+        x_pad = 1.55 * float(span[0])
+        z_front_pad = 1.45 * float(span[2])
+        z_back_pad = 1.35 * float(span[2])
+        floor_pos = [
+            float(self.config.domain_min[0] - x_pad),
+            floor_y,
+            float(self.config.domain_min[2] - z_back_pad),
+        ]
+        floor_u = [float(span[0] + 2.0 * x_pad), 0.0, 0.0]
+        floor_v = [0.0, 0.0, float(span[2] + z_front_pad + z_back_pad)]
+        rt.set_data("floor", geom="Parallelograms", pos=[floor_pos], u=floor_u, v=floor_v, c=[0.88, 0.89, 0.90])
+
+        back_wall_pos = [
+            float(self.config.domain_min[0] - x_pad),
+            floor_y,
+            float(self.config.domain_min[2] - z_back_pad),
+        ]
+        back_wall_u = [float(span[0] + 2.0 * x_pad), 0.0, 0.0]
+        back_wall_v = [0.0, wall_height, 0.0]
+        rt.set_data("back_wall", geom="Parallelograms", pos=[back_wall_pos], u=back_wall_u, v=back_wall_v, c=[0.78, 0.80, 0.83])
+
+        side_wall_pos = [
+            float(self.config.domain_max[0] + x_pad),
+            floor_y,
+            float(self.config.domain_min[2] - z_back_pad),
+        ]
+        side_wall_u = [0.0, 0.0, float(span[2] + z_front_pad + z_back_pad)]
+        side_wall_v = [0.0, wall_height, 0.0]
+        rt.set_data("side_wall", geom="Parallelograms", pos=[side_wall_pos], u=side_wall_u, v=side_wall_v, c=[0.74, 0.76, 0.80])
+
+        box_vertices, box_edges = make_domain_box_graph(self.config.domain_min, self.config.domain_max)
+        box_radius = np.asarray([0.0046 * float(np.max(span))], dtype=np.float32)
+        rt.set_graph("domain_box", pos=box_vertices, edges=box_edges, r=box_radius, c=[0.88, 0.92, 0.98], mat="box_wire")
+
+        rt.setup_light(
+            "key",
+            light_type="Parallelogram",
+            pos=[
+                float(self.config.domain_min[0] + 0.66 * span[0]),
+                float(self.config.domain_max[1] + 0.36 * span[1]),
+                float(self.config.domain_max[2] + 0.10 * span[2]),
+            ],
+            u=[float(0.10 * span[0]), 0.0, 0.0],
+            v=[0.0, 0.0, float(0.10 * span[2])],
+            color=[88.0, 84.0, 78.0],
+            in_geometry=False,
+        )
+        rt.setup_light(
+            "fill",
+            light_type="Parallelogram",
+            pos=[
+                float(self.config.domain_max[0] + 0.50 * span[0]),
+                float(self.config.domain_max[1] + 0.25 * span[1]),
+                float(self.config.domain_min[2] + 0.86 * span[2]),
+            ],
+            u=[0.0, float(-0.85 * span[1]), 0.0],
+            v=[0.0, 0.0, float(-0.80 * span[2])],
+            color=[1.8, 1.95, 2.35],
+            in_geometry=False,
+        )
+        rt.setup_light(
+            "rim",
+            light_type="Parallelogram",
+            pos=[
+                float(self.config.domain_min[0] - 0.18 * span[0]),
+                float(self.config.domain_max[1] + 0.40 * span[1]),
+                float(self.config.domain_min[2] - 0.20 * span[2]),
+            ],
+            u=[float(0.55 * span[0]), 0.0, 0.0],
+            v=[0.0, float(-0.55 * span[1]), 0.0],
+            color=[0.22, 0.26, 0.34],
+            in_geometry=False,
+        )
+
+        rt.setup_camera(
+            "cam1",
+            eye=list(camera.position),
+            target=list(camera.focal_point),
+            up=list(camera.view_up),
+            fov=26.0,
+            make_current=True,
+        )
+
+    @staticmethod
+    def _particle_payload(points: np.ndarray) -> np.ndarray:
+        if points.shape[0] == 0:
+            return np.asarray([[1.0e6, 1.0e6, 1.0e6]], dtype=np.float32)
+        return np.ascontiguousarray(points.astype(np.float32, copy=False))
+
+    def update(self, mesh: MeshData, diffuse: DiffuseState) -> None:
+        self._done.clear()
+        if not self._mesh_ready:
+            self.rt.set_mesh(
+                "water_surface",
+                mesh.vertices,
+                mesh.faces,
+                c=np.asarray(self.options.water_attenuation, dtype=np.float32),
+                normals=mesh.normals,
+                mat="water",
+            )
+            self._set_or_create_diffuse(diffuse, create=True)
+            self.rt.start()
+            self._mesh_ready = True
+            self._started = True
+            return
+
+        self.rt.update_mesh(
+            "water_surface",
+            pos=mesh.vertices,
+            faces=mesh.faces,
+            normals=mesh.normals,
+            c=np.asarray(self.options.water_attenuation, dtype=np.float32),
+        )
+        self._set_or_create_diffuse(diffuse, create=False)
+
+    def _set_or_create_diffuse(self, diffuse: DiffuseState, create: bool) -> None:
+        spray = self._particle_payload(diffuse.positions[diffuse.kinds == 0])
+        foam = self._particle_payload(diffuse.positions[diffuse.kinds == 1])
+        bubbles = self._particle_payload(diffuse.positions[diffuse.kinds == 2])
+
+        spray_radius = np.asarray([self.config.particle_radius * self.options.spray_radius_scale], dtype=np.float32)
+        foam_radius = np.asarray([self.config.particle_radius * self.options.foam_radius_scale], dtype=np.float32)
+        bubble_radius = np.asarray([self.config.particle_radius * self.options.bubble_radius_scale], dtype=np.float32)
+
+        if create:
+            self.rt.set_data("spray", pos=spray, r=spray_radius, geom="ParticleSetConstSize", c=[0.92, 0.96, 1.0])
+            self.rt.set_data("foam", pos=foam, r=foam_radius, geom="ParticleSetConstSize", c=[0.98, 0.99, 1.0])
+            self.rt.set_data("bubbles", pos=bubbles, r=bubble_radius, geom="ParticleSetConstSize", c=[0.84, 0.92, 1.0], mat="water")
+            return
+
+        self.rt.update_data("spray", pos=spray, r=spray_radius, c=[0.92, 0.96, 1.0])
+        self.rt.update_data("foam", pos=foam, r=foam_radius, c=[0.98, 0.99, 1.0])
+        self.rt.update_data("bubbles", pos=bubbles, r=bubble_radius, c=[0.84, 0.92, 1.0], mat="water")
+
+    def render_png(self, output_path: Path, timeout_s: float = 120.0) -> None:
+        if not self._started:
+            raise RuntimeError("Renderer has not started.")
+        if not self._done.wait(timeout_s):
+            raise RuntimeError(f"Timed out waiting for PlotOptiX to finish {self.options.accum_frames} accumulation frames.")
+        self.rt.save_image(str(output_path))
+
+    def close(self) -> None:
+        if self._started:
+            self.rt.close()
+
+    def close_without_destroy(self) -> None:
+        if not self._started:
+            return
+        with self.rt._padlock:
+            self.rt._is_scene_created = False
+            self.rt._is_started = False
+            self.rt._optix.stop_rt()
+            self.rt._is_closed = True
+        self.rt.join(timeout=5.0)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="PlotOptiX water renderer using particle-based surface reconstruction.")
+    parser.add_argument("--input-dir", type=Path, default=Path("outputs/dambreak_dt0002_64000p_2500steps_nu1em3"))
+    parser.add_argument("--camera-json", type=Path, default=Path("outputs/render_test_camera.json"))
+    parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument("--width", type=int, default=1920)
+    parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--fps", type=int, default=50)
+    parser.add_argument("--stride", type=int, default=1)
+    parser.add_argument("--max-frames", type=int, default=0)
+    parser.add_argument("--step", type=int, default=None, help="Render a single snapshot step, e.g. 500")
+    parser.add_argument("--diffuse-mode", choices=("fast", "temporal", "none"), default="fast")
+    parser.add_argument("--spp", type=int, default=24, help="Accumulation frames per rendered frame.")
+    parser.add_argument("--no-denoiser", action="store_true")
+    parser.add_argument("--no-video", action="store_true")
+    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--success-marker", type=Path, default=None, help=argparse.SUPPRESS)
+    return parser.parse_args()
+
+
+def compute_output_paths(args: argparse.Namespace) -> tuple[Path, Path]:
+    output_dir = args.output_dir or (args.input_dir / "plotoptix_render")
+    frame_dir = output_dir / "frames"
+    return output_dir, frame_dir
+
+
+def run_parent_worker(args: argparse.Namespace) -> None:
+    output_dir, _ = compute_output_paths(args)
+    marker = output_dir / ".plotoptix_worker_success.json"
+    if marker.exists():
+        marker.unlink()
+
+    cmd = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--worker", "--success-marker", str(marker)]
+    result = subprocess.run(cmd)
+    if result.returncode == 0:
+        if marker.exists():
+            marker.unlink()
+        return
+    if marker.exists():
+        marker.unlink()
+        return
+    raise subprocess.CalledProcessError(result.returncode, cmd)
+
+
+def run_render(args: argparse.Namespace) -> None:
+    config = FluidConfig.from_json(args.input_dir / "config.json")
+    camera = CameraState.from_json(args.camera_json)
+    render_options = PlotOptiXRenderOptions(
+        width=args.width,
+        height=args.height,
+        fps=args.fps,
+        stride=args.stride,
+        max_frames=args.max_frames,
+        accum_frames=args.spp,
+        use_denoiser=not args.no_denoiser,
+    )
+    diffuse_options = DiffuseOptions(frame_dt=1.0 / args.fps)
+
+    output_dir, frame_dir = compute_output_paths(args)
+    frame_dir.mkdir(parents=True, exist_ok=True)
+
+    write_only_last = args.step is not None
+    if args.step is not None:
+        if args.diffuse_mode == "temporal":
+            frames = load_frames_until_step(args.input_dir, args.step)
+        else:
+            frames = [load_frame_by_step(args.input_dir, args.step)]
+    else:
+        frames = load_frames(args.input_dir, args.stride, args.max_frames)
+
+    simulator = DiffuseSimulator(config, diffuse_options) if args.diffuse_mode == "temporal" else None
+    extractor = ParticleSurfaceExtractor(config, render_options)
+    renderer = PlotOptiXRenderer(config, camera, render_options)
+
+    try:
+        for frame_idx, frame in enumerate(frames):
+            if args.diffuse_mode == "temporal":
+                assert simulator is not None
+                surface_positions, diffuse = frame.positions, simulator.step(frame)
+            elif args.diffuse_mode == "fast":
+                surface_positions, diffuse = classify_whitewater_fast(frame, config)
+            else:
+                surface_positions, diffuse = frame.positions, DiffuseState()
+
+            mesh = extractor.extract(surface_positions)
+            renderer.update(mesh, diffuse)
+
+            should_write = (not write_only_last) or (frame_idx == len(frames) - 1)
+            if should_write:
+                output_name = f"frame_{frame.step:05d}.png" if write_only_last else f"frame_{frame_idx:05d}.png"
+                renderer.render_png(frame_dir / output_name)
+
+            print(
+                f"frame={frame_idx + 1}/{len(frames)} step={frame.step} "
+                f"surface={surface_positions.shape[0]} diffuse={diffuse.positions.shape[0]} "
+                f"verts={mesh.vertices.shape[0]} faces={mesh.faces.shape[0]} mode={args.diffuse_mode}"
+            )
+    finally:
+        if render_options.use_denoiser:
+            renderer.close_without_destroy()
+        else:
+            renderer.close()
+
+    if (not args.no_video) and (not write_only_last):
+        encode_mp4(frame_dir, output_dir / f"{args.input_dir.name}_plotoptix_diffuse.mp4", args.fps)
+
+    if args.success_marker is not None:
+        args.success_marker.write_text(json.dumps({"ok": True}))
+
+
+def main() -> None:
+    args = parse_args()
+    if args.worker:
+        run_render(args)
+        return
+    if not args.no_denoiser:
+        run_parent_worker(args)
+        return
+    run_render(args)
+
+
+if __name__ == "__main__":
+    main()
