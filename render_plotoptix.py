@@ -13,6 +13,7 @@ import json
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -39,21 +40,24 @@ from render_vtk import (
 
 @dataclass(slots=True)
 class PlotOptiXRenderOptions:
-    width: int = 1920
-    height: int = 1080
-    fps: int = 50
+    width: int = 1600
+    height: int = 900
+    fps: int = 30
     stride: int = 1
     max_frames: int = 0
-    accum_frames: int = 16
+    accum_frames: int = 12
     use_denoiser: bool = True
-    surface_dims: tuple[int, int, int] = (300, 200, 200)
-    surface_splat_scale: float = 1.4
-    surface_sigma: float = 1.3
+    surface_dims: tuple[int, int, int] = (280, 160, 160)
+    surface_splat_scale: float = 1.48
+    surface_sigma: float = 1.7
     surface_iso_ratio: float = 0.22
     surface_iso_floor: float = 0.03
-    smooth_iterations: int = 35
-    smooth_passband: float = 0.06
-    decimate_reduction: float = 0.18
+    field_diffusion_iterations: int = 12
+    field_diffusion_factor: float = 0.16
+    field_diffusion_threshold: float = 1.4
+    laplacian_iterations: int = 10
+    laplacian_relaxation: float = 0.12
+    decimate_reduction: float = 0.03
     water_attenuation: tuple[float, float, float] = (0.60, 0.78, 1.0)
     spray_radius_scale: float = 0.12
     foam_radius_scale: float = 0.22
@@ -179,8 +183,17 @@ class ParticleSurfaceExtractor:
         )
         self.blur.SetRadiusFactors(2.5, 2.5, 2.5)
 
+        self.diffusion = vtk.vtkImageAnisotropicDiffusion3D()
+        self.diffusion.SetInputConnection(self.blur.GetOutputPort())
+        self.diffusion.SetNumberOfIterations(options.field_diffusion_iterations)
+        self.diffusion.SetDiffusionFactor(options.field_diffusion_factor)
+        self.diffusion.SetDiffusionThreshold(options.field_diffusion_threshold)
+        self.diffusion.SetFaces(1)
+        self.diffusion.SetEdges(1)
+        self.diffusion.SetCorners(1)
+
         self.contour = vtk.vtkFlyingEdges3D()
-        self.contour.SetInputConnection(self.blur.GetOutputPort())
+        self.contour.SetInputConnection(self.diffusion.GetOutputPort())
         self.contour.SetValue(0, options.surface_iso_floor)
 
         self.connectivity = vtk.vtkConnectivityFilter()
@@ -193,17 +206,16 @@ class ParticleSurfaceExtractor:
         self.clean = vtk.vtkCleanPolyData()
         self.clean.SetInputConnection(self.triangles.GetOutputPort())
 
-        self.smooth = vtk.vtkWindowedSincPolyDataFilter()
-        self.smooth.SetInputConnection(self.clean.GetOutputPort())
-        self.smooth.SetNumberOfIterations(options.smooth_iterations)
-        self.smooth.BoundarySmoothingOn()
-        self.smooth.FeatureEdgeSmoothingOff()
-        self.smooth.SetPassBand(options.smooth_passband)
-        self.smooth.NonManifoldSmoothingOn()
-        self.smooth.NormalizeCoordinatesOn()
+        self.laplacian = vtk.vtkSmoothPolyDataFilter()
+        self.laplacian.SetInputConnection(self.clean.GetOutputPort())
+        self.laplacian.SetNumberOfIterations(options.laplacian_iterations)
+        self.laplacian.SetRelaxationFactor(options.laplacian_relaxation)
+        self.laplacian.SetConvergence(0.0)
+        self.laplacian.BoundarySmoothingOn()
+        self.laplacian.FeatureEdgeSmoothingOff()
 
         self.decimate = vtk.vtkQuadricDecimation()
-        self.decimate.SetInputConnection(self.smooth.GetOutputPort())
+        self.decimate.SetInputConnection(self.laplacian.GetOutputPort())
         self.decimate.SetTargetReduction(options.decimate_reduction)
 
         self.normals = vtk.vtkPolyDataNormals()
@@ -224,8 +236,8 @@ class ParticleSurfaceExtractor:
         self.points = np.ascontiguousarray(points.astype(np.float32, copy=False))
         self.source.Modified()
 
-        self.blur.Update()
-        scalars = self.blur.GetOutput().GetPointData().GetScalars()
+        self.diffusion.Update()
+        scalars = self.diffusion.GetOutput().GetPointData().GetScalars()
         if scalars is None:
             raise RuntimeError("Surface field has no scalars.")
         peak = max(float(scalars.GetRange()[1]), 1.0e-6)
@@ -479,7 +491,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-frames", type=int, default=0)
     parser.add_argument("--step", type=int, default=None, help="Render a single snapshot step, e.g. 500")
     parser.add_argument("--diffuse-mode", choices=("fast", "temporal", "none"), default="fast")
-    parser.add_argument("--spp", type=int, default=24, help="Accumulation frames per rendered frame.")
+    parser.add_argument("--spp", type=int, default=12, help="Accumulation frames per rendered frame.")
     parser.add_argument("--no-denoiser", action="store_true")
     parser.add_argument("--no-video", action="store_true")
     parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
@@ -512,6 +524,7 @@ def run_parent_worker(args: argparse.Namespace) -> None:
 
 
 def run_render(args: argparse.Namespace) -> None:
+    run_t0 = time.perf_counter()
     config = FluidConfig.from_json(args.input_dir / "config.json")
     camera = CameraState.from_json(args.camera_json)
     render_options = PlotOptiXRenderOptions(
@@ -543,6 +556,9 @@ def run_render(args: argparse.Namespace) -> None:
 
     try:
         for frame_idx, frame in enumerate(frames):
+            frame_t0 = time.perf_counter()
+
+            classify_t0 = time.perf_counter()
             if args.diffuse_mode == "temporal":
                 assert simulator is not None
                 surface_positions, diffuse = frame.positions, simulator.step(frame)
@@ -550,19 +566,33 @@ def run_render(args: argparse.Namespace) -> None:
                 surface_positions, diffuse = classify_whitewater_fast(frame, config)
             else:
                 surface_positions, diffuse = frame.positions, DiffuseState()
+            classify_dt = time.perf_counter() - classify_t0
 
+            extract_t0 = time.perf_counter()
             mesh = extractor.extract(surface_positions)
-            renderer.update(mesh, diffuse)
+            extract_dt = time.perf_counter() - extract_t0
 
+            update_t0 = time.perf_counter()
+            renderer.update(mesh, diffuse)
+            update_dt = time.perf_counter() - update_t0
+
+            render_dt = 0.0
             should_write = (not write_only_last) or (frame_idx == len(frames) - 1)
             if should_write:
                 output_name = f"frame_{frame.step:05d}.png" if write_only_last else f"frame_{frame_idx:05d}.png"
+                render_t0 = time.perf_counter()
                 renderer.render_png(frame_dir / output_name)
+                render_dt = time.perf_counter() - render_t0
+
+            frame_dt = time.perf_counter() - frame_t0
 
             print(
                 f"frame={frame_idx + 1}/{len(frames)} step={frame.step} "
                 f"surface={surface_positions.shape[0]} diffuse={diffuse.positions.shape[0]} "
-                f"verts={mesh.vertices.shape[0]} faces={mesh.faces.shape[0]} mode={args.diffuse_mode}"
+                f"verts={mesh.vertices.shape[0]} faces={mesh.faces.shape[0]} mode={args.diffuse_mode} "
+                f"classify_s={classify_dt:.3f} extract_s={extract_dt:.3f} "
+                f"update_s={update_dt:.3f} render_s={render_dt:.3f} total_s={frame_dt:.3f}",
+                flush=True,
             )
     finally:
         if render_options.use_denoiser:
@@ -571,10 +601,13 @@ def run_render(args: argparse.Namespace) -> None:
             renderer.close()
 
     if (not args.no_video) and (not write_only_last):
+        encode_t0 = time.perf_counter()
         encode_mp4(frame_dir, output_dir / f"{args.input_dir.name}_plotoptix_diffuse.mp4", args.fps)
+        print(f"encode_s={time.perf_counter() - encode_t0:.3f}", flush=True)
 
     if args.success_marker is not None:
         args.success_marker.write_text(json.dumps({"ok": True}))
+    print(f"run_total_s={time.perf_counter() - run_t0:.3f}", flush=True)
 
 
 def main() -> None:
