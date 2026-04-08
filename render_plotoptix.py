@@ -21,9 +21,6 @@ import numpy as np
 from vtk.util.numpy_support import vtk_to_numpy
 
 import vtk
-from plotoptix import NpOptiX
-from plotoptix.enums import MaterialType
-from plotoptix.materials import make_material
 
 from render_vtk import (
     CameraState,
@@ -52,12 +49,12 @@ class PlotOptiXRenderOptions:
     surface_sigma: float = 1.7
     surface_iso_ratio: float = 0.22
     surface_iso_floor: float = 0.03
-    field_diffusion_iterations: int = 12
+    field_diffusion_iterations: int = 0
     field_diffusion_factor: float = 0.16
     field_diffusion_threshold: float = 1.4
-    laplacian_iterations: int = 10
-    laplacian_relaxation: float = 0.12
-    decimate_reduction: float = 0.03
+    laplacian_iterations: int = 1
+    laplacian_relaxation: float = 0.15
+    decimate_reduction: float = 0.00
     water_attenuation: tuple[float, float, float] = (0.60, 0.78, 1.0)
     spray_radius_scale: float = 0.12
     foam_radius_scale: float = 0.22
@@ -260,6 +257,8 @@ class ParticleSurfaceExtractor:
 
 class PlotOptiXRenderer:
     def __init__(self, config: FluidConfig, camera: CameraState, options: PlotOptiXRenderOptions) -> None:
+        from plotoptix import NpOptiX
+
         self.config = config
         self.options = options
         self._done = threading.Event()
@@ -277,6 +276,9 @@ class PlotOptiXRenderer:
         self._done.set()
 
     def _configure_scene(self, camera: CameraState) -> None:
+        from plotoptix.enums import MaterialType
+        from plotoptix.materials import make_material
+
         rt = self.rt
         rt.set_param(
             min_accumulation_step=self.options.accum_frames,
