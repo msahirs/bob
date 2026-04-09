@@ -1,0 +1,41 @@
+{
+  "steps": 30,
+  "particles": 72000,
+  "boundary_particles": 45392,
+  "init_s": 35.730256999999256,
+  "run_30_s": 68.47387999999592,
+  "avg_step_s": 2.2824626666665306,
+  "min_step_s": 2.107648100000006,
+  "max_step_s": 2.819533500000034,
+  "first5_step_s": [
+    2.3407869999991817,
+    2.472517499998503,
+    2.180426399998396,
+    2.2734001999997417,
+    2.2122683999987203
+  ],
+  "last5_step_s": [
+    2.2110526000014943,
+    2.21434120000049,
+    2.23842920000061,
+    2.182183899998563,
+    2.107648100000006
+  ],
+  "last_step_stats": {
+    "pressure_iterations": 2.0,
+    "divergence_iterations": 1.0,
+    "max_velocity": 0.9448932584934494,
+    "elapsed_s": 2.1067860999992263,
+    "dt_used": 0.002,
+    "dt_next": 0.002,
+    "pressure_residual_final": 0.9080185120644017,
+    "pressure_actual_error": 0.8357497240307693,
+    "pressure_actual_percent": 0.08357497240307693,
+    "pressure_eta": 1.0,
+    "divergence_residual_final": 687.5415846267083,
+    "divergence_actual_error": 653.7435976824415,
+    "divergence_actual_density_delta": 1.307487195364883,
+    "divergence_actual_percent": 0.13074871953648828,
+    "divergence_eta": 1000.0
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "domain_min": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "domain_max": [
+    1.61,
+    0.7175,
+    0.7175
+  ],
+  "fluid_min": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "fluid_max": [
+    0.805,
+    0.7175,
+    0.7175
+  ],
+  "dam_break_fill_axis": 0,
+  "particle_diameter": 0.0175,
+  "sampling_spacing": null,
+  "fluid_block_mode": 0,
+  "boundary_sampling_mode": 0,
+  "boundary_sample_distance": null,
+  "boundary_poisson_trials": 10,
+  "boundary_poisson_distance_norm": 1,
+  "boundary_sampling_seed": 12345,
+  "boundary_cache_dir": ".cache/dfsph_boundaries",
+  "neighbor_search_backend": "kdtree",
+  "support_radius": 0.035,
+  "density0": 1000.0,
+  "dt": 0.002,
+  "gravity": [
+    0.0,
+    -9.81,
+    0.0
+  ],
+  "viscosity": 1e-06,
+  "boundary_viscosity": 1e-06,
+  "max_pressure_iterations": 32,
+  "max_divergence_iterations": 32,
+  "min_pressure_iterations": 2,
+  "min_divergence_iterations": 1,
+  "max_density_error_percent": 0.1,
+  "max_divergence_error_percent": 0.2,
+  "jacobi_omega": 0.5,
+  "enable_pressure_warmstart": true,
+  "enable_divergence_warmstart": true,
+  "cfl_factor": 0.5,
+  "cfl_min_time_step_size": 0.002,
+  "cfl_max_time_step_size": 0.002,
+  "output_dir": "outputs\\dambreak_numpy_testing",
+  "resolved_particle_count": 72000
+}

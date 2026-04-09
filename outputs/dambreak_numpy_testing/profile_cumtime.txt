@@ -1,0 +1,48 @@
+         33734 function calls in 67.399 seconds
+
+   Ordered by: cumulative time
+   List reduced from 166 to 40 due to restriction <40>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.010    0.010   67.399   67.399 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:774(run)
+       30    0.157    0.005   67.389    2.246 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:705(step)
+       30    0.044    0.001   24.375    0.812 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:406(_find_neighbors)
+       30    6.647    0.222   24.331    0.811 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:393(_find_neighbors_kdtree)
+       30    0.409    0.014   20.017    0.667 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:659(_pressure_solve)
+       30    2.484    0.083   17.498    0.583 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:412(_precompute_neighbor_data)
+       90    7.437    0.083   17.359    0.193 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:599(_compute_pressure_accel_and_aij_pj)
+      570    0.005    0.000   15.633    0.027 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\fromnumeric.py:48(_wrapfunc)
+       30    0.314    0.010   14.278    0.476 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:621(_divergence_solve)
+      180    4.768    0.026   13.945    0.077 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:291(_reduce_fluid_vector_antisymmetric)
+      450    0.004    0.000   12.753    0.028 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\fromnumeric.py:106(take)
+      450   12.744    0.028   12.744    0.028 {method 'take' of 'numpy.ndarray' objects}
+      120    5.985    0.050    9.680    0.081 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:566(_compute_density_change)
+       30    3.660    0.122    7.658    0.255 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\viscosity.py:16(apply_standard_viscosity)
+       60    6.725    0.112    7.099    0.118 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\kernels.py:82(cubic_kernel_gradient_and_value_array)
+       60    1.900    0.032    6.511    0.109 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:577(_compute_pressure_accel)
+      270    0.105    0.000    6.378    0.024 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:280(_reduce_fluid_scalar_symmetric)
+       30    1.044    0.035    4.038    0.135 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:52(_build_pair_incidence)
+       60    3.669    0.061    3.669    0.061 {method 'at' of 'numpy.ufunc' objects}
+       30    0.000    0.000    2.828    0.094 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\fromnumeric.py:1100(argsort)
+       30    2.827    0.094    2.827    0.094 {method 'argsort' of 'numpy.ndarray' objects}
+      540    2.620    0.005    2.620    0.005 {method 'reduceat' of 'numpy.ufunc' objects}
+      600    0.003    0.000    2.223    0.004 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\einsumfunc.py:1244(einsum)
+      600    2.220    0.004    2.220    0.004 {built-in method numpy._core._multiarray_umath.c_einsum}
+       30    0.007    0.000    0.683    0.023 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:542(_compute_densities)
+      390    0.296    0.001    0.297    0.001 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\numeric.py:97(zeros_like)
+       30    0.002    0.000    0.245    0.008 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:84(_pack_pairs_by_owner)
+      960    0.241    0.000    0.241    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+      660    0.201    0.000    0.201    0.000 {method 'fill' of 'numpy.ndarray' objects}
+       30    0.001    0.000    0.189    0.006 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\scipy\sparse\_coo.py:349(tocsr)
+      150    0.001    0.000    0.159    0.001 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\fromnumeric.py:66(_wrapreduction)
+       30    0.000    0.000    0.140    0.005 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\scipy\sparse\_compressed.py:1063(sum_duplicates)
+       30    0.000    0.000    0.126    0.004 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\scipy\sparse\_compressed.py:1110(sort_indices)
+       30    0.125    0.004    0.125    0.004 {built-in method scipy.sparse._sparsetools.csr_sort_indices}
+      630    0.119    0.000    0.123    0.000 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\lib\_function_base_impl.py:1402(diff)
+       90    0.095    0.001    0.097    0.001 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\numeric.py:170(ones)
+      690    0.093    0.000    0.093    0.000 {built-in method numpy.asarray}
+       30    0.045    0.002    0.078    0.003 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\dfsph\solver.py:694(_update_time_step_size_cfl)
+       60    0.001    0.000    0.067    0.001 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\scipy\sparse\_coo.py:32(__init__)
+       30    0.000    0.000    0.066    0.002 C:\Users\sahir\Desktop\interview_prep\urban_flows\cfd\bob\.venv\Lib\site-packages\numpy\_core\fromnumeric.py:3265(amin)
+
+
