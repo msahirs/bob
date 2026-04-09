@@ -10,6 +10,7 @@ representation that gives coherent refraction instead of a cloud of beads.
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -18,21 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from vtk.util.numpy_support import vtk_to_numpy
 
-import vtk
-
-from render_vtk import (
-    CameraState,
-    DiffuseOptions,
-    DiffuseSimulator,
-    DiffuseState,
-    FluidConfig,
-    classify_whitewater_fast,
-    load_frame_by_step,
-    load_frames,
-    load_frames_until_step,
-)
+_PLOTOPTIX_WORKER_ENV = "PLOTOPTIX_INTERNAL_WORKER"
+_PLOTOPTIX_SUCCESS_MARKER_ENV = "PLOTOPTIX_SUCCESS_MARKER"
 
 
 @dataclass(slots=True)
@@ -66,6 +55,108 @@ class MeshData:
     vertices: np.ndarray
     faces: np.ndarray
     normals: np.ndarray | None
+
+
+@dataclass(slots=True)
+class CameraStateLite:
+    position: tuple[float, float, float]
+    focal_point: tuple[float, float, float]
+    view_up: tuple[float, float, float]
+
+    @classmethod
+    def from_json(cls, path: Path) -> "CameraStateLite":
+        data = json.loads(path.read_text())
+        return cls(
+            position=tuple(float(v) for v in data["position"]),
+            focal_point=tuple(float(v) for v in data["focal_point"]),
+            view_up=tuple(float(v) for v in data["view_up"]),
+        )
+
+
+@dataclass(slots=True)
+class FluidConfigLite:
+    domain_min: np.ndarray
+    domain_max: np.ndarray
+    particle_diameter: float
+
+    @property
+    def particle_radius(self) -> float:
+        return 0.5 * self.particle_diameter
+
+    @classmethod
+    def from_json(cls, path: Path) -> "FluidConfigLite":
+        data = json.loads(path.read_text())
+        return cls(
+            domain_min=np.asarray(data["domain_min"], dtype=np.float32),
+            domain_max=np.asarray(data["domain_max"], dtype=np.float32),
+            particle_diameter=float(data["particle_diameter"]),
+        )
+
+
+@dataclass(slots=True)
+class FluidFrameLite:
+    step: int
+    positions: np.ndarray
+
+
+@dataclass(slots=True)
+class DiffuseStateLite:
+    positions: np.ndarray
+    kinds: np.ndarray
+
+
+def _load_frame_by_step_lite(input_dir: Path, step: int) -> FluidFrameLite:
+    path = input_dir / f"snapshot_{step:05d}.npz"
+    if not path.exists():
+        raise FileNotFoundError(f"Snapshot not found: {path}")
+    with np.load(path) as data:
+        return FluidFrameLite(
+            step=int(data["step"]),
+            positions=data["positions"].astype(np.float32),
+        )
+
+
+def _empty_diffuse_state() -> DiffuseStateLite:
+    return DiffuseStateLite(
+        positions=np.empty((0, 3), dtype=np.float32),
+        kinds=np.empty((0,), dtype=np.uint8),
+    )
+
+
+def _is_cuda_device_error(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return (
+        "cuda" in message and "device" in message
+        or "no cuda-capable device" in message
+        or "cuda_error_no_device" in message
+    )
+
+
+def _make_cuda_import_error(exc: BaseException) -> ImportError:
+    err = ImportError(
+        "PlotOptiX could not start because no CUDA-capable device was detected. "
+        "Check that the NVIDIA driver is installed and that this process can see the discrete GPU."
+    )
+    err.__cause__ = exc
+    return err
+
+
+def _import_plotoptix():
+    try:
+        from plotoptix import NpOptiX
+    except Exception as exc:
+        if _is_cuda_device_error(exc):
+            raise _make_cuda_import_error(exc)
+        raise
+    return NpOptiX
+
+
+def _require_plotoptix_scene(rt: object) -> None:
+    if getattr(rt, "_is_scene_created", False):
+        return
+    raise _make_cuda_import_error(
+        RuntimeError("PlotOptiX scene initialization failed before a usable CUDA device became available.")
+    )
 
 
 def encode_mp4(frame_dir: Path, output_path: Path, fps: int) -> None:
@@ -140,6 +231,12 @@ def make_domain_box_graph(domain_min: np.ndarray, domain_max: np.ndarray) -> tup
 
 class ParticleSurfaceExtractor:
     def __init__(self, config: FluidConfig, options: PlotOptiXRenderOptions) -> None:
+        import vtk
+        from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
+
+        self._vtk = vtk
+        self._numpy_to_vtk = numpy_to_vtk
+        self._vtk_to_numpy = vtk_to_numpy
         self.config = config
         self.options = options
         self.points = np.empty((0, 3), dtype=np.float32)
@@ -224,9 +321,9 @@ class ParticleSurfaceExtractor:
 
     def _execute(self) -> None:
         output = self.source.GetPolyDataOutput()
-        vtk_points = vtk.vtkPoints()
+        vtk_points = self._vtk.vtkPoints()
         if self.points.shape[0] > 0:
-            vtk_points.SetData(vtk.util.numpy_support.numpy_to_vtk(self.points, deep=True))
+            vtk_points.SetData(self._numpy_to_vtk(self.points, deep=True))
         output.SetPoints(vtk_points)
 
     def extract(self, points: np.ndarray) -> MeshData:
@@ -246,30 +343,36 @@ class ParticleSurfaceExtractor:
         if poly.GetNumberOfPoints() == 0 or poly.GetNumberOfPolys() == 0:
             raise RuntimeError("Extracted surface mesh is empty.")
 
-        vertices = vtk_to_numpy(poly.GetPoints().GetData()).astype(np.float32, copy=False)
-        faces = vtk_to_numpy(poly.GetPolys().GetConnectivityArray()).astype(np.int32, copy=False).reshape(-1, 3)
+        vertices = self._vtk_to_numpy(poly.GetPoints().GetData()).astype(np.float32, copy=False)
+        faces = self._vtk_to_numpy(poly.GetPolys().GetConnectivityArray()).astype(np.int32, copy=False).reshape(-1, 3)
         vtk_normals = poly.GetPointData().GetNormals()
         normals = None
         if vtk_normals is not None:
-            normals = vtk_to_numpy(vtk_normals).astype(np.float32, copy=False)
+            normals = self._vtk_to_numpy(vtk_normals).astype(np.float32, copy=False)
         return MeshData(vertices=vertices, faces=faces, normals=normals)
 
 
 class PlotOptiXRenderer:
     def __init__(self, config: FluidConfig, camera: CameraState, options: PlotOptiXRenderOptions) -> None:
-        from plotoptix import NpOptiX
+        NpOptiX = _import_plotoptix()
 
         self.config = config
         self.options = options
         self._done = threading.Event()
         self._started = False
         self._mesh_ready = False
-        self.rt = NpOptiX(
-            on_rt_accum_done=self._on_accum_done,
-            width=options.width,
-            height=options.height,
-            log_level="WARN",
-        )
+        try:
+            self.rt = NpOptiX(
+                on_rt_accum_done=self._on_accum_done,
+                width=options.width,
+                height=options.height,
+                log_level="WARN",
+            )
+        except Exception as exc:
+            if _is_cuda_device_error(exc):
+                raise _make_cuda_import_error(exc)
+            raise
+        _require_plotoptix_scene(self.rt)
         self._configure_scene(camera)
 
     def _on_accum_done(self, _rt: NpOptiX) -> None:
@@ -496,8 +599,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--spp", type=int, default=12, help="Accumulation frames per rendered frame.")
     parser.add_argument("--no-denoiser", action="store_true")
     parser.add_argument("--no-video", action="store_true")
-    parser.add_argument("--worker", action="store_true", help=argparse.SUPPRESS)
-    parser.add_argument("--success-marker", type=Path, default=None, help=argparse.SUPPRESS)
     return parser.parse_args()
 
 
@@ -507,28 +608,54 @@ def compute_output_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     return output_dir, frame_dir
 
 
+def _is_internal_worker() -> bool:
+    return os.environ.get(_PLOTOPTIX_WORKER_ENV) == "1"
+
+
+def _success_marker_path() -> Path | None:
+    value = os.environ.get(_PLOTOPTIX_SUCCESS_MARKER_ENV)
+    return Path(value) if value else None
+
+
 def run_parent_worker(args: argparse.Namespace) -> None:
     output_dir, _ = compute_output_paths(args)
     marker = output_dir / ".plotoptix_worker_success.json"
     if marker.exists():
         marker.unlink()
 
-    cmd = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:], "--worker", "--success-marker", str(marker)]
-    result = subprocess.run(cmd)
-    if result.returncode == 0:
-        if marker.exists():
+    env = os.environ.copy()
+    env[_PLOTOPTIX_WORKER_ENV] = "1"
+    env[_PLOTOPTIX_SUCCESS_MARKER_ENV] = str(marker)
+    cmd = [sys.executable, str(Path(__file__).resolve()), *sys.argv[1:]]
+    proc = subprocess.Popen(cmd, env=env)
+    marker_seen = False
+
+    try:
+        while True:
+            rc = proc.poll()
+            if marker.exists():
+                marker_seen = True
+                break
+            if rc is not None:
+                if rc == 0:
+                    return
+                raise SystemExit(rc)
+            time.sleep(0.05)
+
+        try:
+            proc.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5.0)
+    finally:
+        if marker_seen and marker.exists():
             marker.unlink()
-        return
-    if marker.exists():
-        marker.unlink()
-        return
-    raise subprocess.CalledProcessError(result.returncode, cmd)
+
+    return
 
 
 def run_render(args: argparse.Namespace) -> None:
     run_t0 = time.perf_counter()
-    config = FluidConfig.from_json(args.input_dir / "config.json")
-    camera = CameraState.from_json(args.camera_json)
     render_options = PlotOptiXRenderOptions(
         width=args.width,
         height=args.height,
@@ -538,21 +665,40 @@ def run_render(args: argparse.Namespace) -> None:
         accum_frames=args.spp,
         use_denoiser=not args.no_denoiser,
     )
-    diffuse_options = DiffuseOptions(frame_dt=1.0 / args.fps)
-
     output_dir, frame_dir = compute_output_paths(args)
     frame_dir.mkdir(parents=True, exist_ok=True)
 
     write_only_last = args.step is not None
-    if args.step is not None:
-        if args.diffuse_mode == "temporal":
-            frames = load_frames_until_step(args.input_dir, args.step)
-        else:
-            frames = [load_frame_by_step(args.input_dir, args.step)]
+    if args.step is not None and args.diffuse_mode == "none":
+        config = FluidConfigLite.from_json(args.input_dir / "config.json")
+        camera = CameraStateLite.from_json(args.camera_json)
+        frames = [_load_frame_by_step_lite(args.input_dir, args.step)]
+        simulator = None
     else:
-        frames = load_frames(args.input_dir, args.stride, args.max_frames)
+        from render_vtk import (
+            CameraState,
+            DiffuseOptions,
+            DiffuseSimulator,
+            DiffuseState,
+            FluidConfig,
+            classify_whitewater_fast,
+            load_frame_by_step,
+            load_frames,
+            load_frames_until_step,
+        )
 
-    simulator = DiffuseSimulator(config, diffuse_options) if args.diffuse_mode == "temporal" else None
+        config = FluidConfig.from_json(args.input_dir / "config.json")
+        camera = CameraState.from_json(args.camera_json)
+        diffuse_options = DiffuseOptions(frame_dt=1.0 / args.fps)
+        if args.step is not None:
+            if args.diffuse_mode == "temporal":
+                frames = load_frames_until_step(args.input_dir, args.step)
+            else:
+                frames = [load_frame_by_step(args.input_dir, args.step)]
+        else:
+            frames = load_frames(args.input_dir, args.stride, args.max_frames)
+        simulator = DiffuseSimulator(config, diffuse_options) if args.diffuse_mode == "temporal" else None
+
     extractor = ParticleSurfaceExtractor(config, render_options)
     renderer = PlotOptiXRenderer(config, camera, render_options)
 
@@ -567,7 +713,7 @@ def run_render(args: argparse.Namespace) -> None:
             elif args.diffuse_mode == "fast":
                 surface_positions, diffuse = classify_whitewater_fast(frame, config)
             else:
-                surface_positions, diffuse = frame.positions, DiffuseState()
+                surface_positions, diffuse = frame.positions, _empty_diffuse_state()
             classify_dt = time.perf_counter() - classify_t0
 
             extract_t0 = time.perf_counter()
@@ -607,20 +753,29 @@ def run_render(args: argparse.Namespace) -> None:
         encode_mp4(frame_dir, output_dir / f"{args.input_dir.name}_plotoptix_diffuse.mp4", args.fps)
         print(f"encode_s={time.perf_counter() - encode_t0:.3f}", flush=True)
 
-    if args.success_marker is not None:
-        args.success_marker.write_text(json.dumps({"ok": True}))
+    success_marker = _success_marker_path()
+    if success_marker is not None:
+        success_marker.write_text(json.dumps({"ok": True}))
     print(f"run_total_s={time.perf_counter() - run_t0:.3f}", flush=True)
 
 
 def main() -> None:
     args = parse_args()
-    if args.worker:
+    try:
+        if _is_internal_worker():
+            run_render(args)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
+        if not args.no_denoiser:
+            run_parent_worker(args)
+            return
         run_render(args)
-        return
-    if not args.no_denoiser:
-        run_parent_worker(args)
-        return
-    run_render(args)
+    except ImportError as exc:
+        if "cuda-capable device" not in str(exc).lower():
+            raise
+        print(f"ImportError: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
