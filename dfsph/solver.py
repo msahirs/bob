@@ -117,6 +117,112 @@ def _build_cell_index(cell_ids: np.ndarray, cell_count: int) -> tuple[np.ndarray
     return order, ptr, counts, occupied
 
 
+def _build_compact_cell_index(
+    cell_ids: np.ndarray,
+    cell_count: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    if cell_ids.size == 0:
+        return (
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int32),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+            np.full(cell_count, -1, dtype=np.int32),
+        )
+    order = np.argsort(cell_ids, kind="stable").astype(np.int32, copy=False)
+    sorted_ids = cell_ids[order]
+    unique_ids, start_idx, counts = np.unique(sorted_ids, return_index=True, return_counts=True)
+    unique_ids = unique_ids.astype(np.int32, copy=False)
+    start_idx = start_idx.astype(np.int64, copy=False)
+    counts = counts.astype(np.int64, copy=False)
+    lookup = np.full(cell_count, -1, dtype=np.int32)
+    lookup[unique_ids] = np.arange(unique_ids.size, dtype=np.int32)
+    return order, unique_ids, start_idx, counts, lookup
+
+
+def _build_neighbor_offsets(
+    cell_radius: int,
+    grid_strides: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    full_offsets: list[tuple[int, int, int]] = []
+    full_cell_offsets: list[int] = []
+    fluid_offsets: list[tuple[int, int, int]] = []
+    fluid_cell_offsets: list[int] = []
+    stride_x, stride_y, stride_z = (int(v) for v in grid_strides)
+
+    for dz in range(-cell_radius, cell_radius + 1):
+        for dy in range(-cell_radius, cell_radius + 1):
+            for dx in range(-cell_radius, cell_radius + 1):
+                rel = (dx, dy, dz)
+                cell_offset = dx * stride_x + dy * stride_y + dz * stride_z
+                full_offsets.append(rel)
+                full_cell_offsets.append(cell_offset)
+                if cell_offset >= 0:
+                    fluid_offsets.append(rel)
+                    fluid_cell_offsets.append(cell_offset)
+
+    return (
+        np.asarray(full_offsets, dtype=np.int32),
+        np.asarray(full_cell_offsets, dtype=np.int64),
+        np.asarray(fluid_offsets, dtype=np.int32),
+        np.asarray(fluid_cell_offsets, dtype=np.int64),
+    )
+
+
+def _split_morton3(v: np.ndarray) -> np.ndarray:
+    x = np.asarray(v, dtype=np.uint64) & np.uint64(0x1FFFFF)
+    x = (x | (x << np.uint64(32))) & np.uint64(0x1F00000000FFFF)
+    x = (x | (x << np.uint64(16))) & np.uint64(0x1F0000FF0000FF)
+    x = (x | (x << np.uint64(8))) & np.uint64(0x100F00F00F00F00F)
+    x = (x | (x << np.uint64(4))) & np.uint64(0x10C30C30C30C30C3)
+    x = (x | (x << np.uint64(2))) & np.uint64(0x1249249249249249)
+    return x
+
+
+def _morton3_codes(coords: np.ndarray) -> np.ndarray:
+    if coords.size == 0:
+        return np.empty(0, dtype=np.uint64)
+    x = _split_morton3(coords[:, 0])
+    y = _split_morton3(coords[:, 1]) << np.uint64(1)
+    z = _split_morton3(coords[:, 2]) << np.uint64(2)
+    return x | y | z
+
+
+def _next_power_of_two(n: int) -> int:
+    power = 1
+    while power < n:
+        power <<= 1
+    return power
+
+
+def _build_tree_grid(
+    domain_min: np.ndarray,
+    domain_max: np.ndarray,
+    cell_size: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    center = 0.5 * (domain_min + domain_max)
+    length = float(np.max(domain_max - domain_min))
+    length += 100.0 * np.finfo(np.float64).eps
+    n_cells = int(length / cell_size) + 1
+    n_cells_pow2 = _next_power_of_two(max(1, n_cells))
+    world_length = cell_size * n_cells_pow2
+    bottom = center - 0.5 * world_length
+    dims = np.array([n_cells_pow2, n_cells_pow2, n_cells_pow2], dtype=np.int32)
+    top = bottom + world_length
+    return bottom.astype(np.float64, copy=False), top.astype(np.float64, copy=False), dims
+
+
+def _normalize_neighbor_backend(name: str) -> str:
+    backend = str(name).lower()
+    if backend in {"compactnsearch", "compactgrid", "compact"}:
+        return "compactnsearch"
+    if backend in {"treensearch", "tree"}:
+        return "treensearch"
+    if backend in {"grid", "kdtree"}:
+        return backend
+    raise ValueError(f"Unsupported neighbor_search_backend: {name}")
+
+
 def _cell_pair_indices(
     pos_a: np.ndarray,
     idx_a: np.ndarray,
@@ -127,8 +233,10 @@ def _cell_pair_indices(
 ) -> tuple[np.ndarray, np.ndarray]:
     if idx_a.size == 0 or idx_b.size == 0:
         return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
-    disp = pos_a[:, None, :] - pos_b[None, :, :]
-    dist2 = np.einsum("ijk,ijk->ij", disp, disp)
+    norm_a = np.einsum("ij,ij->i", pos_a, pos_a)
+    norm_b = np.einsum("ij,ij->i", pos_b, pos_b)
+    dist2 = norm_a[:, None] + norm_b[None, :] - 2.0 * (pos_a @ pos_b.T)
+    np.maximum(dist2, 0.0, out=dist2)
     if same_set:
         mask = np.triu(dist2 <= radius2, k=1)
     else:
@@ -139,9 +247,123 @@ def _cell_pair_indices(
     return idx_a[rows], idx_b[cols]
 
 
+def _query_pairs_to_candidates(
+    owner_pos: np.ndarray,
+    owner_idx: np.ndarray,
+    candidate_pos: np.ndarray,
+    candidate_idx: np.ndarray,
+    radius2: float,
+    *,
+    exclude_self: bool,
+    require_owner_lt: bool = False,
+    block_size: int = 256,
+) -> tuple[np.ndarray, np.ndarray]:
+    if owner_idx.size == 0 or candidate_idx.size == 0:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+
+    candidate_pos_t = candidate_pos.T
+    candidate_norm = np.einsum("ij,ij->i", candidate_pos, candidate_pos)
+    owner_chunks: list[np.ndarray] = []
+    neighbor_chunks: list[np.ndarray] = []
+
+    total_pairs = owner_idx.size * candidate_idx.size
+    if total_pairs <= 262144:
+        owner_norm = np.einsum("ij,ij->i", owner_pos, owner_pos)
+        dist2 = owner_norm[:, None] + candidate_norm[None, :] - 2.0 * (owner_pos @ candidate_pos_t)
+        np.maximum(dist2, 0.0, out=dist2)
+        mask = dist2 <= radius2
+        if exclude_self:
+            mask &= owner_idx[:, None] != candidate_idx[None, :]
+        if require_owner_lt:
+            mask &= owner_idx[:, None] < candidate_idx[None, :]
+        rows, cols = np.nonzero(mask)
+        if rows.size == 0:
+            return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+        return owner_idx[rows], candidate_idx[cols]
+
+    for begin in range(0, owner_idx.size, block_size):
+        end = min(begin + block_size, owner_idx.size)
+        owner_pos_block = owner_pos[begin:end]
+        owner_idx_block = owner_idx[begin:end]
+        owner_norm = np.einsum("ij,ij->i", owner_pos_block, owner_pos_block)
+        dist2 = owner_norm[:, None] + candidate_norm[None, :] - 2.0 * (owner_pos_block @ candidate_pos_t)
+        np.maximum(dist2, 0.0, out=dist2)
+        mask = dist2 <= radius2
+        if exclude_self:
+            mask &= owner_idx_block[:, None] != candidate_idx[None, :]
+        if require_owner_lt:
+            mask &= owner_idx_block[:, None] < candidate_idx[None, :]
+        rows, cols = np.nonzero(mask)
+        if rows.size:
+            owner_chunks.append(owner_idx_block[rows])
+            neighbor_chunks.append(candidate_idx[cols])
+
+    if not owner_chunks:
+        return np.empty(0, dtype=np.int32), np.empty(0, dtype=np.int32)
+    return (
+        np.concatenate(owner_chunks).astype(np.int32, copy=False),
+        np.concatenate(neighbor_chunks).astype(np.int32, copy=False),
+    )
+
+
+def _dedupe_undirected_pairs(
+    owner: np.ndarray,
+    neighbor: np.ndarray,
+    particle_count: int,
+) -> np.ndarray:
+    if owner.size == 0:
+        return np.empty((0, 2), dtype=np.int32)
+    mask = owner != neighbor
+    if not np.any(mask):
+        return np.empty((0, 2), dtype=np.int32)
+    owner = owner[mask].astype(np.int64, copy=False)
+    neighbor = neighbor[mask].astype(np.int64, copy=False)
+    pair_i = np.minimum(owner, neighbor)
+    pair_j = np.maximum(owner, neighbor)
+    codes = pair_i * particle_count + pair_j
+    order = np.argsort(codes, kind="stable")
+    codes = codes[order]
+    unique = np.empty(codes.size, dtype=bool)
+    unique[0] = True
+    unique[1:] = codes[1:] != codes[:-1]
+    pair_i = pair_i[order][unique].astype(np.int32, copy=False)
+    pair_j = pair_j[order][unique].astype(np.int32, copy=False)
+    return np.column_stack((pair_i, pair_j))
+
+
+def _expand_sorted_runs(
+    sorted_indices: np.ndarray,
+    sorted_positions: np.ndarray,
+    starts: np.ndarray,
+    counts: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    if starts.size == 0:
+        return np.empty(0, dtype=np.int32), np.empty((0, 3), dtype=sorted_positions.dtype)
+
+    counts64 = np.asarray(counts, dtype=np.int64)
+    total = int(np.sum(counts64, dtype=np.int64))
+    if total == 0:
+        return np.empty(0, dtype=np.int32), np.empty((0, 3), dtype=sorted_positions.dtype)
+
+    starts64 = np.asarray(starts, dtype=np.int64)
+    segment_offsets = np.cumsum(counts64, dtype=np.int64) - counts64
+    flat_idx = (
+        np.repeat(starts64, counts64)
+        + np.arange(total, dtype=np.int64)
+        - np.repeat(segment_offsets, counts64)
+    )
+    return (
+        sorted_indices[flat_idx].astype(np.int32, copy=False),
+        sorted_positions[flat_idx],
+    )
+
+
 class DFSPHSolver:
     def __init__(self, config: DamBreakConfig):
         self.config = replace(config)
+        self._neighbor_backend = _normalize_neighbor_backend(self.config.neighbor_search_backend)
+        self._steps_per_z_sort = int(self.config.steps_per_z_sort)
+        self._neighbor_search_counter = 0
         self.positions = make_fluid_block(config)
         self.velocities = np.zeros_like(self.positions)
         self.densities = np.full(self.positions.shape[0], config.density0, dtype=np.float64)
@@ -154,7 +376,18 @@ class DFSPHSolver:
         self.boundary_tree = cKDTree(self.boundary_positions)
         self.grid_origin = np.asarray(config.domain_min, dtype=np.float64)
         span = np.asarray(config.domain_max, dtype=np.float64) - self.grid_origin
-        self.cell_size = float(config.support_radius)
+        if config.neighbor_cell_size_factor is None:
+            if self._neighbor_backend == "compactnsearch":
+                cell_size_factor = 2.0
+            elif self._neighbor_backend == "treensearch":
+                # TreeNSearch calibrates around 1.5h for the background grid.
+                cell_size_factor = 1.5
+            else:
+                cell_size_factor = 1.0
+        else:
+            cell_size_factor = float(config.neighbor_cell_size_factor)
+        self.cell_size = float(config.support_radius * cell_size_factor)
+        self.neighbor_cell_radius = max(1, int(np.ceil(config.support_radius / self.cell_size)))
         self.grid_dims = np.maximum(np.ceil(span / self.cell_size).astype(np.int32) + 1, 1)
         self.grid_strides = np.array(
             [
@@ -164,9 +397,36 @@ class DFSPHSolver:
             ],
             dtype=np.int64,
         )
+        (
+            self._full_neighbor_offsets,
+            self._full_neighbor_cell_offsets,
+            self._fluid_neighbor_offsets,
+            self._fluid_neighbor_cell_offsets,
+        ) = _build_neighbor_offsets(self.neighbor_cell_radius, self.grid_strides)
         self.grid_cell_count = int(np.prod(self.grid_dims, dtype=np.int64))
+        self._grid_dims64 = self.grid_dims.astype(np.int64)
+        (
+            self._tree_grid_origin,
+            self._tree_grid_top,
+            self._tree_grid_dims,
+        ) = _build_tree_grid(
+            np.asarray(config.domain_min, dtype=np.float64),
+            np.asarray(config.domain_max, dtype=np.float64),
+            self.cell_size,
+        )
+        self._tree_grid_strides = np.array(
+            [
+                1,
+                int(self._tree_grid_dims[0]),
+                int(self._tree_grid_dims[0]) * int(self._tree_grid_dims[1]),
+            ],
+            dtype=np.int64,
+        )
+        self._tree_grid_dims64 = self._tree_grid_dims.astype(np.int64)
+        self._tree_grid_cell_count = int(np.prod(self._tree_grid_dims, dtype=np.int64))
+        self._tree_recursion_cap = int(self.config.tree_nsearch_recursion_cap)
         self.boundary_volumes = self._compute_boundary_volumes()
-        if config.neighbor_search_backend == "grid":
+        if self._neighbor_backend == "grid":
             (
                 self.boundary_grid_indices,
                 self.boundary_grid_ptr,
@@ -178,6 +438,39 @@ class DFSPHSolver:
             self.boundary_grid_ptr = np.zeros(self.grid_cell_count + 1, dtype=np.int64)
             self.boundary_grid_counts = np.zeros(self.grid_cell_count, dtype=np.int64)
             self.boundary_occupied_cells = np.empty(0, dtype=np.int32)
+        if self._neighbor_backend == "compactnsearch":
+            (
+                self._compact_boundary_order,
+                self._compact_boundary_cells,
+                self._compact_boundary_starts,
+                self._compact_boundary_counts,
+                self._compact_boundary_lookup,
+            ) = self._build_static_boundary_compact_index()
+        else:
+            self._compact_boundary_order = np.empty(0, dtype=np.int32)
+            self._compact_boundary_cells = np.empty(0, dtype=np.int32)
+            self._compact_boundary_starts = np.empty(0, dtype=np.int64)
+            self._compact_boundary_counts = np.empty(0, dtype=np.int64)
+            self._compact_boundary_lookup = np.full(self.grid_cell_count, -1, dtype=np.int32)
+        if self._neighbor_backend == "treensearch":
+            (
+                self._tree_boundary_order,
+                self._tree_boundary_cells,
+                self._tree_boundary_starts,
+                self._tree_boundary_counts,
+                _,
+            ) = self._build_static_boundary_tree_index()
+            self._tree_boundary_cell_coords = self._tree_cell_ids_to_coords(self._tree_boundary_cells)
+            self._tree_boundary_sorted_positions = self.boundary_positions[self._tree_boundary_order]
+            self._tree_boundary_sorted_positions32 = self._tree_boundary_sorted_positions.astype(np.float32, copy=True)
+        else:
+            self._tree_boundary_order = np.empty(0, dtype=np.int32)
+            self._tree_boundary_cells = np.empty(0, dtype=np.int32)
+            self._tree_boundary_starts = np.empty(0, dtype=np.int64)
+            self._tree_boundary_counts = np.empty(0, dtype=np.int64)
+            self._tree_boundary_cell_coords = np.empty((0, 3), dtype=np.int64)
+            self._tree_boundary_sorted_positions = np.empty((0, 3), dtype=np.float64)
+            self._tree_boundary_sorted_positions32 = np.empty((0, 3), dtype=np.float32)
         self.dt = config.dt
         self._fluid_pair_capacity = 0
         self.fluid_i = np.empty(0, dtype=np.int32)
@@ -239,14 +532,126 @@ class DFSPHSolver:
             volumes[i] = 1.0 / max(rho, 1.0e-12)
         return volumes
 
-    def _compute_cell_ids(self, positions: np.ndarray) -> np.ndarray:
+    def _compute_cell_coords(self, positions: np.ndarray) -> np.ndarray:
         coords = np.floor((positions - self.grid_origin) / self.cell_size).astype(np.int32, copy=False)
-        coords = np.clip(coords, 0, self.grid_dims - 1)
+        return np.clip(coords, 0, self.grid_dims - 1)
+
+    def _compute_cell_ids(self, positions: np.ndarray) -> np.ndarray:
+        coords = self._compute_cell_coords(positions)
         return (coords @ self.grid_strides).astype(np.int32, copy=False)
+
+    def _compute_tree_cell_coords(self, positions: np.ndarray) -> np.ndarray:
+        coords = np.floor((positions - self._tree_grid_origin) / self.cell_size).astype(np.int32, copy=False)
+        return np.clip(coords, 0, self._tree_grid_dims - 1)
+
+    def _compute_tree_cell_ids(self, positions: np.ndarray) -> np.ndarray:
+        coords = self._compute_tree_cell_coords(positions)
+        return (coords @ self._tree_grid_strides).astype(np.int32, copy=False)
 
     def _build_static_boundary_grid(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         boundary_cell_ids = self._compute_cell_ids(self.boundary_positions)
         return _build_cell_index(boundary_cell_ids, self.grid_cell_count)
+
+    def _build_static_boundary_compact_index(
+        self,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        boundary_cell_ids = self._compute_cell_ids(self.boundary_positions)
+        return _build_compact_cell_index(boundary_cell_ids, self.grid_cell_count)
+
+    def _build_static_boundary_tree_index(
+        self,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        boundary_cell_ids = self._compute_tree_cell_ids(self.boundary_positions)
+        return _build_compact_cell_index(boundary_cell_ids, self._tree_grid_cell_count)
+
+    def _cell_ids_to_coords(self, cell_ids: np.ndarray) -> np.ndarray:
+        cell_ids64 = np.asarray(cell_ids, dtype=np.int64)
+        nx = int(self.grid_dims[0])
+        nxy = int(self.grid_dims[0]) * int(self.grid_dims[1])
+        cz = cell_ids64 // nxy
+        rem = cell_ids64 - cz * nxy
+        cy = rem // nx
+        cx = rem - cy * nx
+        return np.column_stack((cx, cy, cz)).astype(np.int64, copy=False)
+
+    def _tree_cell_ids_to_coords(self, cell_ids: np.ndarray) -> np.ndarray:
+        cell_ids64 = np.asarray(cell_ids, dtype=np.int64)
+        nx = int(self._tree_grid_dims[0])
+        nxy = int(self._tree_grid_dims[0]) * int(self._tree_grid_dims[1])
+        cz = cell_ids64 // nxy
+        rem = cell_ids64 - cz * nxy
+        cy = rem // nx
+        cx = rem - cy * nx
+        return np.column_stack((cx, cy, cz)).astype(np.int64, copy=False)
+
+    def _lookup_neighbor_cells(
+        self,
+        cell_ids: np.ndarray,
+        neighbor_offsets: np.ndarray,
+        neighbor_cell_offsets: np.ndarray,
+        lookup: np.ndarray,
+    ) -> np.ndarray:
+        if cell_ids.size == 0:
+            return np.empty((0, neighbor_cell_offsets.size), dtype=np.int32)
+
+        coords = self._cell_ids_to_coords(cell_ids)
+        candidate_coords = coords[:, None, :] + neighbor_offsets[None, :, :]
+        valid = np.logical_and(candidate_coords >= 0, candidate_coords < self._grid_dims64[None, None, :]).all(axis=2)
+        result = np.full(valid.shape, -1, dtype=np.int32)
+        if not np.any(valid):
+            return result
+
+        candidate_cell_ids = cell_ids.astype(np.int64, copy=False)[:, None] + neighbor_cell_offsets[None, :]
+        result[valid] = lookup[candidate_cell_ids[valid]]
+        return result
+
+    def _reorder_fluid_particles(self, order: np.ndarray) -> None:
+        if order.size == 0:
+            return
+        canonical = np.arange(order.size, dtype=order.dtype)
+        if np.array_equal(order, canonical):
+            return
+        order = np.asarray(order, dtype=np.intp)
+
+        vector_attrs = (
+            "positions",
+            "velocities",
+            "pressure_accel",
+            "fluid_grad_sum",
+            "boundary_grad_sum",
+            "_fluid_vector_work",
+        )
+        scalar_attrs = (
+            "densities",
+            "factors",
+            "pressure_rho2",
+            "pressure_rho2_v",
+            "fluid_grad_sq_sum",
+            "boundary_kernel_weighted_sum",
+            "_fluid_density_sum",
+            "_fluid_scalar_work",
+            "total_neighbor_counts",
+        )
+
+        for name in vector_attrs:
+            setattr(self, name, np.take(getattr(self, name), order, axis=0))
+        for name in scalar_attrs:
+            setattr(self, name, np.take(getattr(self, name), order, axis=0))
+
+        count = self.positions.shape[0]
+        self.fluid_pair_ptr = np.zeros(count + 1, dtype=np.int64)
+        self.boundary_ptr = np.zeros(count + 1, dtype=np.int64)
+
+    def _perform_z_sort(self) -> None:
+        if self._steps_per_z_sort <= 0 or self.positions.shape[0] == 0:
+            return
+        if self._neighbor_backend == "treensearch":
+            coords = self._compute_tree_cell_coords(self.positions)
+        else:
+            coords = self._compute_cell_coords(self.positions)
+        codes = _morton3_codes(coords)
+        order = np.argsort(codes, kind="stable")
+        self._reorder_fluid_particles(order)
 
     def _ensure_fluid_pair_capacity(self, needed: int) -> None:
         if needed <= self._fluid_pair_capacity:
@@ -301,7 +706,7 @@ class DFSPHSolver:
         return out
 
     def _find_neighbors_grid(self) -> None:
-        radius2 = self.config.support_radius * self.config.support_radius
+        radius2 = np.float32(self.config.support_radius * self.config.support_radius)
         fluid_cell_ids = self._compute_cell_ids(self.positions)
         fluid_grid_indices, fluid_grid_ptr, fluid_grid_counts, occupied_cells = _build_cell_index(fluid_cell_ids, self.grid_cell_count)
 
@@ -310,6 +715,7 @@ class DFSPHSolver:
         boundary_pair_owner_chunks: list[np.ndarray] = []
         boundary_pair_neighbor_chunks: list[np.ndarray] = []
 
+        cell_radius = self.neighbor_cell_radius
         nx = int(self.grid_dims[0])
         nxy = int(self.grid_dims[0]) * int(self.grid_dims[1])
 
@@ -325,15 +731,15 @@ class DFSPHSolver:
             cy = rem // nx
             cx = rem - cy * nx
 
-            for dz in (-1, 0, 1):
+            for dz in range(-cell_radius, cell_radius + 1):
                 nz = cz + dz
                 if nz < 0 or nz >= int(self.grid_dims[2]):
                     continue
-                for dy in (-1, 0, 1):
+                for dy in range(-cell_radius, cell_radius + 1):
                     ny = cy + dy
                     if ny < 0 or ny >= int(self.grid_dims[1]):
                         continue
-                    for dx in (-1, 0, 1):
+                    for dx in range(-cell_radius, cell_radius + 1):
                         nx_cell = cx + dx
                         if nx_cell < 0 or nx_cell >= int(self.grid_dims[0]):
                             continue
@@ -390,6 +796,359 @@ class DFSPHSolver:
 
         self._precompute_neighbor_data(fluid_pairs, boundary_owner, boundary_neighbor)
 
+    def _find_neighbors_compact(self) -> None:
+        if self._steps_per_z_sort > 0 and (self._neighbor_search_counter % self._steps_per_z_sort == 0):
+            self._perform_z_sort()
+        self._neighbor_search_counter += 1
+
+        radius2 = self.config.support_radius * self.config.support_radius
+        fluid_cell_ids = self._compute_cell_ids(self.positions)
+        (
+            fluid_order,
+            fluid_cells,
+            fluid_starts,
+            fluid_counts,
+            fluid_lookup,
+        ) = _build_compact_cell_index(fluid_cell_ids, self.grid_cell_count)
+
+        fluid_neighbor_lookup = self._lookup_neighbor_cells(
+            fluid_cells,
+            self._fluid_neighbor_offsets,
+            self._fluid_neighbor_cell_offsets,
+            fluid_lookup,
+        )
+        boundary_neighbor_lookup = self._lookup_neighbor_cells(
+            fluid_cells,
+            self._full_neighbor_offsets,
+            self._full_neighbor_cell_offsets,
+            self._compact_boundary_lookup,
+        )
+
+        fluid_pair_owner_chunks: list[np.ndarray] = []
+        fluid_pair_neighbor_chunks: list[np.ndarray] = []
+        boundary_pair_owner_chunks: list[np.ndarray] = []
+        boundary_pair_neighbor_chunks: list[np.ndarray] = []
+
+        for idx in range(fluid_cells.size):
+            cell_start = int(fluid_starts[idx])
+            cell_end = cell_start + int(fluid_counts[idx])
+            fluid_idx_a = fluid_order[cell_start:cell_end]
+            pos_a = self.positions[fluid_idx_a]
+
+            fluid_neighbors = fluid_neighbor_lookup[idx]
+            for neighbor_idx in fluid_neighbors[fluid_neighbors >= 0]:
+                neigh_start = int(fluid_starts[neighbor_idx])
+                neigh_end = neigh_start + int(fluid_counts[neighbor_idx])
+                fluid_idx_b = fluid_order[neigh_start:neigh_end]
+                same_cell = neighbor_idx == idx
+                owner, neighbor = _cell_pair_indices(
+                    pos_a,
+                    fluid_idx_a,
+                    self.positions[fluid_idx_b],
+                    fluid_idx_b,
+                    radius2,
+                    same_set=same_cell,
+                )
+                if owner.size:
+                    fluid_pair_owner_chunks.append(owner)
+                    fluid_pair_neighbor_chunks.append(neighbor)
+
+            boundary_neighbors = boundary_neighbor_lookup[idx]
+            for neighbor_idx in boundary_neighbors[boundary_neighbors >= 0]:
+                neigh_start = int(self._compact_boundary_starts[neighbor_idx])
+                neigh_end = neigh_start + int(self._compact_boundary_counts[neighbor_idx])
+                boundary_idx = self._compact_boundary_order[neigh_start:neigh_end]
+                owner, neighbor = _cell_pair_indices(
+                    pos_a,
+                    fluid_idx_a,
+                    self.boundary_positions[boundary_idx],
+                    boundary_idx,
+                    radius2,
+                    same_set=False,
+                )
+                if owner.size:
+                    boundary_pair_owner_chunks.append(owner)
+                    boundary_pair_neighbor_chunks.append(neighbor)
+
+        if fluid_pair_owner_chunks:
+            fluid_pairs = np.column_stack(
+                (
+                    np.concatenate(fluid_pair_owner_chunks),
+                    np.concatenate(fluid_pair_neighbor_chunks),
+                )
+            ).astype(np.int32, copy=False)
+        else:
+            fluid_pairs = np.empty((0, 2), dtype=np.int32)
+
+        if boundary_pair_owner_chunks:
+            boundary_owner = np.concatenate(boundary_pair_owner_chunks).astype(np.int32, copy=False)
+            boundary_neighbor = np.concatenate(boundary_pair_neighbor_chunks).astype(np.int32, copy=False)
+        else:
+            boundary_owner = np.empty(0, dtype=np.int32)
+            boundary_neighbor = np.empty(0, dtype=np.int32)
+
+        self._precompute_neighbor_data(fluid_pairs, boundary_owner, boundary_neighbor)
+
+    def _build_tree_leaves(
+        self,
+        cell_coords: np.ndarray,
+        cell_counts: np.ndarray,
+    ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+        leaves: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        if cell_coords.shape[0] == 0:
+            return leaves
+
+        root_bottom = np.zeros(3, dtype=np.int64)
+        root_top = self._tree_grid_dims64.copy()
+        stack: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = [
+            (root_bottom, root_top, np.arange(cell_coords.shape[0], dtype=np.int32))
+        ]
+
+        ghost_cells = max(1, int(np.ceil(self.config.support_radius / self.cell_size)))
+        while stack:
+            bottom, top, node_cell_indices = stack.pop()
+            if node_cell_indices.size == 0:
+                continue
+
+            node_counts = cell_counts[node_cell_indices]
+            n_points = int(np.sum(node_counts, dtype=np.int64))
+            width = int(top[0] - bottom[0])
+            if width <= ghost_cells or n_points <= self._tree_recursion_cap:
+                leaves.append((bottom, top, node_cell_indices))
+                continue
+
+            pivot = (bottom + top) // 2
+            pivot_plus = pivot + ghost_cells
+            pivot_minus = pivot - ghost_cells
+            node_coords = cell_coords[node_cell_indices]
+
+            x_lo = node_coords[:, 0] < pivot_plus[0]
+            x_hi = node_coords[:, 0] >= pivot_minus[0]
+            y_lo = node_coords[:, 1] < pivot_plus[1]
+            y_hi = node_coords[:, 1] >= pivot_minus[1]
+            z_lo = node_coords[:, 2] < pivot_plus[2]
+            z_hi = node_coords[:, 2] >= pivot_minus[2]
+
+            child_masks = (
+                x_lo & y_lo & z_lo,
+                x_hi & y_lo & z_lo,
+                x_lo & y_hi & z_lo,
+                x_hi & y_hi & z_lo,
+                x_lo & y_lo & z_hi,
+                x_hi & y_lo & z_hi,
+                x_lo & y_hi & z_hi,
+                x_hi & y_hi & z_hi,
+            )
+
+            child_domains = (
+                (bottom.copy(), pivot.copy()),
+                (np.array((pivot[0], bottom[1], bottom[2]), dtype=np.int64), np.array((top[0], pivot[1], pivot[2]), dtype=np.int64)),
+                (np.array((bottom[0], pivot[1], bottom[2]), dtype=np.int64), np.array((pivot[0], top[1], pivot[2]), dtype=np.int64)),
+                (np.array((pivot[0], pivot[1], bottom[2]), dtype=np.int64), np.array((top[0], top[1], pivot[2]), dtype=np.int64)),
+                (np.array((bottom[0], bottom[1], pivot[2]), dtype=np.int64), np.array((pivot[0], pivot[1], top[2]), dtype=np.int64)),
+                (np.array((pivot[0], bottom[1], pivot[2]), dtype=np.int64), np.array((top[0], pivot[1], top[2]), dtype=np.int64)),
+                (np.array((bottom[0], pivot[1], pivot[2]), dtype=np.int64), np.array((pivot[0], top[1], top[2]), dtype=np.int64)),
+                (pivot.copy(), top.copy()),
+            )
+
+            for child_i in range(7, -1, -1):
+                mask = child_masks[child_i]
+                if np.any(mask):
+                    stack.append((child_domains[child_i][0], child_domains[child_i][1], node_cell_indices[mask]))
+
+        return leaves
+
+    def _gather_tree_points_for_records(
+        self,
+        sorted_indices: np.ndarray,
+        sorted_positions: np.ndarray,
+        starts: np.ndarray,
+        counts: np.ndarray,
+        inside_records: np.ndarray,
+        extended_bottom: np.ndarray,
+        extended_top: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        point_idx, point_pos = _expand_sorted_runs(sorted_indices, sorted_positions, starts, counts)
+        if point_idx.size == 0:
+            empty_i = np.empty(0, dtype=np.int32)
+            empty_p = np.empty((0, 3), dtype=sorted_positions.dtype)
+            empty_b = np.empty(0, dtype=bool)
+            return empty_i, empty_p, empty_b, empty_b
+
+        counts64 = np.asarray(counts, dtype=np.int64)
+        inside_point_mask = np.repeat(inside_records, counts64)
+        keep_mask = inside_point_mask.copy()
+        if np.any(~inside_point_mask):
+            outside_box = np.logical_and(
+                point_pos[~inside_point_mask] >= extended_bottom[None, :],
+                point_pos[~inside_point_mask] <= extended_top[None, :],
+            ).all(axis=1)
+            keep_mask[~inside_point_mask] = outside_box
+        return point_idx, point_pos, inside_point_mask, keep_mask
+
+    def _gather_tree_leaf_points(
+        self,
+        leaf_bottom: np.ndarray,
+        leaf_top: np.ndarray,
+        leaf_cell_indices: np.ndarray,
+        tree_cell_set: np.ndarray,
+        tree_cell_coords: np.ndarray,
+        tree_cell_starts: np.ndarray,
+        tree_cell_counts: np.ndarray,
+        fluid_order: np.ndarray,
+        fluid_sorted_positions: np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        if leaf_cell_indices.size == 0:
+            empty_i = np.empty(0, dtype=np.int32)
+            empty_p = np.empty((0, 3), dtype=np.float32)
+            return empty_i, empty_p, empty_i, empty_p, empty_i, empty_p
+
+        cell_set = tree_cell_set[leaf_cell_indices]
+        cell_coords = tree_cell_coords[leaf_cell_indices]
+        inside_cells = np.logical_and(cell_coords >= leaf_bottom[None, :], cell_coords < leaf_top[None, :]).all(axis=1)
+
+        leaf_float_bottom = self._tree_grid_origin + leaf_bottom.astype(np.float64) * self.cell_size
+        leaf_float_top = self._tree_grid_origin + leaf_top.astype(np.float64) * self.cell_size
+        extended_bottom = (leaf_float_bottom - self.config.support_radius).astype(np.float32, copy=False)
+        extended_top = (leaf_float_top + self.config.support_radius).astype(np.float32, copy=False)
+
+        fluid_record_mask = cell_set == 0
+        fluid_record_indices = leaf_cell_indices[fluid_record_mask]
+        fluid_inside_records = inside_cells[fluid_record_mask]
+        fluid_starts = tree_cell_starts[fluid_record_indices]
+        fluid_counts = tree_cell_counts[fluid_record_indices]
+        fluid_idx, fluid_pos, fluid_inside_mask, fluid_keep_mask = self._gather_tree_points_for_records(
+            fluid_order,
+            fluid_sorted_positions,
+            fluid_starts,
+            fluid_counts,
+            fluid_inside_records,
+            extended_bottom,
+            extended_top,
+        )
+        candidate_fluid_idx = fluid_idx[fluid_keep_mask]
+        candidate_fluid_pos = fluid_pos[fluid_keep_mask]
+        kept_fluid_inside = fluid_inside_mask[fluid_keep_mask]
+        owner_idx = candidate_fluid_idx[kept_fluid_inside]
+        owner_pos = candidate_fluid_pos[kept_fluid_inside]
+
+        boundary_record_mask = cell_set == 1
+        boundary_record_indices = leaf_cell_indices[boundary_record_mask]
+        boundary_inside_records = inside_cells[boundary_record_mask]
+        boundary_starts = tree_cell_starts[boundary_record_indices]
+        boundary_counts = tree_cell_counts[boundary_record_indices]
+        boundary_idx, boundary_pos, _, boundary_keep_mask = self._gather_tree_points_for_records(
+            self._tree_boundary_order,
+            self._tree_boundary_sorted_positions32,
+            boundary_starts,
+            boundary_counts,
+            boundary_inside_records,
+            extended_bottom,
+            extended_top,
+        )
+        candidate_boundary_idx = boundary_idx[boundary_keep_mask]
+        candidate_boundary_pos = boundary_pos[boundary_keep_mask]
+
+        return owner_idx, owner_pos, candidate_fluid_idx, candidate_fluid_pos, candidate_boundary_idx, candidate_boundary_pos
+
+    def _find_neighbors_tree(self) -> None:
+        if self._steps_per_z_sort > 0 and (self._neighbor_search_counter % self._steps_per_z_sort == 0):
+            self._perform_z_sort()
+        self._neighbor_search_counter += 1
+
+        radius2 = self.config.support_radius * self.config.support_radius
+        fluid_cell_ids = self._compute_tree_cell_ids(self.positions)
+        (
+            fluid_order,
+            fluid_cells,
+            fluid_starts,
+            fluid_counts,
+            _,
+        ) = _build_compact_cell_index(fluid_cell_ids, self._tree_grid_cell_count)
+        fluid_cell_coords = self._tree_cell_ids_to_coords(fluid_cells)
+        fluid_sorted_positions = self.positions[fluid_order].astype(np.float32, copy=True)
+
+        tree_cell_set = np.concatenate(
+            (
+                np.zeros(fluid_cells.size, dtype=np.int8),
+                np.ones(self._tree_boundary_cells.size, dtype=np.int8),
+            )
+        )
+        tree_cell_coords = np.vstack((fluid_cell_coords, self._tree_boundary_cell_coords)).astype(np.int64, copy=False)
+        tree_cell_starts = np.concatenate((fluid_starts, self._tree_boundary_starts)).astype(np.int64, copy=False)
+        tree_cell_counts = np.concatenate((fluid_counts, self._tree_boundary_counts)).astype(np.int64, copy=False)
+
+        leaves = self._build_tree_leaves(tree_cell_coords, tree_cell_counts)
+
+        fluid_owner_chunks: list[np.ndarray] = []
+        fluid_neighbor_chunks: list[np.ndarray] = []
+        boundary_owner_chunks: list[np.ndarray] = []
+        boundary_neighbor_chunks: list[np.ndarray] = []
+
+        for leaf_bottom, leaf_top, leaf_cell_indices in leaves:
+            (
+                owner_idx,
+                owner_pos,
+                candidate_fluid_idx,
+                candidate_fluid_pos,
+                candidate_boundary_idx,
+                candidate_boundary_pos,
+            ) = self._gather_tree_leaf_points(
+                leaf_bottom,
+                leaf_top,
+                leaf_cell_indices,
+                tree_cell_set,
+                tree_cell_coords,
+                tree_cell_starts,
+                tree_cell_counts,
+                fluid_order,
+                fluid_sorted_positions,
+            )
+
+            owner, neighbor = _query_pairs_to_candidates(
+                owner_pos,
+                owner_idx,
+                candidate_fluid_pos,
+                candidate_fluid_idx,
+                radius2,
+                exclude_self=False,
+                require_owner_lt=True,
+            )
+            if owner.size:
+                fluid_owner_chunks.append(owner)
+                fluid_neighbor_chunks.append(neighbor)
+
+            owner, neighbor = _query_pairs_to_candidates(
+                owner_pos,
+                owner_idx,
+                candidate_boundary_pos,
+                candidate_boundary_idx,
+                radius2,
+                exclude_self=False,
+            )
+            if owner.size:
+                boundary_owner_chunks.append(owner)
+                boundary_neighbor_chunks.append(neighbor)
+
+        if fluid_owner_chunks:
+            fluid_pairs = np.column_stack(
+                (
+                    np.concatenate(fluid_owner_chunks).astype(np.int32, copy=False),
+                    np.concatenate(fluid_neighbor_chunks).astype(np.int32, copy=False),
+                )
+            )
+        else:
+            fluid_pairs = np.empty((0, 2), dtype=np.int32)
+
+        if boundary_owner_chunks:
+            boundary_owner = np.concatenate(boundary_owner_chunks).astype(np.int32, copy=False)
+            boundary_neighbor = np.concatenate(boundary_neighbor_chunks).astype(np.int32, copy=False)
+        else:
+            boundary_owner = np.empty(0, dtype=np.int32)
+            boundary_neighbor = np.empty(0, dtype=np.int32)
+
+        self._precompute_neighbor_data(fluid_pairs, boundary_owner, boundary_neighbor)
+
     def _find_neighbors_kdtree(self) -> None:
         search_radius = self.config.support_radius
         fluid_tree = cKDTree(self.positions)
@@ -404,8 +1163,12 @@ class DFSPHSolver:
         self._precompute_neighbor_data(fluid_pairs, boundary_owner, boundary_neighbor)
 
     def _find_neighbors(self) -> None:
-        if self.config.neighbor_search_backend == "grid":
+        if self._neighbor_backend == "grid":
             self._find_neighbors_grid()
+        elif self._neighbor_backend == "compactnsearch":
+            self._find_neighbors_compact()
+        elif self._neighbor_backend == "treensearch":
+            self._find_neighbors_tree()
         else:
             self._find_neighbors_kdtree()
 

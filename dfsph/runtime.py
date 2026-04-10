@@ -24,7 +24,10 @@ class DamBreakConfig:
     boundary_sampling_seed: int = 12345
     boundary_cache_dir: Optional[str] = ".cache/dfsph_boundaries"
     neighbor_search_backend: str = "kdtree"
+    steps_per_z_sort: int = 500
     support_radius: float = 0.16
+    neighbor_cell_size_factor: float | None = None
+    tree_nsearch_recursion_cap: int = 1000
     density0: float = 1000.0
     dt: float = 0.0015
     gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
@@ -51,6 +54,16 @@ class DamBreakConfig:
         axis = int(self.dam_break_fill_axis)
         if axis < 0 or axis > 2:
             raise ValueError("dam_break_fill_axis must be 0, 1, or 2")
+        backend = str(self.neighbor_search_backend).lower()
+        valid_backends = {"kdtree", "grid", "compactnsearch", "compactgrid", "compact", "treensearch", "tree"}
+        if backend not in valid_backends:
+            raise ValueError(f"Unsupported neighbor_search_backend: {self.neighbor_search_backend}")
+        if self.steps_per_z_sort < 0:
+            raise ValueError("steps_per_z_sort must be >= 0")
+        if self.neighbor_cell_size_factor is not None and self.neighbor_cell_size_factor <= 0.0:
+            raise ValueError("neighbor_cell_size_factor must be > 0")
+        if self.tree_nsearch_recursion_cap <= 0:
+            raise ValueError("tree_nsearch_recursion_cap must be > 0")
 
         if self.fluid_min is None:
             self.fluid_min = tuple(domain_min.tolist())
