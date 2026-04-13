@@ -8,7 +8,7 @@ import vtk
 from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
 
 from render_plotoptix import ParticleSurfaceExtractor, PlotOptiXRenderOptions
-from render_vtk import CameraState, FluidConfig, DiffuseState, classify_whitewater_fast, load_frame_by_step
+from hagelslag.rendering import CameraState, DiffuseState, FluidConfig, classify_whitewater_fast, load_frame_by_step
 
 
 def mesh_to_polydata(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray | None) -> vtk.vtkPolyData:

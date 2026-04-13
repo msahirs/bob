@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from time import perf_counter
 
-from dfsph.runtime import DamBreakConfig
-from dfsph.solver import DFSPHSolver
+from hagelslag.runtime.config import DamBreakConfig
+from hagelslag.solvers.dfsph import DFSPHSolver
 
 
 def main() -> None:

@@ -675,7 +675,7 @@ def run_render(args: argparse.Namespace) -> None:
         frames = [_load_frame_by_step_lite(args.input_dir, args.step)]
         simulator = None
     else:
-        from render_vtk import (
+        from hagelslag.rendering import (
             CameraState,
             DiffuseOptions,
             DiffuseSimulator,
