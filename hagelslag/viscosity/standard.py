@@ -32,6 +32,7 @@ def _orthogonal_vectors(normals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 class StandardViscosityModel(ViscosityModel):
     def apply(self, solver: object) -> np.ndarray:
+        neighborhood = solver.neighborhood_data
         velocities = solver.velocities
         densities = solver.densities
         accel = np.zeros_like(velocities)
@@ -39,35 +40,35 @@ class StandardViscosityModel(ViscosityModel):
         h2 = h * h
         dim_factor = 10.0
 
-        if solver.fluid_i.size:
-            vel_diff = velocities[solver.fluid_i] - velocities[solver.fluid_j]
-            vel_proj = np.einsum("ij,ij->i", vel_diff, solver.fluid_displacements)
-            coeff_i = solver.fluid_visc_scales * vel_proj / np.maximum(densities[solver.fluid_j], 1.0e-9)
-            coeff_j = solver.fluid_visc_scales * vel_proj / np.maximum(densities[solver.fluid_i], 1.0e-9)
-            np.add.at(accel, solver.fluid_i, coeff_i[:, None] * solver.fluid_gradients)
-            np.add.at(accel, solver.fluid_j, -coeff_j[:, None] * solver.fluid_gradients)
+        if neighborhood.fluid_i.size:
+            vel_diff = velocities[neighborhood.fluid_i] - velocities[neighborhood.fluid_j]
+            vel_proj = np.einsum("ij,ij->i", vel_diff, neighborhood.fluid_displacements)
+            coeff_i = neighborhood.fluid_visc_scales * vel_proj / np.maximum(densities[neighborhood.fluid_j], 1.0e-9)
+            coeff_j = neighborhood.fluid_visc_scales * vel_proj / np.maximum(densities[neighborhood.fluid_i], 1.0e-9)
+            np.add.at(accel, neighborhood.fluid_i, coeff_i[:, None] * neighborhood.fluid_gradients)
+            np.add.at(accel, neighborhood.fluid_j, -coeff_j[:, None] * neighborhood.fluid_gradients)
 
-        if solver.boundary_owner.size:
-            if solver.boundary_model.uses_explicit_neighbors:
-                boundary_vel_diff = velocities[solver.boundary_owner] - solver.boundary_pair_velocities
-                vel_proj = np.einsum("ij,ij->i", boundary_vel_diff, solver.boundary_displacements)
-                coeff = solver.boundary_visc_scales * vel_proj / np.maximum(densities[solver.boundary_owner], 1.0e-9)
+        if neighborhood.boundary_owner.size:
+            if solver.boundary_positions.shape[0]:
+                boundary_vel_diff = velocities[neighborhood.boundary_owner] - neighborhood.boundary_pair_velocities
+                vel_proj = np.einsum("ij,ij->i", boundary_vel_diff, neighborhood.boundary_displacements)
+                coeff = neighborhood.boundary_visc_scales * vel_proj / np.maximum(densities[neighborhood.boundary_owner], 1.0e-9)
                 accel += _segment_sum_vector(
-                    coeff[:, None] * solver.boundary_gradients,
-                    solver.boundary_ptr,
+                    coeff[:, None] * neighborhood.boundary_gradients,
+                    neighborhood.boundary_ptr,
                     velocities.shape[0],
                 )
             else:
-                xi = solver.positions[solver.boundary_owner]
-                xj = solver.boundary_virtual_positions
+                xi = solver.positions[neighborhood.boundary_owner]
+                xj = neighborhood.boundary_sample_positions
                 xixj = xi - xj
                 nl = np.linalg.norm(xixj, axis=1)
                 valid = nl > 1.0e-4
                 if np.any(valid):
-                    owner = solver.boundary_owner[valid]
+                    owner = neighborhood.boundary_owner[valid]
                     xi = xi[valid]
                     xj = xj[valid]
-                    Vj = solver.boundary_virtual_volumes[valid]
+                    Vj = neighborhood.boundary_sample_volumes[valid]
                     nl = nl[valid]
 
                     normal = -xixj[valid] / nl[:, None]

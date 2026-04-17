@@ -6,8 +6,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .api import HagelslagSimulation
 from .runtime.config import DamBreakConfig
+from .simulation import Simulation
 
 
 def configure_axes(ax: plt.Axes, config: DamBreakConfig) -> None:
@@ -55,20 +55,20 @@ def main() -> None:
     args = parser.parse_args()
 
     config = DamBreakConfig(output_dir=args.output_dir)
-    sim = HagelslagSimulation(config)
+    sim = Simulation(config)
     states = sim.run(args.steps, save_every=args.save_every, log_every=args.log_every)
     output_dir = sim.write_output_bundle(snapshots=states)
 
     for state in states:
         save_frame(output_dir, state.positions, state.step, config)
 
-    solver = sim.solver
+    time_step = sim.time_step
     print(
-        f"steps={args.steps} particles={solver.positions.shape[0]} "
-        f"boundary={solver.boundary_positions.shape[0]} "
-        f"pressure_iters={solver.last_step_stats.get('pressure_iterations', 0):.0f} "
-        f"div_iters={solver.last_step_stats.get('divergence_iterations', 0):.0f} "
-        f"max_velocity={solver.last_step_stats.get('max_velocity', 0.0):.4f}"
+        f"steps={args.steps} particles={time_step.positions.shape[0]} "
+        f"boundary={time_step.boundary_positions.shape[0]} "
+        f"pressure_iters={time_step.last_step_stats.get('pressure_iterations', 0):.0f} "
+        f"div_iters={time_step.last_step_stats.get('divergence_iterations', 0):.0f} "
+        f"max_velocity={time_step.last_step_stats.get('max_velocity', 0.0):.4f}"
     )
 
 

@@ -2,33 +2,32 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import NeighborPairs, NeighborSearchBackend
+from .base import GridNeighborSearchBackend, NeighborPairs
 from .common import build_cell_index, cell_pair_indices
 
 
-class UniformGridNeighborSearch(NeighborSearchBackend):
+class UniformGridNeighborSearch(GridNeighborSearchBackend):
     def setup(self, solver: object) -> None:
         (
-            solver.boundary_grid_indices,
-            solver.boundary_grid_ptr,
-            solver.boundary_grid_counts,
-            solver.boundary_occupied_cells,
-        ) = solver._build_static_boundary_grid()
+            self.boundary_grid_indices,
+            self.boundary_grid_ptr,
+            self.boundary_grid_counts,
+            self.boundary_occupied_cells,
+        ) = build_cell_index(self.grid.compute_cell_ids(solver.boundary_positions), self.grid.grid_cell_count)
 
     def find_pairs(self, solver: object) -> NeighborPairs:
         radius2 = np.float32(solver.config.support_radius * solver.config.support_radius)
-        use_akinci = solver.boundary_model.uses_explicit_neighbors
-        fluid_cell_ids = solver._compute_cell_ids(solver.positions)
-        fluid_grid_indices, fluid_grid_ptr, fluid_grid_counts, occupied_cells = build_cell_index(fluid_cell_ids, solver.grid_cell_count)
+        fluid_cell_ids = self.grid.compute_cell_ids(solver.positions)
+        fluid_grid_indices, fluid_grid_ptr, fluid_grid_counts, occupied_cells = build_cell_index(fluid_cell_ids, self.grid.grid_cell_count)
 
         fluid_pair_owner_chunks: list[np.ndarray] = []
         fluid_pair_neighbor_chunks: list[np.ndarray] = []
         boundary_pair_owner_chunks: list[np.ndarray] = []
         boundary_pair_neighbor_chunks: list[np.ndarray] = []
 
-        cell_radius = solver.neighbor_cell_radius
-        nx = int(solver.grid_dims[0])
-        nxy = int(solver.grid_dims[0]) * int(solver.grid_dims[1])
+        cell_radius = self.grid.neighbor_cell_radius
+        nx = int(self.grid.grid_dims[0])
+        nxy = int(self.grid.grid_dims[0]) * int(self.grid.grid_dims[1])
 
         for cell_id in occupied_cells:
             cell_start = fluid_grid_ptr[cell_id]
@@ -43,15 +42,15 @@ class UniformGridNeighborSearch(NeighborSearchBackend):
 
             for dz in range(-cell_radius, cell_radius + 1):
                 nz = cz + dz
-                if nz < 0 or nz >= int(solver.grid_dims[2]):
+                if nz < 0 or nz >= int(self.grid.grid_dims[2]):
                     continue
                 for dy in range(-cell_radius, cell_radius + 1):
                     ny = cy + dy
-                    if ny < 0 or ny >= int(solver.grid_dims[1]):
+                    if ny < 0 or ny >= int(self.grid.grid_dims[1]):
                         continue
                     for dx in range(-cell_radius, cell_radius + 1):
                         nx_cell = cx + dx
-                        if nx_cell < 0 or nx_cell >= int(solver.grid_dims[0]):
+                        if nx_cell < 0 or nx_cell >= int(self.grid.grid_dims[0]):
                             continue
                         neighbor_cell_id = cell_id_int + dx + dy * nx + dz * nxy
                         if fluid_grid_counts[neighbor_cell_id] > 0 and neighbor_cell_id >= cell_id_int:
@@ -70,10 +69,10 @@ class UniformGridNeighborSearch(NeighborSearchBackend):
                             if owner.size:
                                 fluid_pair_owner_chunks.append(owner)
                                 fluid_pair_neighbor_chunks.append(neighbor)
-                        if use_akinci and solver.boundary_grid_counts[neighbor_cell_id] > 0:
-                            neigh_start = solver.boundary_grid_ptr[neighbor_cell_id]
-                            neigh_end = solver.boundary_grid_ptr[neighbor_cell_id + 1]
-                            boundary_idx = solver.boundary_grid_indices[neigh_start:neigh_end]
+                        if self.boundary_grid_counts[neighbor_cell_id] > 0:
+                            neigh_start = self.boundary_grid_ptr[neighbor_cell_id]
+                            neigh_end = self.boundary_grid_ptr[neighbor_cell_id + 1]
+                            boundary_idx = self.boundary_grid_indices[neigh_start:neigh_end]
                             owner, neighbor = cell_pair_indices(
                                 pos_a,
                                 fluid_idx_a,

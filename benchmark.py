@@ -2,20 +2,21 @@ from __future__ import annotations
 
 from time import perf_counter
 
+from hagelslag.simulation import Simulation
 from hagelslag.runtime.config import DamBreakConfig
-from hagelslag.solvers.dfsph import DFSPHSolver
 
 
 def main() -> None:
     config = DamBreakConfig()
-    solver = DFSPHSolver(config)
+    sim = Simulation(config)
+    time_step = sim.time_step
     steps = 10
     t0 = perf_counter()
-    solver.run(steps)
+    sim.run(steps)
     elapsed = perf_counter() - t0
     print(
-        f"steps={steps} particles={solver.positions.shape[0]} "
-        f"boundary={solver.boundary_positions.shape[0]} "
+        f"steps={steps} particles={time_step.positions.shape[0]} "
+        f"boundary={time_step.boundary_positions.shape[0]} "
         f"elapsed_s={elapsed:.3f} step_s={elapsed / steps:.4f}"
     )
 

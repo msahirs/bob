@@ -1,3 +1,4 @@
-from .dfsph import DFSPHSolver
+from .dfsph import DFSPH
+from .time_step import TimeStep
 
-__all__ = ["DFSPHSolver"]
+__all__ = ["DFSPH", "TimeStep"]

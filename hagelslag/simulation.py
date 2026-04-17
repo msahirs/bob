@@ -8,19 +8,29 @@ import numpy as np
 
 from .runtime.config import DamBreakConfig
 from .runtime.state import SimulationState
-from .solvers.dfsph import DFSPHSolver
+from .solvers.time_step import TimeStep
 
 
-class HagelslagSimulation:
-    def __init__(self, config: DamBreakConfig, solver: DFSPHSolver | None = None) -> None:
+class Simulation:
+    def __init__(self, config: DamBreakConfig, time_step: TimeStep | None = None) -> None:
         self.config = replace(config)
-        self.solver = solver or DFSPHSolver(self.config)
+        if time_step is not None:
+            self.time_step = time_step
+            return
+
+        method = str(self.config.solver_method).strip().lower()
+        if method == "dfsph":
+            from .solvers.dfsph import DFSPH
+
+            self.time_step = DFSPH(self.config)
+            return
+        raise ValueError(f"Unsupported solver_method: {self.config.solver_method}")
 
     def step(self) -> SimulationState:
-        return self.solver.step()
+        return self.time_step.step()
 
     def run(self, steps: int, save_every: int = 0, log_every: int = 0) -> list[SimulationState]:
-        return self.solver.run(steps=steps, save_every=save_every, log_every=log_every)
+        return self.time_step.run(steps=steps, save_every=save_every, log_every=log_every)
 
     def write_output_bundle(
         self,
@@ -44,10 +54,10 @@ class HagelslagSimulation:
 
         np.savez_compressed(
             target / "final_state.npz",
-            positions=self.solver.positions,
-            velocities=self.solver.velocities,
-            densities=self.solver.densities,
-            boundary_positions=self.solver.boundary_positions,
-            boundary_volumes=self.solver.boundary_volumes,
+            positions=self.time_step.positions,
+            velocities=self.time_step.velocities,
+            densities=self.time_step.densities,
+            boundary_positions=self.time_step.boundary_positions,
+            boundary_volumes=self.time_step.boundary_volumes,
         )
         return target

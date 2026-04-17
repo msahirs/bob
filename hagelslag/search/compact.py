@@ -2,43 +2,40 @@ from __future__ import annotations
 
 import numpy as np
 
-from .base import NeighborPairs, NeighborSearchBackend
+from .base import GridNeighborSearchBackend, NeighborPairs
 from .common import build_compact_cell_index, cell_pair_indices
 
 
-class CompactGridNeighborSearch(NeighborSearchBackend):
+class CompactGridNeighborSearch(GridNeighborSearchBackend):
     def setup(self, solver: object) -> None:
         (
-            solver._compact_boundary_order,
-            solver._compact_boundary_cells,
-            solver._compact_boundary_starts,
-            solver._compact_boundary_counts,
-            solver._compact_boundary_lookup,
-        ) = solver._build_static_boundary_compact_index()
+            self.boundary_order,
+            self.boundary_cells,
+            self.boundary_starts,
+            self.boundary_counts,
+            self.boundary_lookup,
+        ) = build_compact_cell_index(self.grid.compute_cell_ids(solver.boundary_positions), self.grid.grid_cell_count)
 
     def find_pairs(self, solver: object) -> NeighborPairs:
-        if solver._steps_per_z_sort > 0 and (solver._neighbor_search_counter % solver._steps_per_z_sort == 0):
-            solver._perform_z_sort()
-        solver._neighbor_search_counter += 1
-        use_akinci = solver.boundary_model.uses_explicit_neighbors
+        self.grid.maybe_z_sort(solver)
 
         radius2 = solver.config.support_radius * solver.config.support_radius
-        fluid_cell_ids = solver._compute_cell_ids(solver.positions)
+        fluid_cell_ids = self.grid.compute_cell_ids(solver.positions)
         fluid_order, fluid_cells, fluid_starts, fluid_counts, fluid_lookup = build_compact_cell_index(
             fluid_cell_ids,
-            solver.grid_cell_count,
+            self.grid.grid_cell_count,
         )
-        fluid_neighbor_lookup = solver._lookup_neighbor_cells(
+        fluid_neighbor_lookup = self.grid.lookup_neighbor_cells(
             fluid_cells,
-            solver._fluid_neighbor_offsets,
-            solver._fluid_neighbor_cell_offsets,
+            self.grid.fluid_neighbor_offsets,
+            self.grid.fluid_neighbor_cell_offsets,
             fluid_lookup,
         )
-        boundary_neighbor_lookup = solver._lookup_neighbor_cells(
+        boundary_neighbor_lookup = self.grid.lookup_neighbor_cells(
             fluid_cells,
-            solver._full_neighbor_offsets,
-            solver._full_neighbor_cell_offsets,
-            solver._compact_boundary_lookup,
+            self.grid.full_neighbor_offsets,
+            self.grid.full_neighbor_cell_offsets,
+            self.boundary_lookup,
         )
 
         fluid_pair_owner_chunks: list[np.ndarray] = []
@@ -70,23 +67,22 @@ class CompactGridNeighborSearch(NeighborSearchBackend):
                     fluid_pair_owner_chunks.append(owner)
                     fluid_pair_neighbor_chunks.append(neighbor)
 
-            if use_akinci:
-                boundary_neighbors = boundary_neighbor_lookup[idx]
-                for neighbor_idx in boundary_neighbors[boundary_neighbors >= 0]:
-                    neigh_start = int(solver._compact_boundary_starts[neighbor_idx])
-                    neigh_end = neigh_start + int(solver._compact_boundary_counts[neighbor_idx])
-                    boundary_idx = solver._compact_boundary_order[neigh_start:neigh_end]
-                    owner, neighbor = cell_pair_indices(
-                        pos_a,
-                        fluid_idx_a,
-                        solver.boundary_positions[boundary_idx],
-                        boundary_idx,
-                        radius2,
-                        same_set=False,
-                    )
-                    if owner.size:
-                        boundary_pair_owner_chunks.append(owner)
-                        boundary_pair_neighbor_chunks.append(neighbor)
+            boundary_neighbors = boundary_neighbor_lookup[idx]
+            for neighbor_idx in boundary_neighbors[boundary_neighbors >= 0]:
+                neigh_start = int(self.boundary_starts[neighbor_idx])
+                neigh_end = neigh_start + int(self.boundary_counts[neighbor_idx])
+                boundary_idx = self.boundary_order[neigh_start:neigh_end]
+                owner, neighbor = cell_pair_indices(
+                    pos_a,
+                    fluid_idx_a,
+                    solver.boundary_positions[boundary_idx],
+                    boundary_idx,
+                    radius2,
+                    same_set=False,
+                )
+                if owner.size:
+                    boundary_pair_owner_chunks.append(owner)
+                    boundary_pair_neighbor_chunks.append(neighbor)
 
         fluid_pairs = np.column_stack((np.concatenate(fluid_pair_owner_chunks), np.concatenate(fluid_pair_neighbor_chunks))).astype(np.int32, copy=False) if fluid_pair_owner_chunks else np.empty((0, 2), dtype=np.int32)
         boundary_owner = np.concatenate(boundary_pair_owner_chunks).astype(np.int32, copy=False) if boundary_pair_owner_chunks else np.empty(0, dtype=np.int32)

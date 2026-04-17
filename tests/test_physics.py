@@ -21,7 +21,7 @@ from hagelslag.solvers.kernels import (
     cubic_kernel_gradient_array,
 )
 from hagelslag.runtime.config import DamBreakConfig
-from hagelslag.solvers.dfsph import DFSPHSolver
+from hagelslag.solvers.dfsph import DFSPH
 
 
 # ===========================================================================
@@ -153,7 +153,7 @@ class TestAkinciVolumes:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        return DFSPHSolver(cfg)
+        return DFSPH(cfg)
 
     def test_volumes_are_positive(self):
         solver = self._make_akinci_solver()
@@ -201,21 +201,21 @@ class TestAkinciVolumes:
 
 class TestDFSPHFactor:
 
-    def _make_solver(self, boundary_method: str) -> DFSPHSolver:
+    def _make_solver(self, boundary_method: str) -> DFSPH:
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        return DFSPHSolver(cfg)
+        return DFSPH(cfg)
 
     def _first_step_factors(self, boundary_method: str) -> np.ndarray:
         solver = self._make_solver(boundary_method)
         solver.boundary_model.project_particles(solver.positions, solver.velocities)
         solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
-        solver._compute_densities()
-        return solver._compute_factors()
+        solver.compute_densities()
+        return solver.compute_factors()
 
     def test_factors_nonnegative(self):
         for method in ("akinci2012", "bender2019"):
@@ -239,8 +239,8 @@ class TestDFSPHFactor:
         solver.boundary_model.project_particles(solver.positions, solver.velocities)
         solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
-        solver._compute_densities()
-        factors = solver._compute_factors()
+        solver.compute_densities()
+        factors = solver.compute_factors()
 
         # Interior particles have many fluid-fluid pairs.  Near-boundary
         # particles also add boundary gradient.  So max factor should come
@@ -284,11 +284,11 @@ class TestDensityComputation:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.boundary_model.project_particles(solver.positions, solver.velocities)
         solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
-        return solver._compute_densities(), solver
+        return solver.compute_densities(), solver
 
     def test_densities_bounded_below(self):
         """Particle densities must be positive."""
@@ -351,12 +351,12 @@ class TestPressureAccel:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.boundary_model.project_particles(solver.positions, solver.velocities)
         solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
-        solver._compute_densities()
-        solver.factors = solver._compute_factors()
+        solver.compute_densities()
+        solver.simulation_data.factors = solver.compute_factors()
         n = solver.positions.shape[0]
         pressure = np.full(n, p_val)
         return solver, pressure
@@ -364,20 +364,20 @@ class TestPressureAccel:
     def test_accel_finite(self):
         for method in ("akinci2012", "bender2019"):
             solver, pressure = self._solver_with_uniform_pressure(method)
-            accel = solver._compute_pressure_accel(pressure)
+            accel = solver.compute_pressure_accel(pressure)
             assert np.all(np.isfinite(accel)), f"Non-finite pressure accel with {method}"
 
     def test_accel_scales_linearly_with_pressure(self):
         """a(2p) = 2 * a(p) since the formula is linear in pressure."""
         solver, pressure = self._solver_with_uniform_pressure("akinci2012", 0.3)
-        a1 = solver._compute_pressure_accel(pressure)
-        a2 = solver._compute_pressure_accel(2.0 * pressure)
+        a1 = solver.compute_pressure_accel(pressure)
+        a2 = solver.compute_pressure_accel(2.0 * pressure)
         np.testing.assert_allclose(a2, 2.0 * a1, atol=1e-12, rtol=1e-10)
 
     def test_zero_pressure_gives_zero_accel(self):
         solver, _ = self._solver_with_uniform_pressure("akinci2012", 0.0)
         pressure = np.zeros(solver.positions.shape[0])
-        accel = solver._compute_pressure_accel(pressure)
+        accel = solver.compute_pressure_accel(pressure)
         np.testing.assert_array_equal(accel, 0.0)
 
 
@@ -398,7 +398,7 @@ class TestDivergenceSolver:
             max_divergence_iterations=50,
             max_divergence_error_percent=0.1,
         )
-        return DFSPHSolver(cfg)
+        return DFSPH(cfg)
 
     def test_divergence_solver_reduces_error(self):
         """After the divergence solve, density change should be near zero."""
@@ -407,8 +407,8 @@ class TestDivergenceSolver:
             solver.boundary_model.project_particles(solver.positions, solver.velocities)
             solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
             solver._find_neighbors()
-            solver.densities = solver._compute_densities()
-            solver.factors = solver._compute_factors()
+            solver.densities = solver.compute_densities()
+            solver.simulation_data.factors = solver.compute_factors()
             iters, history, actual_err = solver._divergence_solve()
             assert iters >= 1, "At least 1 divergence iteration must run"
             assert np.isfinite(actual_err), "Divergence error must be finite"
@@ -436,7 +436,7 @@ class TestPressureSolver:
             max_pressure_iterations=50,
             max_density_error_percent=0.1,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.step()
         return solver
 
@@ -458,7 +458,7 @@ class TestPressureSolver:
             max_pressure_iterations=100,
             max_density_error_percent=0.5,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.step()
         stats = solver.last_step_stats
         # The actual density error (in percent) should be reasonably small
@@ -492,7 +492,7 @@ class TestPhysicsOneStep:
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.step()
         vy = solver.velocities[:, 1]  # y-axis is gravity axis
         free_fall = abs(solver.config.gravity[1]) * 0.01
@@ -515,7 +515,7 @@ class TestPhysicsOneStep:
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         domain_min = np.asarray(cfg.domain_min) - 2.0 * cfg.particle_radius
         domain_max = np.asarray(cfg.domain_max) + 2.0 * cfg.particle_radius
         for step in range(10):
@@ -539,7 +539,7 @@ class TestPhysicsOneStep:
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         domain_min = np.asarray(cfg.domain_min) - 2.0 * cfg.particle_radius
         domain_max = np.asarray(cfg.domain_max) + 2.0 * cfg.particle_radius
         for step in range(10):
@@ -573,7 +573,7 @@ class TestBenderBoundaryXj:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         bm = solver.boundary_model
         bm.project_particles(solver.positions, solver.velocities)
         bm.update_for_fluid(solver.positions, solver.velocities)
@@ -605,7 +605,7 @@ class TestBenderBoundaryXj:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         bm = solver.boundary_model
         bm.project_particles(solver.positions, solver.velocities)
         bm.update_for_fluid(solver.positions, solver.velocities)
@@ -644,7 +644,7 @@ class TestProjectParticles:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         bm = solver.boundary_model
 
         # Place a single particle slightly outside the domain (penetrating)
@@ -673,7 +673,7 @@ class TestProjectParticles:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         bm = solver.boundary_model
 
         # Interior particle
@@ -700,15 +700,15 @@ class TestComputeAijPj:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.boundary_model.project_particles(solver.positions, solver.velocities)
         solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
-        solver.densities = solver._compute_densities()
-        solver.factors = solver._compute_factors()
+        solver.densities = solver.compute_densities()
+        solver.simulation_data.factors = solver.compute_factors()
         pressure = np.ones(solver.positions.shape[0]) * 0.1
-        accel = solver._compute_pressure_accel(pressure)
-        aij = solver._compute_aij_pj(accel)
+        accel = solver.compute_pressure_accel(pressure)
+        aij = solver.compute_aij_pj(accel)
         assert np.all(np.isfinite(aij)), "aij_pj must be finite"
 
     def test_zero_accel_gives_zero_aij(self):
@@ -717,14 +717,14 @@ class TestComputeAijPj:
             neighbor_search_backend="kdtree",
             dt=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         solver.boundary_model.project_particles(solver.positions, solver.velocities)
         solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
-        solver.densities = solver._compute_densities()
-        solver.factors = solver._compute_factors()
+        solver.densities = solver.compute_densities()
+        solver.simulation_data.factors = solver.compute_factors()
         accel = np.zeros_like(solver.positions)
-        aij = solver._compute_aij_pj(accel)
+        aij = solver.compute_aij_pj(accel)
         np.testing.assert_array_equal(aij, 0.0)
 
 
@@ -744,7 +744,7 @@ class TestMultiStepStability:
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         m = solver.config.particle_mass
         # Free-fall KE after 20 steps: 0.5 * m * (g * 20*dt)^2
         g = abs(solver.config.gravity[1])
@@ -769,7 +769,7 @@ class TestMultiStepStability:
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
         )
-        solver = DFSPHSolver(cfg)
+        solver = DFSPH(cfg)
         m = solver.config.particle_mass
         g = abs(solver.config.gravity[1])
         dt = cfg.dt

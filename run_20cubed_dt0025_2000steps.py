@@ -120,7 +120,7 @@ def _encode_mp4(frames_dir: Path, out_mp4: Path, fps: int = 25) -> None:
 
 def _run_simulation(run_cfg: dict) -> None:
     from hagelslag.runtime.config import DamBreakConfig
-    from hagelslag.api import HagelslagSimulation
+    from hagelslag.simulation import Simulation
 
     cfg_kwargs = {**COMMON, **run_cfg}
     cfg = DamBreakConfig(**cfg_kwargs)
@@ -131,7 +131,7 @@ def _run_simulation(run_cfg: dict) -> None:
     frames_dir.mkdir(exist_ok=True)
 
     print(f"[{label}] starting {STEPS} steps (dt={DT}), saving every {SAVE_EVERY} …", flush=True)
-    sim = HagelslagSimulation(cfg)
+    sim = Simulation(cfg)
 
     domain_min = list(cfg.domain_min)
     domain_max = list(cfg.domain_max)
@@ -139,7 +139,7 @@ def _run_simulation(run_cfg: dict) -> None:
     sim_time = 0.0
     for step in range(1, STEPS + 1):
         state = sim.step()
-        sim_time += sim.solver.last_step_stats.get("dt_used", cfg.dt)
+        sim_time += sim.time_step.last_step_stats.get("dt_used", cfg.dt)
 
         if step % SAVE_EVERY == 0:
             np.savez_compressed(
@@ -154,7 +154,7 @@ def _run_simulation(run_cfg: dict) -> None:
                         domain_min, domain_max, label)
 
         if step % SAVE_EVERY == 0:
-            stats = sim.solver.last_step_stats
+            stats = sim.time_step.last_step_stats
             print(
                 f"[{label}] step={step}/{STEPS} t={sim_time:.4f}s "
                 f"p_iter={stats.get('pressure_iterations',0):.0f} "

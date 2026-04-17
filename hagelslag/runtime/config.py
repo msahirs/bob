@@ -28,6 +28,7 @@ class DamBreakConfig:
     boundary_map_resolution: tuple[int, int, int] = (40, 20, 20)
     boundary_map_thickness: float = 0.0
     neighbor_search_backend: str = "kdtree"
+    solver_method: str = "dfsph"
     steps_per_z_sort: int = 500
     support_radius: float = 0.16
     neighbor_cell_size_factor: float | None = None
@@ -63,6 +64,10 @@ class DamBreakConfig:
         valid_backends = {"kdtree", "grid", "compactnsearch", "treensearch"}
         if backend not in valid_backends:
             raise ValueError(f"Unsupported neighbor_search_backend: {self.neighbor_search_backend}")
+        solver_method = str(self.solver_method).lower()
+        valid_solver_methods = {"dfsph"}
+        if solver_method not in valid_solver_methods:
+            raise ValueError(f"Unsupported solver_method: {self.solver_method}")
         boundary_method = str(self.boundary_method).lower()
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:

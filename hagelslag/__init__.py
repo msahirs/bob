@@ -1,11 +1,13 @@
-from .api import HagelslagSimulation
 from .runtime.config import DamBreakConfig
 from .runtime.state import SimulationState
-from .solvers.dfsph import DFSPHSolver
+from .simulation import Simulation
+from .solvers.dfsph import DFSPH
+from .solvers.time_step import TimeStep
 
 __all__ = [
     "DamBreakConfig",
-    "DFSPHSolver",
-    "HagelslagSimulation",
+    "DFSPH",
+    "Simulation",
     "SimulationState",
+    "TimeStep",
 ]

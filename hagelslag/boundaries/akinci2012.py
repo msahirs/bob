@@ -22,10 +22,6 @@ class BoundaryModelAkinci2012(BoundaryModel):
         self._sample_volumes = self._compute_sample_volumes()
 
     @property
-    def uses_explicit_neighbors(self) -> bool:
-        return True
-
-    @property
     def sample_positions(self) -> np.ndarray:
         return self._sample_positions
 

@@ -269,8 +269,6 @@ class CubicLagrangeDiscreteGrid:
     m_cells: np.ndarray = field(init=False)
     m_cell_map: list[np.ndarray] = field(init=False, default_factory=list)
     m_node_positions: np.ndarray = field(init=False)
-    m_eval_value_buffer: np.ndarray = field(init=False)
-    m_eval_grad_buffer: np.ndarray = field(init=False)
 
     def __post_init__(self) -> None:
         self.m_domain_min = np.asarray(self.m_domain_min, dtype=np.float64)
@@ -281,13 +279,6 @@ class CubicLagrangeDiscreteGrid:
         self.m_n_cells = int(np.prod(self.m_resolution, dtype=np.int64))
         self.m_cells = self._build_cells()
         self.m_node_positions = self.indexToNodePosition(np.arange(int(self.m_cells.max()) + 1, dtype=np.int64))
-        self.m_eval_value_buffer = np.empty(0, dtype=np.float64)
-        self.m_eval_grad_buffer = np.empty((0, 3), dtype=np.float64)
-
-    def _ensure_eval_capacity(self, n: int) -> None:
-        if self.m_eval_value_buffer.shape[0] < n:
-            self.m_eval_value_buffer = np.empty(n, dtype=np.float64)
-            self.m_eval_grad_buffer = np.empty((n, 3), dtype=np.float64)
 
     def indexToNodePosition(self, l: np.ndarray) -> np.ndarray:
         n = self.m_resolution.astype(np.int64)
@@ -443,37 +434,6 @@ class CubicLagrangeDiscreteGrid:
         N, dN = _shape_function_(xi, compute_gradient=compute_gradient)
         return ShapeFunctionQuery(valid=valid, cell=cell, c0=c0, N=N, dN=dN)
 
-    def interpolate(
-        self,
-        field_id: int,
-        x: np.ndarray,
-        query: ShapeFunctionQuery | None = None,
-        gradient: bool = False,
-    ) -> tuple[np.ndarray, np.ndarray | None]:
-        x = np.asarray(x, dtype=np.float64)
-        self._ensure_eval_capacity(x.shape[0])
-        values = self.m_eval_value_buffer[: x.shape[0]]
-        values.fill(np.inf)
-        gradients = self.m_eval_grad_buffer[: x.shape[0]] if gradient else None
-        if gradients is not None:
-            gradients.fill(0.0)
-
-        if query is None:
-            query = self.determineShapeFunctions(field_id, x, compute_gradient=gradient)
-        if not np.any(query.valid):
-            return values.copy(), gradients.copy() if gradients is not None else None
-
-        coeff = self.m_nodes[field_id][query.cell]
-        values_valid = np.einsum("ij,ij->i", coeff, query.N)
-        values[query.valid] = values_valid
-        if gradient and gradients is not None and query.dN is not None:
-            gradients_valid = np.einsum("ij,ijk->ik", coeff, query.dN)
-            gradients_valid *= query.c0
-            gradients[query.valid] = gradients_valid
-            return values.copy(), gradients.copy()
-        return values.copy(), None
-
-
 @dataclass(slots=True)
 class BoxVolumeMap:
     box_min: np.ndarray
@@ -486,14 +446,9 @@ class BoxVolumeMap:
     m_map: CubicLagrangeDiscreteGrid = field(init=False)
     m_signedDistanceFieldId: int = field(init=False)
     m_boundaryVolumeFieldId: int = field(init=False)
-    m_boundaryKernelFieldId: int = field(init=False)
     m_integrationOffsets: np.ndarray = field(init=False)
     m_integrationWeights: np.ndarray = field(init=False)
-    m_kernelIntegrationWeights: np.ndarray = field(init=False)
     m_fullVolumeValue: float = field(init=False)
-    m_fullKernelValue: float = field(init=False)
-    _kernel_distance_lut: np.ndarray = field(init=False)
-    _kernel_value_lut: np.ndarray = field(init=False)
     _query_dist_buffer: np.ndarray = field(init=False)
     _query_volume_buffer: np.ndarray = field(init=False)
     _query_normal_buffer: np.ndarray = field(init=False)
@@ -514,24 +469,14 @@ class BoxVolumeMap:
         self.spacing = float(np.max(span / self.map_resolution.astype(np.float64)))
         self.m_map = CubicLagrangeDiscreteGrid(domain_min, domain_max, self.map_resolution)
         self.m_integrationOffsets, self.m_integrationWeights = self._integrationRule()
-        integration_norms = np.linalg.norm(self.m_integrationOffsets, axis=1)
-        self.m_kernelIntegrationWeights = self.m_integrationWeights * cubic_kernel_value_array(
-            integration_norms,
-            self.support_radius,
-        )
         self.m_fullVolumeValue = 0.8 * float(self.m_integrationWeights.sum())
-        self.m_fullKernelValue = 0.8 * float(self.m_kernelIntegrationWeights.sum())
         self._query_dist_buffer = np.empty(0, dtype=np.float64)
         self._query_volume_buffer = np.empty(0, dtype=np.float64)
         self._query_normal_buffer = np.empty((0, 3), dtype=np.float64)
-        self._kernel_distance_lut = np.linspace(0.0, self.support_radius, 4097, dtype=np.float64)
-        self._kernel_value_lut = cubic_kernel_value_array(self._kernel_distance_lut, self.support_radius)
         # Following Bender et al. 2019, field 0 stores the signed distance
-        # and field 1 stores only the boundary volume. Pressure gradients are
-        # later computed with the SPH kernel, not by differentiating the map.
+        # and field 1 stores only the boundary volume.
         self.m_signedDistanceFieldId = self.m_map.addFunction(self.signedDistance)
         self.m_boundaryVolumeFieldId = self._add_boundary_volume_field()
-        self.m_boundaryKernelFieldId = self._add_boundary_kernel_field()
 
     def _ensure_query_capacity(self, n: int) -> None:
         if self._query_dist_buffer.shape[0] < n:
@@ -644,63 +589,6 @@ class BoxVolumeMap:
             return dist, normal, feature_count
         return dist, normal
 
-    def queryBoundaryVolume(self, x: np.ndarray, query: ShapeFunctionQuery | None = None) -> np.ndarray:
-        volume = self.queryBoundaryVolumeOnly(x, query=query)
-        return volume.copy()
-
-    def queryBoundaryVolumeOnly(
-        self,
-        x: np.ndarray,
-        query: ShapeFunctionQuery | None = None,
-    ) -> np.ndarray:
-        x = np.asarray(x, dtype=np.float64)
-        if query is None:
-            query = self.m_map.determineShapeFunctions(
-                self.m_boundaryVolumeFieldId,
-                x,
-                compute_gradient=False,
-            )
-        self._ensure_query_capacity(x.shape[0])
-        volume = self._query_volume_buffer[: x.shape[0]]
-        self._evaluate_field_with_query(
-            self.m_boundaryVolumeFieldId,
-            query,
-            out_values=volume,
-            invalid_value=0.0,
-        )
-        return volume
-
-    def queryBoundaryKernelWeightOnly(
-        self,
-        x: np.ndarray,
-        query: ShapeFunctionQuery | None = None,
-    ) -> np.ndarray:
-        x = np.asarray(x, dtype=np.float64)
-        if query is None:
-            query = self.m_map.determineShapeFunctions(
-                self.m_boundaryKernelFieldId,
-                x,
-                compute_gradient=False,
-            )
-        self._ensure_query_capacity(x.shape[0])
-        kernel_weight = self._query_dist_buffer[: x.shape[0]]
-        self._evaluate_field_with_query(
-            self.m_boundaryKernelFieldId,
-            query,
-            out_values=kernel_weight,
-            invalid_value=0.0,
-        )
-        return kernel_weight
-
-    def kernelDistanceFromWeight(self, kernel_value: np.ndarray) -> np.ndarray:
-        kernel_value = np.asarray(kernel_value, dtype=np.float64)
-        clipped = np.clip(kernel_value, 0.0, self._kernel_value_lut[0])
-        return np.interp(
-            clipped,
-            self._kernel_value_lut[::-1],
-            self._kernel_distance_lut[::-1],
-        )
-
     def queryBoundaryState(
         self,
         x: np.ndarray,
@@ -742,14 +630,6 @@ class BoxVolumeMap:
             )
         return dist, normals, volume
 
-    def querySignedDistanceAndNormal(
-        self,
-        x: np.ndarray,
-        query: ShapeFunctionQuery | None = None,
-    ) -> tuple[np.ndarray, np.ndarray]:
-        dist, normals, _ = self.queryBoundaryState(x, query=query, need_volume=False)
-        return dist.copy(), normals.copy()
-
     def _boundary_volume_masks(self, dist: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         # For an exact signed-distance field, these regions are trivial:
         # dist <= -h  => the full support ball lies in the boundary region
@@ -779,23 +659,3 @@ class BoxVolumeMap:
         self.m_map.m_n_fields += 1
         return field_id
 
-    def _add_boundary_kernel_field(self) -> int:
-        x = self.m_map.m_node_positions
-        dist = self.m_map.m_nodes[self.m_signedDistanceFieldId]
-        kernel_weight = np.zeros(x.shape[0], dtype=np.float64)
-        full, transition = self._boundary_volume_masks(dist)
-        kernel_weight[full] = self.m_fullKernelValue
-        active_idx = np.flatnonzero(transition)
-        chunk_size = 512
-        for start in range(0, active_idx.size, chunk_size):
-            idx = active_idx[start : start + chunk_size]
-            sample_points = x[idx, None, :] + self.m_integrationOffsets[None, :, :]
-            phi = self.signedDistance(sample_points.reshape(-1, 3)).reshape(sample_points.shape[:2])
-            kernel_weight[idx] = 0.8 * (
-                _cubic_extension_function(phi, self.support_radius) @ self.m_kernelIntegrationWeights
-            )
-        self.m_map.m_nodes.append(kernel_weight)
-        self.m_map.m_cell_map.append(np.arange(self.m_map.m_n_cells, dtype=np.int64))
-        field_id = self.m_map.m_n_fields
-        self.m_map.m_n_fields += 1
-        return field_id
