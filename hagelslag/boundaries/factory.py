@@ -8,8 +8,8 @@ from .bender2019 import BoundaryModelBender2019
 
 def create_boundary_model(config: DamBreakConfig) -> BoundaryModel:
     method = str(config.boundary_method).lower()
-    if method == "akinci2012":
-        return BoundaryModelAkinci2012(config)
-    if method == "bender2019":
-        return BoundaryModelBender2019(config)
-    raise ValueError(f"Unsupported boundary_method: {config.boundary_method}")
+    models = {
+        "akinci2012": BoundaryModelAkinci2012,
+        "bender2019": BoundaryModelBender2019,
+    }
+    return models[method](config)

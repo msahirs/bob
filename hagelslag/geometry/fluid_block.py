@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import numpy as np
+import jax.numpy as jnp
 
 from ..runtime.config import DamBreakConfig
 
@@ -8,75 +8,75 @@ from ..runtime.config import DamBreakConfig
 def _rectilinear_axis_positions(
     min_value: float,
     max_value: float,
-    diameter: float,
+    spacing: float,
     count: int | None,
-) -> np.ndarray:
+) -> jnp.ndarray:
     extent = float(max_value - min_value)
-    radius = 0.5 * diameter
+    radius = 0.5 * spacing
     eps = 1.0e-9
     explicit_count = count is not None
 
     if count is None:
-        count = int(np.floor((extent + eps) / diameter))
+        count = int(jnp.floor((extent + eps) / spacing))
     if count <= 0:
-        return np.empty(0, dtype=np.float64)
+        return jnp.empty(0, dtype=jnp.float32)
 
-    # Match the regular block seeding used by SPlisHSPlasH:
-    # the first center is at min + d and the box extent required for n particles
-    # is (n + 1) * d. This leaves one particle radius of free space to the seed
-    # primitive on both sides and avoids a compressed wall-touching initial state.
     if explicit_count:
-        required_extent = (count + 1) * diameter
+        required_extent = (count + 1) * spacing
         if required_extent > extent + eps:
-            raise ValueError(
-                f"Seed extent {extent:.6f} is too small for {count} particles of diameter {diameter:.6f} "
-                f"with SPlisHSPlasH-style regular seeding; need at least {(count + 1) * diameter:.6f}."
+            msg = (
+                f"Seed extent {extent:.6f} is too small for {count} particles of spacing {spacing:.6f}; "
+                f"need at least {required_extent:.6f}."
             )
-        return min_value + diameter + np.arange(count, dtype=np.float64) * diameter
+            raise ValueError(msg)
+        return min_value + spacing + jnp.arange(count, dtype=jnp.float32) * spacing
 
-    required_extent = count * diameter
+    required_extent = count * spacing
     clearance = 0.5 * (extent - required_extent)
     first_center = min_value + clearance + radius
-    return first_center + np.arange(count, dtype=np.float64) * diameter
+    return first_center + jnp.arange(count, dtype=jnp.float32) * spacing
 
 
-def make_grid_points(min_corner: np.ndarray, max_corner: np.ndarray, spacing: float) -> np.ndarray:
+def make_grid_points(min_corner: jnp.ndarray, max_corner: jnp.ndarray, spacing: float) -> jnp.ndarray:
+    min_corner = jnp.asarray(min_corner, dtype=jnp.float32)
+    max_corner = jnp.asarray(max_corner, dtype=jnp.float32)
     axes = [
-        np.arange(min_corner[k], max_corner[k] + 0.25 * spacing, spacing, dtype=np.float64)
+        min_corner[k] + spacing * jnp.arange(int(jnp.floor((max_corner[k] - min_corner[k]) / spacing)) + 1, dtype=jnp.float32)
         for k in range(3)
     ]
-    xx, yy, zz = np.meshgrid(*axes, indexing="ij")
-    return np.column_stack((xx.ravel(), yy.ravel(), zz.ravel()))
+    xx, yy, zz = jnp.meshgrid(*axes, indexing="ij")
+    return jnp.stack((xx.reshape(-1), yy.reshape(-1), zz.reshape(-1)), axis=1)
 
 
-def make_fluid_block(config: DamBreakConfig) -> np.ndarray:
+def make_fluid_block(config: DamBreakConfig) -> jnp.ndarray:
     particle_radius = config.particle_radius
     diam = config.particle_diameter
     mode = config.fluid_block_mode
     eps = 1.0e-9
-    min_x = np.asarray(config.fluid_min, dtype=np.float64)
-    max_x = np.asarray(config.fluid_max, dtype=np.float64)
+    min_x = tuple(float(v) for v in config.fluid_min)
+    max_x = tuple(float(v) for v in config.fluid_max)
 
     if mode == 0:
         counts = config.fluid_counts
+        spacing = config.spacing_vec
         axes = [
-            _rectilinear_axis_positions(min_x[k], max_x[k], diam, None if counts is None else counts[k])
+            _rectilinear_axis_positions(min_x[k], max_x[k], spacing[k], None if counts is None else counts[k])
             for k in range(3)
         ]
         if any(axis.size == 0 for axis in axes):
-            return np.empty((0, 3), dtype=np.float64)
-        xx, yy, zz = np.meshgrid(*axes, indexing="ij")
-        return np.column_stack((xx.ravel(), yy.ravel(), zz.ravel()))
+            return jnp.empty((0, 3), dtype=jnp.float32)
+        xx, yy, zz = jnp.meshgrid(*axes, indexing="ij")
+        return jnp.stack((xx.reshape(-1), yy.reshape(-1), zz.reshape(-1)), axis=1)
 
     xshift = diam
     yshift = diam
     if mode == 1:
-        yshift = np.sqrt(3.0) * particle_radius + eps
+        yshift = float(jnp.sqrt(jnp.asarray(3.0, dtype=jnp.float32))) * particle_radius + eps
     elif mode == 2:
-        xshift = np.sqrt(6.0) * diam / 3.0 + eps
-        yshift = np.sqrt(3.0) * particle_radius + eps
+        xshift = float(jnp.sqrt(jnp.asarray(6.0, dtype=jnp.float32))) * diam / 3.0 + eps
+        yshift = float(jnp.sqrt(jnp.asarray(3.0, dtype=jnp.float32))) * particle_radius + eps
 
-    diff = max_x - min_x
+    diff = [max_x[k] - min_x[k] for k in range(3)]
     if mode == 1:
         diff[0] -= diam
         diff[2] -= diam
@@ -84,30 +84,28 @@ def make_fluid_block(config: DamBreakConfig) -> np.ndarray:
         diff[0] -= xshift
         diff[2] -= diam
 
-    steps_x = int(round(diff[0] / xshift)) - 1
-    steps_y = int(round(diff[1] / yshift)) - 1
-    steps_z = int(round(diff[2] / diam)) - 1
+    steps_x = round(diff[0] / xshift) - 1
+    steps_y = round(diff[1] / yshift) - 1
+    steps_z = round(diff[2] / diam) - 1
     if steps_x <= 1 or steps_y <= 1 or steps_z <= 1:
-        return np.empty((0, 3), dtype=np.float64)
+        return jnp.empty((0, 3), dtype=jnp.float32)
 
-    start = min_x + diam * np.ones(3, dtype=np.float64)
-    pts: list[np.ndarray] = []
+    start = (min_x[0] + diam, min_x[1] + diam, min_x[2] + diam)
+    points: list[tuple[float, float, float]] = []
     for j in range(steps_x):
         for k in range(steps_y):
             for l in range(steps_z):
-                curr = np.array([j * xshift, k * yshift, l * diam], dtype=np.float64) + start
+                curr = [j * xshift + start[0], k * yshift + start[1], l * diam + start[2]]
                 if mode == 1:
                     if k % 2 == 0:
-                        curr += np.array([0.0, 0.0, particle_radius], dtype=np.float64)
+                        curr[2] += particle_radius
                     else:
-                        curr += np.array([particle_radius, 0.0, 0.0], dtype=np.float64)
+                        curr[0] += particle_radius
                 elif mode == 2:
-                    curr += np.array([0.0, 0.0, particle_radius], dtype=np.float64)
-                    shift_vec = np.zeros(3, dtype=np.float64)
+                    curr[2] += particle_radius
                     if j % 2:
-                        shift_vec[2] += diam / (2.0 * (-1.0 if k % 2 else 1.0))
+                        curr[2] += diam / (2.0 * (-1.0 if k % 2 else 1.0))
                     if k % 2 == 0:
-                        shift_vec[0] += xshift / 2.0
-                    curr += shift_vec
-                pts.append(curr)
-    return np.asarray(pts, dtype=np.float64)
+                        curr[0] += xshift / 2.0
+                points.append((curr[0], curr[1], curr[2]))
+    return jnp.asarray(points, dtype=jnp.float32)

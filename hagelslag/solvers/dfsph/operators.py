@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+import jax
+import jax.numpy as jnp
+
+from ..kernels import cubic_kernel_value
+from .neighbors import NeighborState
+from .params import DFSPHParameters
+from ...search.jax_utils import scatter_pair_scalar, scatter_pair_vector
+
+
+def compute_densities(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
+    w0 = cubic_kernel_value(jnp.asarray(0.0, dtype=params.dtype), params.support_radius)
+    rho = params.fluid_volume * (w0 + pre.fluid_kernel_sum) + pre.boundary_kernel_weighted_sum
+    return params.density0 * rho
+
+
+def compute_factors(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
+    grad_p_i = params.fluid_volume * pre.fluid_grad_sum + pre.boundary_grad_sum
+    sum_grad_p_k = (params.fluid_volume * params.fluid_volume) * pre.fluid_grad_sq_sum
+    sum_grad_p_k += jnp.einsum("ij,ij->i", grad_p_i, grad_p_i)
+    return jnp.where(sum_grad_p_k > 1.0e-9, 1.0 / sum_grad_p_k, 0.0)
+
+
+def compute_density_change(params: DFSPHParameters, pre: NeighborState, velocities: jax.Array) -> jax.Array:
+    vel_diff = velocities[pre.fluid_pair_i] - velocities[pre.fluid_pair_j]
+    contrib = params.fluid_volume * jnp.einsum("ij,ij->i", vel_diff, pre.fluid_gradients)
+    change = scatter_pair_scalar(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, contrib, contrib)
+    change += jnp.einsum("ij,ij->i", velocities, pre.boundary_grad_sum)
+    change -= pre.boundary_velocity_grad_sum
+    return change
+
+
+def compute_pressure_accel(params: DFSPHParameters, pre: NeighborState, pressure_rho2: jax.Array) -> jax.Array:
+    coeff = -params.fluid_volume * (pressure_rho2[pre.fluid_pair_i] + pressure_rho2[pre.fluid_pair_j])
+    pair_accel = coeff[:, None] * pre.fluid_gradients
+    accel = scatter_pair_vector(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, pair_accel, -pair_accel)
+    accel -= pressure_rho2[:, None] * pre.boundary_grad_sum
+    return accel
+
+
+def compute_aij_pj(params: DFSPHParameters, pre: NeighborState, accel: jax.Array) -> jax.Array:
+    accel_diff = accel[pre.fluid_pair_i] - accel[pre.fluid_pair_j]
+    contrib = params.fluid_volume * jnp.einsum("ij,ij->i", accel_diff, pre.fluid_gradients)
+    result = scatter_pair_scalar(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, contrib, contrib)
+    result += jnp.einsum("ij,ij->i", accel, pre.boundary_grad_sum)
+    return result
+
+
+def compute_pressure_accel_and_aij(params: DFSPHParameters, pre: NeighborState, pressure_rho2: jax.Array) -> tuple[jax.Array, jax.Array]:
+    accel = compute_pressure_accel(params, pre, pressure_rho2)
+    return accel, compute_aij_pj(params, pre, accel)
+
+
+def divergence_solve(
+    params: DFSPHParameters,
+    pre: NeighborState,
+    velocities: jax.Array,
+    factors: jax.Array,
+    pressure_rho2_v: jax.Array,
+    dt: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    density_change = jnp.maximum(compute_density_change(params, pre, velocities), 0.0)
+    valid = pre.total_neighbor_counts >= 20
+    density_change = jnp.where(valid, density_change, 0.0)
+    factor = factors / dt
+    warm_pressure = jnp.where(
+        density_change > 0.0,
+        0.5 * jnp.minimum(pressure_rho2_v, 0.5) / dt,
+        0.0,
+    )
+    pressure = jnp.where(params.enable_divergence_warmstart, warm_pressure, density_change * factor)
+    eta = (params.max_divergence_error_percent * 0.01 * params.density0) / dt
+    init_avg = jnp.asarray(jnp.inf, dtype=params.dtype)
+
+    def cond_fun(carry: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        iterations, _, avg_error = carry
+        return (iterations < params.min_divergence_iterations) | (
+            (iterations < params.max_divergence_iterations) & (avg_error > eta)
+        )
+
+    def body_fun(carry: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        iterations, pressure_now, _ = carry
+        _, aij = compute_pressure_accel_and_aij(params, pre, pressure_now)
+        aij_pj = dt * aij
+        residual = jnp.minimum(-density_change - aij_pj, 0.0)
+        residual = jnp.where(valid, residual, 0.0)
+        next_pressure = jnp.maximum(
+            pressure_now - params.jacobi_omega * (-density_change - aij_pj) * factor,
+            0.0,
+        )
+        avg_error = jnp.mean(-params.density0 * residual)
+        return iterations + 1, next_pressure, avg_error
+
+    iterations, pressure, avg_error = jax.lax.while_loop(
+        cond_fun,
+        body_fun,
+        (jnp.array(0, dtype=jnp.int32), pressure, init_avg),
+    )
+    pressure_accel = compute_pressure_accel(params, pre, pressure)
+    velocities = velocities + dt * pressure_accel
+    pressure_rho2_v = jnp.where(params.enable_divergence_warmstart & valid, pressure * dt, 0.0)
+    initial_error = jnp.mean(params.density0 * density_change)
+    actual_error = jnp.where(iterations > 0, avg_error, initial_error)
+    residual = actual_error
+    return velocities, pressure_accel, pressure_rho2_v, iterations, residual, actual_error
+
+
+def pressure_solve(
+    params: DFSPHParameters,
+    pre: NeighborState,
+    densities: jax.Array,
+    velocities: jax.Array,
+    factors: jax.Array,
+    pressure_rho2: jax.Array,
+    dt: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    density_adv = densities / params.density0 + dt * compute_density_change(params, pre, velocities)
+    factor = factors / (dt * dt)
+    warm_pressure = jnp.where(
+        density_adv > 1.0,
+        0.5 * jnp.minimum(pressure_rho2, 0.00025) / (dt * dt),
+        0.0,
+    )
+    cold_pressure = jnp.maximum(density_adv - 1.0, 0.0) * factor
+    pressure = jnp.where(params.enable_pressure_warmstart, warm_pressure, cold_pressure)
+    eta = params.max_density_error_percent * 0.01 * params.density0
+    init_avg = jnp.asarray(jnp.inf, dtype=params.dtype)
+
+    def cond_fun(carry: tuple[jax.Array, jax.Array, jax.Array]) -> jax.Array:
+        iterations, _, avg_error = carry
+        return (iterations < params.min_pressure_iterations) | (
+            (iterations < params.max_pressure_iterations) & (avg_error > eta)
+        )
+
+    def body_fun(carry: tuple[jax.Array, jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array, jax.Array]:
+        iterations, pressure_now, _ = carry
+        _, aij = compute_pressure_accel_and_aij(params, pre, pressure_now)
+        aij_pj = dt * dt * aij
+        residual = jnp.minimum(1.0 - density_adv - aij_pj, 0.0)
+        next_pressure = jnp.maximum(
+            pressure_now - params.jacobi_omega * (1.0 - density_adv - aij_pj) * factor,
+            0.0,
+        )
+        avg_error = jnp.mean(-params.density0 * residual)
+        return iterations + 1, next_pressure, avg_error
+
+    iterations, pressure, avg_error = jax.lax.while_loop(
+        cond_fun,
+        body_fun,
+        (jnp.array(0, dtype=jnp.int32), pressure, init_avg),
+    )
+    pressure_accel = compute_pressure_accel(params, pre, pressure)
+    velocities = velocities + dt * pressure_accel
+    compressed = density_adv > 1.0
+    pressure_rho2 = jnp.where(params.enable_pressure_warmstart & compressed, pressure * (dt * dt), 0.0)
+    initial_error = jnp.mean(jnp.maximum(density_adv - 1.0, 0.0) * params.density0)
+    actual_error = jnp.where(iterations > 0, avg_error, initial_error)
+    residual = actual_error
+    return velocities, pressure_accel, pressure_rho2, density_adv, iterations, residual, actual_error

@@ -1,65 +1,57 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 
-import numpy as np
+import jax
+import jax.numpy as jnp
 
 
-@dataclass(slots=True)
+@jax.tree_util.register_pytree_node_class
+@dataclass(frozen=True, slots=True)
 class RigidBodyState:
-    position: np.ndarray
-    rotation: np.ndarray
-    velocity: np.ndarray
-    angular_velocity: np.ndarray
-    dynamic: bool = False
-    animated: bool = False
+    position: jax.Array
+    rotation: jax.Array
+    velocity: jax.Array
+    angular_velocity: jax.Array
+
+    def tree_flatten(self) -> tuple[tuple[jax.Array, ...], None]:
+        return (self.position, self.rotation, self.velocity, self.angular_velocity), None
 
     @classmethod
-    def identity_box(cls, domain_min: np.ndarray, domain_max: np.ndarray) -> "RigidBodyState":
-        center = 0.5 * (np.asarray(domain_min, dtype=np.float64) + np.asarray(domain_max, dtype=np.float64))
+    def tree_unflatten(cls, aux_data: None, children: tuple[jax.Array, ...]) -> "RigidBodyState":
+        del aux_data
+        return cls(position=children[0], rotation=children[1], velocity=children[2], angular_velocity=children[3])
+
+    @classmethod
+    def identity_box(cls, domain_min: jax.Array, domain_max: jax.Array) -> "RigidBodyState":
+        domain_min = jnp.asarray(domain_min, dtype=jnp.float32)
+        domain_max = jnp.asarray(domain_max, dtype=jnp.float32)
         return cls(
-            position=center,
-            rotation=np.eye(3, dtype=np.float64),
-            velocity=np.zeros(3, dtype=np.float64),
-            angular_velocity=np.zeros(3, dtype=np.float64),
-            dynamic=False,
-            animated=False,
+            position=0.5 * (domain_min + domain_max),
+            rotation=jnp.eye(3, dtype=jnp.float32),
+            velocity=jnp.zeros(3, dtype=jnp.float32),
+            angular_velocity=jnp.zeros(3, dtype=jnp.float32),
         )
 
-    def world_to_local(self, points: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
-        points = np.asarray(points, dtype=np.float64)
-        if out is None:
-            return (points - self.position[None, :]) @ self.rotation
-        np.subtract(points, self.position[None, :], out=out)
-        np.matmul(out, self.rotation, out=out)
-        return out
+    @partial(jax.jit, static_argnames=("out",))
+    def world_to_local(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
+        del out
+        return (jnp.asarray(points, dtype=self.position.dtype) - self.position[None, :]) @ self.rotation
 
-    def local_to_world(self, points: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
-        points = np.asarray(points, dtype=np.float64)
-        if out is None:
-            return points @ self.rotation.T + self.position[None, :]
-        np.matmul(points, self.rotation.T, out=out)
-        out += self.position[None, :]
-        return out
+    @partial(jax.jit, static_argnames=("out",))
+    def local_to_world(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
+        del out
+        return jnp.asarray(points, dtype=self.position.dtype) @ self.rotation.T + self.position[None, :]
 
-    def rotate_local_to_world(self, vectors: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
-        vectors = np.asarray(vectors, dtype=np.float64)
-        if out is None:
-            return vectors @ self.rotation.T
-        np.matmul(vectors, self.rotation.T, out=out)
-        return out
+    @partial(jax.jit, static_argnames=("out",))
+    def rotate_local_to_world(self, vectors: jax.Array, out: jax.Array | None = None) -> jax.Array:
+        del out
+        return jnp.asarray(vectors, dtype=self.position.dtype) @ self.rotation.T
 
-    def point_velocity(self, points: np.ndarray, out: np.ndarray | None = None) -> np.ndarray:
-        points = np.asarray(points, dtype=np.float64)
-        if not (self.dynamic or self.animated):
-            if out is None:
-                return np.zeros_like(points)
-            out.fill(0.0)
-            return out
+    @partial(jax.jit, static_argnames=("out",))
+    def point_velocity(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
+        del out
+        points = jnp.asarray(points, dtype=self.position.dtype)
         rel = points - self.position[None, :]
-        velocity = np.cross(np.broadcast_to(self.angular_velocity, rel.shape), rel)
-        if out is None:
-            return velocity + self.velocity[None, :]
-        out[:] = velocity
-        out += self.velocity[None, :]
-        return out
+        return self.velocity[None, :] + jnp.cross(jnp.broadcast_to(self.angular_velocity, rel.shape), rel)

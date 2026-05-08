@@ -1,661 +1,562 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
+from functools import partial
+import hashlib
+from pathlib import Path
+import pickle
 
-import numpy as np
-
-from ..solvers.kernels import cubic_kernel_value, cubic_kernel_value_array
-
-
-@dataclass(slots=True)
-class ShapeFunctionQuery:
-    valid: np.ndarray
-    cell: np.ndarray
-    c0: np.ndarray
-    N: np.ndarray
-    dN: np.ndarray | None
+import jax
+import jax.numpy as jnp
 
 
-def _cubic_extension_function(phi: np.ndarray, h: float) -> np.ndarray:
-    phi = np.asarray(phi, dtype=np.float64)
-    y = np.zeros_like(phi)
-    solid = phi <= 0.0
-    y[solid] = 1.0
-
-    transition = (phi > 0.0) & (phi < h)
-    if not np.any(transition):
-        return y
-
-    w0 = cubic_kernel_value(0.0, h)
-    y[transition] = cubic_kernel_value_array(phi[transition], h) / w0
-    return y
+@jax.jit
+def _cubic_extension_function(phi: jax.Array, h: float) -> jax.Array:
+    phi = jnp.asarray(phi)
+    q = phi / h
+    inner = 6.0 * q**3 - 6.0 * q**2 + 1.0
+    outer = 2.0 * (1.0 - q) ** 3
+    return jnp.where(phi <= 0.0, 1.0, jnp.where(phi < h, jnp.where(q <= 0.5, inner, outer), 0.0))
 
 
-def _shape_function_(xi: np.ndarray, compute_gradient: bool) -> tuple[np.ndarray, np.ndarray | None]:
+@jax.jit
+def cubic_lagrange_shape_values(xi: jax.Array) -> jax.Array:
     x = xi[:, 0]
     y = xi[:, 1]
     z = xi[:, 2]
-
     x2 = x * x
     y2 = y * y
     z2 = z * z
-
-    _1mx = 1.0 - x
-    _1my = 1.0 - y
-    _1mz = 1.0 - z
-    _1px = 1.0 + x
-    _1py = 1.0 + y
-    _1pz = 1.0 + z
-    _1m3x = 1.0 - 3.0 * x
-    _1m3y = 1.0 - 3.0 * y
-    _1m3z = 1.0 - 3.0 * z
-    _1p3x = 1.0 + 3.0 * x
-    _1p3y = 1.0 + 3.0 * y
-    _1p3z = 1.0 + 3.0 * z
-
-    _1mxt1my = _1mx * _1my
-    _1mxt1py = _1mx * _1py
-    _1pxt1my = _1px * _1my
-    _1pxt1py = _1px * _1py
-    _1mxt1mz = _1mx * _1mz
-    _1mxt1pz = _1mx * _1pz
-    _1pxt1mz = _1px * _1mz
-    _1pxt1pz = _1px * _1pz
-    _1myt1mz = _1my * _1mz
-    _1myt1pz = _1my * _1pz
-    _1pyt1mz = _1py * _1mz
-    _1pyt1pz = _1py * _1pz
-    _1mx2 = 1.0 - x2
-    _1my2 = 1.0 - y2
-    _1mz2 = 1.0 - z2
-
-    n = xi.shape[0]
-    N = np.empty((n, 32), dtype=np.float64)
+    one_mx = 1.0 - x
+    one_my = 1.0 - y
+    one_mz = 1.0 - z
+    one_px = 1.0 + x
+    one_py = 1.0 + y
+    one_pz = 1.0 + z
+    one_m3x = 1.0 - 3.0 * x
+    one_m3y = 1.0 - 3.0 * y
+    one_m3z = 1.0 - 3.0 * z
+    one_p3x = 1.0 + 3.0 * x
+    one_p3y = 1.0 + 3.0 * y
+    one_p3z = 1.0 + 3.0 * z
+    one_mx2 = 1.0 - x2
+    one_my2 = 1.0 - y2
+    one_mz2 = 1.0 - z2
 
     fac = (9.0 * (x2 + y2 + z2) - 19.0) / 64.0
-    N[:, 0] = fac * _1mxt1my * _1mz
-    N[:, 1] = fac * _1pxt1my * _1mz
-    N[:, 2] = fac * _1mxt1py * _1mz
-    N[:, 3] = fac * _1pxt1py * _1mz
-    N[:, 4] = fac * _1mxt1my * _1pz
-    N[:, 5] = fac * _1pxt1my * _1pz
-    N[:, 6] = fac * _1mxt1py * _1pz
-    N[:, 7] = fac * _1pxt1py * _1pz
+    values = (
+        fac * one_mx * one_my * one_mz,
+        fac * one_px * one_my * one_mz,
+        fac * one_mx * one_py * one_mz,
+        fac * one_px * one_py * one_mz,
+        fac * one_mx * one_my * one_pz,
+        fac * one_px * one_my * one_pz,
+        fac * one_mx * one_py * one_pz,
+        fac * one_px * one_py * one_pz,
+        9.0 * one_mx2 * one_m3x * one_my * one_mz / 64.0,
+        9.0 * one_mx2 * one_p3x * one_my * one_mz / 64.0,
+        9.0 * one_mx2 * one_m3x * one_my * one_pz / 64.0,
+        9.0 * one_mx2 * one_p3x * one_my * one_pz / 64.0,
+        9.0 * one_mx2 * one_m3x * one_py * one_mz / 64.0,
+        9.0 * one_mx2 * one_p3x * one_py * one_mz / 64.0,
+        9.0 * one_mx2 * one_m3x * one_py * one_pz / 64.0,
+        9.0 * one_mx2 * one_p3x * one_py * one_pz / 64.0,
+        9.0 * one_my2 * one_m3y * one_mx * one_mz / 64.0,
+        9.0 * one_my2 * one_p3y * one_mx * one_mz / 64.0,
+        9.0 * one_my2 * one_m3y * one_px * one_mz / 64.0,
+        9.0 * one_my2 * one_p3y * one_px * one_mz / 64.0,
+        9.0 * one_my2 * one_m3y * one_mx * one_pz / 64.0,
+        9.0 * one_my2 * one_p3y * one_mx * one_pz / 64.0,
+        9.0 * one_my2 * one_m3y * one_px * one_pz / 64.0,
+        9.0 * one_my2 * one_p3y * one_px * one_pz / 64.0,
+        9.0 * one_mz2 * one_m3z * one_mx * one_my / 64.0,
+        9.0 * one_mz2 * one_p3z * one_mx * one_my / 64.0,
+        9.0 * one_mz2 * one_m3z * one_mx * one_py / 64.0,
+        9.0 * one_mz2 * one_p3z * one_mx * one_py / 64.0,
+        9.0 * one_mz2 * one_m3z * one_px * one_my / 64.0,
+        9.0 * one_mz2 * one_p3z * one_px * one_my / 64.0,
+        9.0 * one_mz2 * one_m3z * one_px * one_py / 64.0,
+        9.0 * one_mz2 * one_p3z * one_px * one_py / 64.0,
+    )
+    return jnp.stack(values, axis=1)
 
-    fac = 9.0 * _1mx2 / 64.0
-    fact1m3x = fac * _1m3x
-    fact1p3x = fac * _1p3x
-    N[:, 8] = fact1m3x * _1myt1mz
-    N[:, 9] = fact1p3x * _1myt1mz
-    N[:, 10] = fact1m3x * _1myt1pz
-    N[:, 11] = fact1p3x * _1myt1pz
-    N[:, 12] = fact1m3x * _1pyt1mz
-    N[:, 13] = fact1p3x * _1pyt1mz
-    N[:, 14] = fact1m3x * _1pyt1pz
-    N[:, 15] = fact1p3x * _1pyt1pz
 
-    fac = 9.0 * _1my2 / 64.0
-    fact1m3y = fac * _1m3y
-    fact1p3y = fac * _1p3y
-    N[:, 16] = fact1m3y * _1mxt1mz
-    N[:, 17] = fact1p3y * _1mxt1mz
-    N[:, 18] = fact1m3y * _1pxt1mz
-    N[:, 19] = fact1p3y * _1pxt1mz
-    N[:, 20] = fact1m3y * _1mxt1pz
-    N[:, 21] = fact1p3y * _1mxt1pz
-    N[:, 22] = fact1m3y * _1pxt1pz
-    N[:, 23] = fact1p3y * _1pxt1pz
+@partial(jax.jit, static_argnames=("n", "dtype"))
+def _legendre_gauss(n: int, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
+    half = (n + 1) // 2
+    i = jnp.arange(half, dtype=dtype)
+    x0 = jnp.cos(jnp.pi * (i + 0.75) / (n + 0.5))
 
-    fac = 9.0 * _1mz2 / 64.0
-    fact1m3z = fac * _1m3z
-    fact1p3z = fac * _1p3z
-    N[:, 24] = fact1m3z * _1mxt1my
-    N[:, 25] = fact1p3z * _1mxt1my
-    N[:, 26] = fact1m3z * _1mxt1py
-    N[:, 27] = fact1p3z * _1mxt1py
-    N[:, 28] = fact1m3z * _1pxt1my
-    N[:, 29] = fact1p3z * _1pxt1my
-    N[:, 30] = fact1m3z * _1pxt1py
-    N[:, 31] = fact1p3z * _1pxt1py
+    def eval_legendre(x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        def body(k: int, carry: tuple[jax.Array, jax.Array]) -> tuple[jax.Array, jax.Array]:
+            p0, p1 = carry
+            kf = jnp.asarray(k, dtype=dtype)
+            p2 = ((2.0 * kf - 1.0) * x * p1 - (kf - 1.0) * p0) / kf
+            return p1, p2
 
-    if not compute_gradient:
-        return N, None
+        p_prev, p = jax.lax.fori_loop(2, n + 1, body, (jnp.ones_like(x), x))
+        derivative = n * (x * p - p_prev) / (x * x - 1.0)
+        return p, derivative
 
-    dN = np.empty((n, 32, 3), dtype=np.float64)
+    def newton_step(_: int, x: jax.Array) -> jax.Array:
+        p, derivative = eval_legendre(x)
+        return x - p / derivative
 
-    _9t3x2py2pz2m19 = 9.0 * (3.0 * x2 + y2 + z2) - 19.0
-    _9tx2p3y2pz2m19 = 9.0 * (x2 + 3.0 * y2 + z2) - 19.0
-    _9tx2py2p3z2m19 = 9.0 * (x2 + y2 + 3.0 * z2) - 19.0
-    _18x = 18.0 * x
-    _18y = 18.0 * y
-    _18z = 18.0 * z
-    _3m9x2 = 3.0 - 9.0 * x2
-    _3m9y2 = 3.0 - 9.0 * y2
-    _3m9z2 = 3.0 - 9.0 * z2
-    _2x = 2.0 * x
-    _2y = 2.0 * y
-    _2z = 2.0 * z
-    _18xm9t3x2py2pz2m19 = _18x - _9t3x2py2pz2m19
-    _18xp9t3x2py2pz2m19 = _18x + _9t3x2py2pz2m19
-    _18ym9tx2p3y2pz2m19 = _18y - _9tx2p3y2pz2m19
-    _18yp9tx2p3y2pz2m19 = _18y + _9tx2p3y2pz2m19
-    _18zm9tx2py2p3z2m19 = _18z - _9tx2py2p3z2m19
-    _18zp9tx2py2p3z2m19 = _18z + _9tx2py2p3z2m19
+    roots_pos = jax.lax.fori_loop(0, 10, newton_step, x0)
+    _, derivatives = eval_legendre(roots_pos)
+    weights_half = 2.0 / ((1.0 - roots_pos * roots_pos) * derivatives * derivatives)
 
-    dN[:, 0, 0] = _18xm9t3x2py2pz2m19 * _1myt1mz / 64.0
-    dN[:, 0, 1] = _1mxt1mz * _18ym9tx2p3y2pz2m19 / 64.0
-    dN[:, 0, 2] = _1mxt1my * _18zm9tx2py2p3z2m19 / 64.0
-    dN[:, 1, 0] = _18xp9t3x2py2pz2m19 * _1myt1mz / 64.0
-    dN[:, 1, 1] = _1pxt1mz * _18ym9tx2p3y2pz2m19 / 64.0
-    dN[:, 1, 2] = _1pxt1my * _18zm9tx2py2p3z2m19 / 64.0
-    dN[:, 2, 0] = _18xm9t3x2py2pz2m19 * _1pyt1mz / 64.0
-    dN[:, 2, 1] = _1mxt1mz * _18yp9tx2p3y2pz2m19 / 64.0
-    dN[:, 2, 2] = _1mxt1py * _18zm9tx2py2p3z2m19 / 64.0
-    dN[:, 3, 0] = _18xp9t3x2py2pz2m19 * _1pyt1mz / 64.0
-    dN[:, 3, 1] = _1pxt1mz * _18yp9tx2p3y2pz2m19 / 64.0
-    dN[:, 3, 2] = _1pxt1py * _18zm9tx2py2p3z2m19 / 64.0
-    dN[:, 4, 0] = _18xm9t3x2py2pz2m19 * _1myt1pz / 64.0
-    dN[:, 4, 1] = _1mxt1pz * _18ym9tx2p3y2pz2m19 / 64.0
-    dN[:, 4, 2] = _1mxt1my * _18zp9tx2py2p3z2m19 / 64.0
-    dN[:, 5, 0] = _18xp9t3x2py2pz2m19 * _1myt1pz / 64.0
-    dN[:, 5, 1] = _1pxt1pz * _18ym9tx2p3y2pz2m19 / 64.0
-    dN[:, 5, 2] = _1pxt1my * _18zp9tx2py2p3z2m19 / 64.0
-    dN[:, 6, 0] = _18xm9t3x2py2pz2m19 * _1pyt1pz / 64.0
-    dN[:, 6, 1] = _1mxt1pz * _18yp9tx2p3y2pz2m19 / 64.0
-    dN[:, 6, 2] = _1mxt1py * _18zp9tx2py2p3z2m19 / 64.0
-    dN[:, 7, 0] = _18xp9t3x2py2pz2m19 * _1pyt1pz / 64.0
-    dN[:, 7, 1] = _1pxt1pz * _18yp9tx2p3y2pz2m19 / 64.0
-    dN[:, 7, 2] = _1pxt1py * _18zp9tx2py2p3z2m19 / 64.0
+    left = -roots_pos
+    right = roots_pos[::-1]
+    if n % 2:
+        nodes = jnp.concatenate((left, right[1:]))
+        weights = jnp.concatenate((weights_half, weights_half[::-1][1:]))
+    else:
+        nodes = jnp.concatenate((left, right))
+        weights = jnp.concatenate((weights_half, weights_half[::-1]))
+    return nodes.astype(dtype), weights.astype(dtype)
 
-    _m3m9x2m2x = -_3m9x2 - _2x
-    _p3m9x2m2x = _3m9x2 - _2x
-    _1mx2t1m3x = _1mx2 * _1m3x
-    _1mx2t1p3x = _1mx2 * _1p3x
-    dN[:, 8, 0] = 9.0 * _m3m9x2m2x * _1myt1mz / 64.0
-    dN[:, 8, 1] = -9.0 * _1mx2t1m3x * _1mz / 64.0
-    dN[:, 8, 2] = -9.0 * _1mx2t1m3x * _1my / 64.0
-    dN[:, 9, 0] = 9.0 * _p3m9x2m2x * _1myt1mz / 64.0
-    dN[:, 9, 1] = -9.0 * _1mx2t1p3x * _1mz / 64.0
-    dN[:, 9, 2] = -9.0 * _1mx2t1p3x * _1my / 64.0
-    dN[:, 10, 0] = 9.0 * _m3m9x2m2x * _1myt1pz / 64.0
-    dN[:, 10, 1] = -9.0 * _1mx2t1m3x * _1pz / 64.0
-    dN[:, 10, 2] = 9.0 * _1mx2t1m3x * _1my / 64.0
-    dN[:, 11, 0] = 9.0 * _p3m9x2m2x * _1myt1pz / 64.0
-    dN[:, 11, 1] = -9.0 * _1mx2t1p3x * _1pz / 64.0
-    dN[:, 11, 2] = 9.0 * _1mx2t1p3x * _1my / 64.0
-    dN[:, 12, 0] = 9.0 * _m3m9x2m2x * _1pyt1mz / 64.0
-    dN[:, 12, 1] = 9.0 * _1mx2t1m3x * _1mz / 64.0
-    dN[:, 12, 2] = -9.0 * _1mx2t1m3x * _1py / 64.0
-    dN[:, 13, 0] = 9.0 * _p3m9x2m2x * _1pyt1mz / 64.0
-    dN[:, 13, 1] = 9.0 * _1mx2t1p3x * _1mz / 64.0
-    dN[:, 13, 2] = -9.0 * _1mx2t1p3x * _1py / 64.0
-    dN[:, 14, 0] = 9.0 * _m3m9x2m2x * _1pyt1pz / 64.0
-    dN[:, 14, 1] = 9.0 * _1mx2t1m3x * _1pz / 64.0
-    dN[:, 14, 2] = 9.0 * _1mx2t1m3x * _1py / 64.0
-    dN[:, 15, 0] = 9.0 * _p3m9x2m2x * _1pyt1pz / 64.0
-    dN[:, 15, 1] = 9.0 * _1mx2t1p3x * _1pz / 64.0
-    dN[:, 15, 2] = 9.0 * _1mx2t1p3x * _1py / 64.0
 
-    _m3m9y2m2y = -_3m9y2 - _2y
-    _p3m9y2m2y = _3m9y2 - _2y
-    _1my2t1m3y = _1my2 * _1m3y
-    _1my2t1p3y = _1my2 * _1p3y
-    dN[:, 16, 0] = -9.0 * _1my2t1m3y * _1mz / 64.0
-    dN[:, 16, 1] = 9.0 * _m3m9y2m2y * _1mxt1mz / 64.0
-    dN[:, 16, 2] = -9.0 * _1my2t1m3y * _1mx / 64.0
-    dN[:, 17, 0] = -9.0 * _1my2t1p3y * _1mz / 64.0
-    dN[:, 17, 1] = 9.0 * _p3m9y2m2y * _1mxt1mz / 64.0
-    dN[:, 17, 2] = -9.0 * _1my2t1p3y * _1mx / 64.0
-    dN[:, 18, 0] = 9.0 * _1my2t1m3y * _1mz / 64.0
-    dN[:, 18, 1] = 9.0 * _m3m9y2m2y * _1pxt1mz / 64.0
-    dN[:, 18, 2] = -9.0 * _1my2t1m3y * _1px / 64.0
-    dN[:, 19, 0] = 9.0 * _1my2t1p3y * _1mz / 64.0
-    dN[:, 19, 1] = 9.0 * _p3m9y2m2y * _1pxt1mz / 64.0
-    dN[:, 19, 2] = -9.0 * _1my2t1p3y * _1px / 64.0
-    dN[:, 20, 0] = -9.0 * _1my2t1m3y * _1pz / 64.0
-    dN[:, 20, 1] = 9.0 * _m3m9y2m2y * _1mxt1pz / 64.0
-    dN[:, 20, 2] = 9.0 * _1my2t1m3y * _1mx / 64.0
-    dN[:, 21, 0] = -9.0 * _1my2t1p3y * _1pz / 64.0
-    dN[:, 21, 1] = 9.0 * _p3m9y2m2y * _1mxt1pz / 64.0
-    dN[:, 21, 2] = 9.0 * _1my2t1p3y * _1mx / 64.0
-    dN[:, 22, 0] = 9.0 * _1my2t1m3y * _1pz / 64.0
-    dN[:, 22, 1] = 9.0 * _m3m9y2m2y * _1pxt1pz / 64.0
-    dN[:, 22, 2] = 9.0 * _1my2t1m3y * _1px / 64.0
-    dN[:, 23, 0] = 9.0 * _1my2t1p3y * _1pz / 64.0
-    dN[:, 23, 1] = 9.0 * _p3m9y2m2y * _1pxt1pz / 64.0
-    dN[:, 23, 2] = 9.0 * _1my2t1p3y * _1px / 64.0
+@jax.jit
+def box_signed_distance(
+    x: jax.Array,
+    box_min: jax.Array,
+    box_max: jax.Array,
+    map_thickness: float,
+) -> jax.Array:
+    center = 0.5 * (box_min + box_max)
+    half_extent = 0.5 * (box_max - box_min)
+    q = jnp.abs(x - center[None, :]) - half_extent[None, :]
+    positive = jnp.maximum(q, 0.0)
+    outside = jnp.sqrt(jnp.sum(positive * positive, axis=1))
+    inside = -jnp.minimum(jnp.max(q, axis=1), 0.0)
+    return inside - outside - map_thickness
 
-    _m3m9z2m2z = -_3m9z2 - _2z
-    _p3m9z2m2z = _3m9z2 - _2z
-    _1mz2t1m3z = _1mz2 * _1m3z
-    _1mz2t1p3z = _1mz2 * _1p3z
-    dN[:, 24, 0] = -9.0 * _1mz2t1m3z * _1my / 64.0
-    dN[:, 24, 1] = -9.0 * _1mz2t1m3z * _1mx / 64.0
-    dN[:, 24, 2] = 9.0 * _m3m9z2m2z * _1mxt1my / 64.0
-    dN[:, 25, 0] = -9.0 * _1mz2t1p3z * _1my / 64.0
-    dN[:, 25, 1] = -9.0 * _1mz2t1p3z * _1mx / 64.0
-    dN[:, 25, 2] = 9.0 * _p3m9z2m2z * _1mxt1my / 64.0
-    dN[:, 26, 0] = -9.0 * _1mz2t1m3z * _1py / 64.0
-    dN[:, 26, 1] = 9.0 * _1mz2t1m3z * _1mx / 64.0
-    dN[:, 26, 2] = 9.0 * _m3m9z2m2z * _1mxt1py / 64.0
-    dN[:, 27, 0] = -9.0 * _1mz2t1p3z * _1py / 64.0
-    dN[:, 27, 1] = 9.0 * _1mz2t1p3z * _1mx / 64.0
-    dN[:, 27, 2] = 9.0 * _p3m9z2m2z * _1mxt1py / 64.0
-    dN[:, 28, 0] = 9.0 * _1mz2t1m3z * _1my / 64.0
-    dN[:, 28, 1] = -9.0 * _1mz2t1m3z * _1px / 64.0
-    dN[:, 28, 2] = 9.0 * _m3m9z2m2z * _1pxt1my / 64.0
-    dN[:, 29, 0] = 9.0 * _1mz2t1p3z * _1my / 64.0
-    dN[:, 29, 1] = -9.0 * _1mz2t1p3z * _1px / 64.0
-    dN[:, 29, 2] = 9.0 * _p3m9z2m2z * _1pxt1my / 64.0
-    dN[:, 30, 0] = 9.0 * _1mz2t1m3z * _1py / 64.0
-    dN[:, 30, 1] = 9.0 * _1mz2t1m3z * _1px / 64.0
-    dN[:, 30, 2] = 9.0 * _m3m9z2m2z * _1pxt1py / 64.0
-    dN[:, 31, 0] = 9.0 * _1mz2t1p3z * _1py / 64.0
-    dN[:, 31, 1] = 9.0 * _1mz2t1p3z * _1px / 64.0
-    dN[:, 31, 2] = 9.0 * _p3m9z2m2z * _1pxt1py / 64.0
-    return N, dN
+
+@jax.jit
+def box_signed_distance_and_normal(
+    x: jax.Array,
+    box_min: jax.Array,
+    box_max: jax.Array,
+    map_thickness: float,
+) -> tuple[jax.Array, jax.Array]:
+    center = 0.5 * (box_min + box_max)
+    half_extent = 0.5 * (box_max - box_min)
+    q = jnp.abs(x - center[None, :]) - half_extent[None, :]
+    outside_mask = jnp.any(q > 0.0, axis=1)
+
+    positive = jnp.maximum(q, 0.0)
+    outside = jnp.linalg.norm(positive, axis=1)
+    dist_outside = -outside - map_thickness
+    normal_out = -(positive * jnp.sign(x - center[None, :])) / jnp.maximum(outside[:, None], 1.0e-12)
+
+    distances_to_faces = jnp.stack(
+        (
+            x[:, 0] - box_min[0],
+            box_max[0] - x[:, 0],
+            x[:, 1] - box_min[1],
+            box_max[1] - x[:, 1],
+            x[:, 2] - box_min[2],
+            box_max[2] - x[:, 2],
+        ),
+        axis=1,
+    )
+    face_dist = jnp.min(distances_to_faces, axis=1)
+    nearest = jnp.abs(distances_to_faces - face_dist[:, None]) <= 1.0e-6
+    normal_inside = jnp.stack(
+        (
+            nearest[:, 0].astype(x.dtype) - nearest[:, 1].astype(x.dtype),
+            nearest[:, 2].astype(x.dtype) - nearest[:, 3].astype(x.dtype),
+            nearest[:, 4].astype(x.dtype) - nearest[:, 5].astype(x.dtype),
+        ),
+        axis=1,
+    )
+    normal_inside = normal_inside / jnp.maximum(jnp.linalg.norm(normal_inside, axis=1, keepdims=True), 1.0e-12)
+    dist_inside = face_dist - map_thickness
+    dist = jnp.where(outside_mask, dist_outside, dist_inside)
+    normal = jnp.where(outside_mask[:, None], normal_out, normal_inside)
+    return dist, normal
+
+
+@jax.jit
+def query_cubic_lagrange_field(
+    x: jax.Array,
+    domain_min: jax.Array,
+    domain_max: jax.Array,
+    resolution: jax.Array,
+    cell_size: jax.Array,
+    inv_cell_size: jax.Array,
+    cells: jax.Array,
+    field_nodes: jax.Array,
+) -> jax.Array:
+    x = jnp.asarray(x)
+    valid = jnp.all((x >= domain_min[None, :]) & (x <= domain_max[None, :]), axis=1)
+    mi = jnp.floor((x - domain_min[None, :]) * inv_cell_size[None, :]).astype(jnp.int32)
+    mi = jnp.minimum(jnp.maximum(mi, 0), resolution[None, :] - 1)
+    cell_id = mi[:, 0] + resolution[0] * (mi[:, 1] + resolution[1] * mi[:, 2])
+    cell = cells[cell_id]
+    subdomain_min = domain_min[None, :] + mi.astype(x.dtype) * cell_size[None, :]
+    subdomain_max = subdomain_min + cell_size[None, :]
+    denom = subdomain_max - subdomain_min
+    xi = (2.0 / denom) * x - (subdomain_max + subdomain_min) / denom
+    coeff = field_nodes[cell]
+    values = jnp.einsum("ij,ij->i", coeff, cubic_lagrange_shape_values(xi))
+    return jnp.where(valid, values, 0.0)
+
+
+@partial(jax.jit, static_argnames=("chunk_size",))
+def _build_boundary_volume_nodes(
+    node_positions: jax.Array,
+    dist: jax.Array,
+    integration_offsets: jax.Array,
+    integration_weights: jax.Array,
+    box_min: jax.Array,
+    box_max: jax.Array,
+    support_radius: float,
+    map_thickness: float,
+    full_volume_value: float,
+    chunk_size: int,
+) -> jax.Array:
+    full = dist <= -support_radius
+    transition = (~full) & (dist < 2.0 * support_radius)
+    volume = jnp.where(full, full_volume_value, jnp.zeros_like(dist))
+    active_idx = jnp.nonzero(transition, size=transition.shape[0], fill_value=0)[0]
+    active_count = jnp.sum(transition.astype(jnp.int32))
+    n_chunks = (active_idx.shape[0] + chunk_size - 1) // chunk_size
+    padded_size = n_chunks * chunk_size
+    active_idx = jnp.pad(active_idx, (0, padded_size - active_idx.shape[0]))
+
+    def body(chunk: int, current: jax.Array) -> jax.Array:
+        start = chunk * chunk_size
+        idx = jax.lax.dynamic_slice(active_idx, (start,), (chunk_size,))
+        valid = jnp.arange(chunk_size, dtype=jnp.int32) + start < active_count
+        sample_points = node_positions[idx, None, :] + integration_offsets[None, :, :]
+        phi = box_signed_distance(sample_points.reshape(-1, 3), box_min, box_max, map_thickness).reshape(
+            sample_points.shape[:2]
+        )
+        values = 0.8 * (_cubic_extension_function(phi, support_radius) @ integration_weights)
+        return current.at[idx].set(jnp.where(valid, values, current[idx]))
+
+    return jax.lax.fori_loop(0, n_chunks, body, volume)
 
 
 @dataclass(slots=True)
 class CubicLagrangeDiscreteGrid:
-    m_domain_min: np.ndarray
-    m_domain_max: np.ndarray
-    m_resolution: np.ndarray
-    m_cell_size: np.ndarray = field(init=False)
-    m_inv_cell_size: np.ndarray = field(init=False)
+    m_domain_min: jax.Array
+    m_domain_max: jax.Array
+    m_resolution: jax.Array
+    m_cell_size: jax.Array = field(init=False)
+    m_inv_cell_size: jax.Array = field(init=False)
     m_n_cells: int = field(init=False)
     m_n_fields: int = field(init=False, default=0)
-    m_nodes: list[np.ndarray] = field(init=False, default_factory=list)
-    m_cells: np.ndarray = field(init=False)
-    m_cell_map: list[np.ndarray] = field(init=False, default_factory=list)
-    m_node_positions: np.ndarray = field(init=False)
+    m_nodes: list[jax.Array] = field(init=False, default_factory=list)
+    m_cells: jax.Array = field(init=False)
+    m_cell_map: list[jax.Array] = field(init=False, default_factory=list)
+    m_node_positions: jax.Array = field(init=False)
 
     def __post_init__(self) -> None:
-        self.m_domain_min = np.asarray(self.m_domain_min, dtype=np.float64)
-        self.m_domain_max = np.asarray(self.m_domain_max, dtype=np.float64)
-        self.m_resolution = np.asarray(self.m_resolution, dtype=np.int32)
-        self.m_cell_size = (self.m_domain_max - self.m_domain_min) / self.m_resolution.astype(np.float64)
+        self.m_domain_min = jnp.asarray(self.m_domain_min, dtype=jnp.float32)
+        self.m_domain_max = jnp.asarray(self.m_domain_max, dtype=jnp.float32)
+        self.m_resolution = jnp.asarray(self.m_resolution, dtype=jnp.int32)
+        self.m_cell_size = (self.m_domain_max - self.m_domain_min) / self.m_resolution.astype(jnp.float32)
         self.m_inv_cell_size = 1.0 / self.m_cell_size
-        self.m_n_cells = int(np.prod(self.m_resolution, dtype=np.int64))
-        self.m_cells = self._build_cells()
-        self.m_node_positions = self.indexToNodePosition(np.arange(int(self.m_cells.max()) + 1, dtype=np.int64))
-
-    def indexToNodePosition(self, l: np.ndarray) -> np.ndarray:
-        n = self.m_resolution.astype(np.int64)
-        nx, ny, nz = (int(v) for v in n)
+        nx, ny, nz = (int(v) for v in self.m_resolution.tolist())
+        self.m_n_cells = nx * ny * nz
+        self.m_cells = self._build_cells(nx, ny, nz)
         nv = (nx + 1) * (ny + 1) * (nz + 1)
         ne_x = nx * (ny + 1) * (nz + 1)
         ne_y = (nx + 1) * ny * (nz + 1)
         ne_z = (nx + 1) * (ny + 1) * nz
-        n_nodes = nv + 2 * (ne_x + ne_y + ne_z)
-        l = np.asarray(l, dtype=np.int64)
-        if np.any((l < 0) | (l >= n_nodes)):
-            raise ValueError("Node index out of range.")
-        x = np.empty((l.shape[0], 3), dtype=np.float64)
+        self.m_node_positions = self.index_to_node_position(jnp.arange(nv + 2 * (ne_x + ne_y + ne_z), dtype=jnp.int32))
 
-        mask_v = l < nv
-        if np.any(mask_v):
-            lv = l[mask_v]
-            iz = lv // ((ny + 1) * (nx + 1))
-            temp = lv % ((ny + 1) * (nx + 1))
-            iy = temp // (nx + 1)
-            ix = temp % (nx + 1)
-            x[mask_v] = self.m_domain_min + np.column_stack((ix, iy, iz)) * self.m_cell_size
-
-        mask_x = (l >= nv) & (l < nv + 2 * ne_x)
-        if np.any(mask_x):
-            lx = l[mask_x] - nv
-            e_ind = lx // 2
-            iz = e_ind // ((ny + 1) * nx)
-            temp = e_ind % ((ny + 1) * nx)
-            iy = temp // nx
-            ix = temp % nx
-            p = self.m_domain_min + np.column_stack((ix, iy, iz)) * self.m_cell_size
-            p[:, 0] += ((1.0 + (lx % 2).astype(np.float64)) / 3.0) * self.m_cell_size[0]
-            x[mask_x] = p
-
-        mask_y = (l >= nv + 2 * ne_x) & (l < nv + 2 * (ne_x + ne_y))
-        if np.any(mask_y):
-            ly = l[mask_y] - (nv + 2 * ne_x)
-            e_ind = ly // 2
-            ix = e_ind // ((nz + 1) * ny)
-            temp = e_ind % ((nz + 1) * ny)
-            iz = temp // ny
-            iy = temp % ny
-            p = self.m_domain_min + np.column_stack((ix, iy, iz)) * self.m_cell_size
-            p[:, 1] += ((1.0 + (ly % 2).astype(np.float64)) / 3.0) * self.m_cell_size[1]
-            x[mask_y] = p
-
-        mask_z = ~(mask_v | mask_x | mask_y)
-        if np.any(mask_z):
-            lz = l[mask_z] - (nv + 2 * (ne_x + ne_y))
-            e_ind = lz // 2
-            iy = e_ind // ((nx + 1) * nz)
-            temp = e_ind % ((nx + 1) * nz)
-            ix = temp // nz
-            iz = temp % nz
-            p = self.m_domain_min + np.column_stack((ix, iy, iz)) * self.m_cell_size
-            p[:, 2] += ((1.0 + (lz % 2).astype(np.float64)) / 3.0) * self.m_cell_size[2]
-            x[mask_z] = p
-        return x
-
-    def _build_cells(self) -> np.ndarray:
-        nx, ny, nz = (int(v) for v in self.m_resolution)
+    def index_to_node_position(self, l: jax.Array) -> jax.Array:
+        nx, ny, nz = (int(v) for v in self.m_resolution.tolist())
         nv = (nx + 1) * (ny + 1) * (nz + 1)
         ne_x = nx * (ny + 1) * (nz + 1)
         ne_y = (nx + 1) * ny * (nz + 1)
-        l = np.arange(self.m_n_cells, dtype=np.int64)
+        l = jnp.asarray(l, dtype=jnp.int32)
+
+        iz_v = l // ((ny + 1) * (nx + 1))
+        temp_v = l - iz_v * ((ny + 1) * (nx + 1))
+        iy_v = temp_v // (nx + 1)
+        ix_v = temp_v - iy_v * (nx + 1)
+        pos_v = self.m_domain_min + jnp.stack((ix_v, iy_v, iz_v), axis=1).astype(jnp.float32) * self.m_cell_size
+
+        lx = l - nv
+        edge_x = lx // 2
+        iz_x = edge_x // ((ny + 1) * nx)
+        temp_x = edge_x - iz_x * ((ny + 1) * nx)
+        iy_x = temp_x // nx
+        ix_x = temp_x - iy_x * nx
+        pos_x = self.m_domain_min + jnp.stack((ix_x, iy_x, iz_x), axis=1).astype(jnp.float32) * self.m_cell_size
+        pos_x = pos_x.at[:, 0].add(((1.0 + (lx % 2).astype(jnp.float32)) / 3.0) * self.m_cell_size[0])
+
+        ly = l - (nv + 2 * ne_x)
+        edge_y = ly // 2
+        ix_y = edge_y // ((nz + 1) * ny)
+        temp_y = edge_y - ix_y * ((nz + 1) * ny)
+        iz_y = temp_y // ny
+        iy_y = temp_y - iz_y * ny
+        pos_y = self.m_domain_min + jnp.stack((ix_y, iy_y, iz_y), axis=1).astype(jnp.float32) * self.m_cell_size
+        pos_y = pos_y.at[:, 1].add(((1.0 + (ly % 2).astype(jnp.float32)) / 3.0) * self.m_cell_size[1])
+
+        lz = l - (nv + 2 * (ne_x + ne_y))
+        edge_z = lz // 2
+        iy_z = edge_z // ((nx + 1) * nz)
+        temp_z = edge_z - iy_z * ((nx + 1) * nz)
+        ix_z = temp_z // nz
+        iz_z = temp_z - ix_z * nz
+        pos_z = self.m_domain_min + jnp.stack((ix_z, iy_z, iz_z), axis=1).astype(jnp.float32) * self.m_cell_size
+        pos_z = pos_z.at[:, 2].add(((1.0 + (lz % 2).astype(jnp.float32)) / 3.0) * self.m_cell_size[2])
+
+        return jnp.where((l < nv)[:, None], pos_v, jnp.where((l < nv + 2 * ne_x)[:, None], pos_x, jnp.where((l < nv + 2 * (ne_x + ne_y))[:, None], pos_y, pos_z)))
+
+    def _build_cells(self, nx: int, ny: int, nz: int) -> jax.Array:
+        nv = (nx + 1) * (ny + 1) * (nz + 1)
+        ne_x = nx * (ny + 1) * (nz + 1)
+        ne_y = (nx + 1) * ny * (nz + 1)
+        l = jnp.arange(self.m_n_cells, dtype=jnp.int32)
         k = l // (ny * nx)
-        temp = l % (ny * nx)
+        temp = l - k * ny * nx
         j = temp // nx
-        i = temp % nx
-        cell = np.empty((self.m_n_cells, 32), dtype=np.int64)
-        cell[:, 0] = (nx + 1) * (ny + 1) * k + (nx + 1) * j + i
-        cell[:, 1] = cell[:, 0] + 1
-        cell[:, 2] = (nx + 1) * (ny + 1) * k + (nx + 1) * (j + 1) + i
-        cell[:, 3] = cell[:, 2] + 1
-        cell[:, 4] = (nx + 1) * (ny + 1) * (k + 1) + (nx + 1) * j + i
-        cell[:, 5] = cell[:, 4] + 1
-        cell[:, 6] = (nx + 1) * (ny + 1) * (k + 1) + (nx + 1) * (j + 1) + i
-        cell[:, 7] = cell[:, 6] + 1
+        i = temp - j * nx
+        c0 = (nx + 1) * (ny + 1) * k + (nx + 1) * j + i
+        ex0 = nv + 2 * (nx * (ny + 1) * k + nx * j + i)
+        ex1 = nv + 2 * (nx * (ny + 1) * (k + 1) + nx * j + i)
+        ex2 = nv + 2 * (nx * (ny + 1) * k + nx * (j + 1) + i)
+        ex3 = nv + 2 * (nx * (ny + 1) * (k + 1) + nx * (j + 1) + i)
+        ey_base = nv + 2 * ne_x
+        ey0 = ey_base + 2 * (ny * (nz + 1) * i + ny * k + j)
+        ey1 = ey_base + 2 * (ny * (nz + 1) * (i + 1) + ny * k + j)
+        ey2 = ey_base + 2 * (ny * (nz + 1) * i + ny * (k + 1) + j)
+        ey3 = ey_base + 2 * (ny * (nz + 1) * (i + 1) + ny * (k + 1) + j)
+        ez_base = nv + 2 * (ne_x + ne_y)
+        ez0 = ez_base + 2 * (nz * (nx + 1) * j + nz * i + k)
+        ez1 = ez_base + 2 * (nz * (nx + 1) * (j + 1) + nz * i + k)
+        ez2 = ez_base + 2 * (nz * (nx + 1) * j + nz * (i + 1) + k)
+        ez3 = ez_base + 2 * (nz * (nx + 1) * (j + 1) + nz * (i + 1) + k)
+        return jnp.stack(
+            (
+                c0, c0 + 1, c0 + (nx + 1), c0 + (nx + 1) + 1,
+                c0 + (nx + 1) * (ny + 1), c0 + (nx + 1) * (ny + 1) + 1,
+                c0 + (nx + 1) * (ny + 1) + (nx + 1), c0 + (nx + 1) * (ny + 1) + (nx + 1) + 1,
+                ex0, ex0 + 1, ex1, ex1 + 1, ex2, ex2 + 1, ex3, ex3 + 1,
+                ey0, ey0 + 1, ey1, ey1 + 1, ey2, ey2 + 1, ey3, ey3 + 1,
+                ez0, ez0 + 1, ez1, ez1 + 1, ez2, ez2 + 1, ez3, ez3 + 1,
+            ),
+            axis=1,
+        ).astype(jnp.int32)
 
-        offset = nv
-        cell[:, 8] = offset + 2 * (nx * (ny + 1) * k + nx * j + i)
-        cell[:, 9] = cell[:, 8] + 1
-        cell[:, 10] = offset + 2 * (nx * (ny + 1) * (k + 1) + nx * j + i)
-        cell[:, 11] = cell[:, 10] + 1
-        cell[:, 12] = offset + 2 * (nx * (ny + 1) * k + nx * (j + 1) + i)
-        cell[:, 13] = cell[:, 12] + 1
-        cell[:, 14] = offset + 2 * (nx * (ny + 1) * (k + 1) + nx * (j + 1) + i)
-        cell[:, 15] = cell[:, 14] + 1
-
-        offset += 2 * ne_x
-        cell[:, 16] = offset + 2 * (ny * (nz + 1) * i + ny * k + j)
-        cell[:, 17] = cell[:, 16] + 1
-        cell[:, 18] = offset + 2 * (ny * (nz + 1) * (i + 1) + ny * k + j)
-        cell[:, 19] = cell[:, 18] + 1
-        cell[:, 20] = offset + 2 * (ny * (nz + 1) * i + ny * (k + 1) + j)
-        cell[:, 21] = cell[:, 20] + 1
-        cell[:, 22] = offset + 2 * (ny * (nz + 1) * (i + 1) + ny * (k + 1) + j)
-        cell[:, 23] = cell[:, 22] + 1
-
-        offset += 2 * ne_y
-        cell[:, 24] = offset + 2 * (nz * (nx + 1) * j + nz * i + k)
-        cell[:, 25] = cell[:, 24] + 1
-        cell[:, 26] = offset + 2 * (nz * (nx + 1) * (j + 1) + nz * i + k)
-        cell[:, 27] = cell[:, 26] + 1
-        cell[:, 28] = offset + 2 * (nz * (nx + 1) * j + nz * (i + 1) + k)
-        cell[:, 29] = cell[:, 28] + 1
-        cell[:, 30] = offset + 2 * (nz * (nx + 1) * (j + 1) + nz * (i + 1) + k)
-        cell[:, 31] = cell[:, 30] + 1
-        return cell
-
-    def addFunction(self, func) -> int:
-        # Discregrid stores one coefficient array and one cell-map per field.
-        coeff = np.ascontiguousarray(func(self.m_node_positions), dtype=np.float64)
-        self.m_nodes.append(coeff)
-        self.m_cell_map.append(np.arange(self.m_n_cells, dtype=np.int64))
-        field_id = self.m_n_fields
-        self.m_n_fields += 1
-        return field_id
-
-    def determineShapeFunctions(self, field_id: int, x: np.ndarray, compute_gradient: bool = False) -> ShapeFunctionQuery:
-        x = np.asarray(x, dtype=np.float64)
-        valid = np.logical_and(x >= self.m_domain_min[None, :], x <= self.m_domain_max[None, :]).all(axis=1)
-        cell = np.empty((0, 32), dtype=np.int64)
-        c0 = np.empty((0, 3), dtype=np.float64)
-        N = np.empty((0, 32), dtype=np.float64)
-        dN = np.empty((0, 32, 3), dtype=np.float64) if compute_gradient else None
-        if not np.any(valid):
-            return ShapeFunctionQuery(valid=valid, cell=cell, c0=c0, N=N, dN=dN)
-
-        x_valid = x[valid]
-        mi = np.floor((x_valid - self.m_domain_min[None, :]) * self.m_inv_cell_size[None, :]).astype(np.int64)
-        np.minimum(mi, self.m_resolution.astype(np.int64)[None, :] - 1, out=mi)
-        cell_id = mi[:, 0] + self.m_resolution[0] * (mi[:, 1] + self.m_resolution[1] * mi[:, 2])
-        mapped_cell_id = self.m_cell_map[field_id][cell_id]
-        active = mapped_cell_id != np.iinfo(np.int64).max
-        if not np.any(active):
-            valid[:] = False
-            return ShapeFunctionQuery(valid=valid, cell=cell, c0=c0, N=N, dN=dN)
-
-        valid_idx = np.flatnonzero(valid)
-        valid[:] = False
-        valid[valid_idx[active]] = True
-        x_valid = x_valid[active]
-        mi = mi[active]
-        cell = self.m_cells[mapped_cell_id[active]]
-        subdomain_min = self.m_domain_min[None, :] + mi * self.m_cell_size[None, :]
-        subdomain_max = subdomain_min + self.m_cell_size[None, :]
-        denom = subdomain_max - subdomain_min
-        c0 = 2.0 / denom
-        c1 = (subdomain_max + subdomain_min) / denom
-        xi = c0 * x_valid - c1
-        N, dN = _shape_function_(xi, compute_gradient=compute_gradient)
-        return ShapeFunctionQuery(valid=valid, cell=cell, c0=c0, N=N, dN=dN)
 
 @dataclass(slots=True)
 class BoxVolumeMap:
-    box_min: np.ndarray
-    box_max: np.ndarray
+    box_min: jax.Array
+    box_max: jax.Array
     support_radius: float
     particle_radius: float
-    map_resolution: np.ndarray
+    map_resolution: jax.Array
     map_thickness: float = 0.0
+    cache_dir: str | None = None
     spacing: float = field(init=False)
     m_map: CubicLagrangeDiscreteGrid = field(init=False)
-    m_signedDistanceFieldId: int = field(init=False)
-    m_boundaryVolumeFieldId: int = field(init=False)
-    m_integrationOffsets: np.ndarray = field(init=False)
-    m_integrationWeights: np.ndarray = field(init=False)
-    m_fullVolumeValue: float = field(init=False)
-    _query_dist_buffer: np.ndarray = field(init=False)
-    _query_volume_buffer: np.ndarray = field(init=False)
-    _query_normal_buffer: np.ndarray = field(init=False)
+    m_signed_distance_field_id: int = field(init=False)
+    m_boundary_volume_field_id: int = field(init=False)
+    m_integration_offsets: jax.Array = field(init=False)
+    m_integration_weights: jax.Array = field(init=False)
+    m_full_volume_value: float = field(init=False)
 
     def __post_init__(self) -> None:
-        self.box_min = np.asarray(self.box_min, dtype=np.float64)
-        self.box_max = np.asarray(self.box_max, dtype=np.float64)
+        self.box_min = jnp.asarray(self.box_min, dtype=jnp.float32)
+        self.box_max = jnp.asarray(self.box_max, dtype=jnp.float32)
         self.support_radius = float(self.support_radius)
         self.particle_radius = float(self.particle_radius)
-        self.map_resolution = np.asarray(self.map_resolution, dtype=np.int32)
+        self.map_resolution = jnp.asarray(self.map_resolution, dtype=jnp.int32)
         self.map_thickness = float(self.map_thickness)
-        # SPlisHSPlasH pads volume-map domains by 8h plus the optional map
-        # thickness so the cubic field is well defined in the full narrow band.
+        self.cache_dir = None if self.cache_dir is None else str(self.cache_dir)
+        cache_file = self._cache_file()
+        if cache_file is not None and cache_file.exists():
+            self._load_cache(cache_file)
+            return
         padding = 8.0 * self.support_radius + self.map_thickness
         domain_min = self.box_min - padding
         domain_max = self.box_max + padding
         span = domain_max - domain_min
-        self.spacing = float(np.max(span / self.map_resolution.astype(np.float64)))
+        span_values = tuple(float(v) for v in span.tolist())
+        resolution_values = tuple(int(v) for v in self.map_resolution.tolist())
+        self.spacing = max(span_values[i] / resolution_values[i] for i in range(3))
         self.m_map = CubicLagrangeDiscreteGrid(domain_min, domain_max, self.map_resolution)
-        self.m_integrationOffsets, self.m_integrationWeights = self._integrationRule()
-        self.m_fullVolumeValue = 0.8 * float(self.m_integrationWeights.sum())
-        self._query_dist_buffer = np.empty(0, dtype=np.float64)
-        self._query_volume_buffer = np.empty(0, dtype=np.float64)
-        self._query_normal_buffer = np.empty((0, 3), dtype=np.float64)
-        # Following Bender et al. 2019, field 0 stores the signed distance
-        # and field 1 stores only the boundary volume.
-        self.m_signedDistanceFieldId = self.m_map.addFunction(self.signedDistance)
-        self.m_boundaryVolumeFieldId = self._add_boundary_volume_field()
+        self.m_integration_offsets, self.m_integration_weights = self._integration_rule()
+        self.m_full_volume_value = float(0.8 * jnp.sum(self.m_integration_weights))
+        signed_distance = self.signed_distance(self.m_map.m_node_positions)
+        self.m_map.m_nodes.append(signed_distance)
+        self.m_map.m_cell_map.append(jnp.arange(self.m_map.m_n_cells, dtype=jnp.int32))
+        self.m_signed_distance_field_id = 0
+        self.m_boundary_volume_field_id = self._add_boundary_volume_field(signed_distance)
+        if cache_file is not None:
+            self._write_cache(cache_file)
 
-    def _ensure_query_capacity(self, n: int) -> None:
-        if self._query_dist_buffer.shape[0] < n:
-            self._query_dist_buffer = np.empty(n, dtype=np.float64)
-            self._query_volume_buffer = np.empty(n, dtype=np.float64)
-            self._query_normal_buffer = np.empty((n, 3), dtype=np.float64)
+    def clone_with_fresh_query_buffers(self) -> "BoxVolumeMap":
+        clone = object.__new__(type(self))
+        for item in fields(self):
+            setattr(clone, item.name, getattr(self, item.name))
+        return clone
 
-    def _evaluate_field_with_query(
-        self,
-        field_id: int,
-        query: ShapeFunctionQuery,
-        out_values: np.ndarray,
-        invalid_value: float,
-        out_gradients: np.ndarray | None = None,
-    ) -> None:
-        out_values.fill(invalid_value)
-        if out_gradients is not None:
-            out_gradients.fill(0.0)
-        if not np.any(query.valid):
-            return
-
-        coeff = self.m_map.m_nodes[field_id][query.cell]
-        out_values[query.valid] = np.einsum("ij,ij->i", coeff, query.N)
-        if out_gradients is not None and query.dN is not None:
-            out_gradients[query.valid] = np.einsum("ij,ijk->ik", coeff, query.dN) * query.c0
-
-    def _integrationRule(self) -> tuple[np.ndarray, np.ndarray]:
-        # MIG 2019 computes the volume map with Gauss-Legendre quadrature.
-        # Using a 16^3 tensor rule gives 4096 samples, matching the paper's
-        # "4k sampling points were already sufficient" observation.
-        nodes_1d, weights_1d = np.polynomial.legendre.leggauss(16)
-        axis = self.support_radius * nodes_1d
-        offsets = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1).reshape(-1, 3)
-        weights = (
-            self.support_radius**3
-            * np.multiply.outer(np.multiply.outer(weights_1d, weights_1d), weights_1d).reshape(-1)
-        )
-        inside = np.sum(offsets * offsets, axis=1) <= self.support_radius * self.support_radius
-        return offsets[inside], weights[inside]
-
-    def signedDistance(self, x: np.ndarray) -> np.ndarray:
-        center = 0.5 * (self.box_min + self.box_max)
-        half_extent = 0.5 * (self.box_max - self.box_min)
-        q = np.abs(x - center) - half_extent
-        outside = np.linalg.norm(np.maximum(q, 0.0), axis=1)
-        inside = -np.minimum(np.max(q, axis=1), 0.0)
-        return inside - outside - self.map_thickness
-
-    def signedDistanceAndNormal(
-        self,
-        x: np.ndarray,
-        *,
-        return_feature_count: bool = False,
-    ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray]:
-        x = np.asarray(x, dtype=np.float64)
-        center = 0.5 * (self.box_min + self.box_max)
-        half_extent = 0.5 * (self.box_max - self.box_min)
-        q = np.abs(x - center) - half_extent
-
-        dist = np.empty(x.shape[0], dtype=np.float64)
-        normal = np.zeros_like(x)
-        feature_count = np.ones(x.shape[0], dtype=np.int32)
-
-        outside_mask = np.any(q > 0.0, axis=1)
-        if np.any(outside_mask):
-            q_out = q[outside_mask]
-            positive = np.maximum(q_out, 0.0)
-            dist[outside_mask] = -np.linalg.norm(positive, axis=1) - self.map_thickness
-            feature_count[outside_mask] = np.maximum(np.count_nonzero(positive > 0.0, axis=1), 1)
-            positive_dir = x[outside_mask] - center
-            positive_dir = np.sign(positive_dir)
-            normal_out = positive * positive_dir
-            normal_len = np.linalg.norm(normal_out, axis=1)
-            valid = normal_len > 1.0e-12
-            if np.any(valid):
-                normal_out[valid] /= normal_len[valid, None]
-            normal[outside_mask] = -normal_out
-
-        inside_mask = ~outside_mask
-        if np.any(inside_mask):
-            distances_to_faces = np.column_stack(
-                (
-                    x[inside_mask, 0] - self.box_min[0],
-                    self.box_max[0] - x[inside_mask, 0],
-                    x[inside_mask, 1] - self.box_min[1],
-                    self.box_max[1] - x[inside_mask, 1],
-                    x[inside_mask, 2] - self.box_min[2],
-                    self.box_max[2] - x[inside_mask, 2],
-                )
+    def _cache_file(self) -> Path | None:
+        if self.cache_dir is None:
+            return None
+        payload = "|".join(
+            (
+                ",".join(str(float(v)) for v in self.box_min.tolist()),
+                ",".join(str(float(v)) for v in self.box_max.tolist()),
+                str(self.support_radius),
+                str(self.particle_radius),
+                ",".join(str(int(v)) for v in self.map_resolution.tolist()),
+                str(self.map_thickness),
             )
-            face_dist = np.min(distances_to_faces, axis=1)
-            dist_inside = face_dist - self.map_thickness
-            dist[inside_mask] = dist_inside
-            normal_inside = np.zeros((distances_to_faces.shape[0], 3), dtype=np.float64)
-            tie_tol = 1.0e-12
-            nearest = np.abs(distances_to_faces - face_dist[:, None]) <= tie_tol
-            feature_count[inside_mask] = np.maximum(np.count_nonzero(nearest, axis=1), 1)
-            normal_inside[nearest[:, 0], 0] += 1.0
-            normal_inside[nearest[:, 1], 0] -= 1.0
-            normal_inside[nearest[:, 2], 1] += 1.0
-            normal_inside[nearest[:, 3], 1] -= 1.0
-            normal_inside[nearest[:, 4], 2] += 1.0
-            normal_inside[nearest[:, 5], 2] -= 1.0
-            normal_len = np.linalg.norm(normal_inside, axis=1)
-            valid = normal_len > 1.0e-12
-            normal_inside[valid] /= normal_len[valid, None]
-            normal[inside_mask] = normal_inside
+        )
+        digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+        return Path(self.cache_dir) / f"bender2019_volume_map_{digest}.pkl"
 
+    def _write_cache(self, cache_file: Path) -> None:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        data = {
+            "box_min": jax.device_get(self.box_min),
+            "box_max": jax.device_get(self.box_max),
+            "support_radius": self.support_radius,
+            "particle_radius": self.particle_radius,
+            "map_resolution": jax.device_get(self.map_resolution),
+            "map_thickness": self.map_thickness,
+            "spacing": self.spacing,
+            "grid": {
+                "domain_min": jax.device_get(self.m_map.m_domain_min),
+                "domain_max": jax.device_get(self.m_map.m_domain_max),
+                "resolution": jax.device_get(self.m_map.m_resolution),
+                "cell_size": jax.device_get(self.m_map.m_cell_size),
+                "inv_cell_size": jax.device_get(self.m_map.m_inv_cell_size),
+                "n_cells": self.m_map.m_n_cells,
+                "n_fields": self.m_map.m_n_fields,
+                "nodes": [jax.device_get(node) for node in self.m_map.m_nodes],
+                "cells": jax.device_get(self.m_map.m_cells),
+                "cell_map": [jax.device_get(cell_map) for cell_map in self.m_map.m_cell_map],
+                "node_positions": jax.device_get(self.m_map.m_node_positions),
+            },
+            "signed_distance_field_id": self.m_signed_distance_field_id,
+            "boundary_volume_field_id": self.m_boundary_volume_field_id,
+            "integration_offsets": jax.device_get(self.m_integration_offsets),
+            "integration_weights": jax.device_get(self.m_integration_weights),
+            "full_volume_value": self.m_full_volume_value,
+        }
+        with cache_file.open("wb") as fh:
+            pickle.dump(data, fh, protocol=pickle.HIGHEST_PROTOCOL)
+
+    def _load_cache(self, cache_file: Path) -> None:
+        with cache_file.open("rb") as fh:
+            data = pickle.load(fh)
+        self.box_min = jnp.asarray(data["box_min"], dtype=jnp.float32)
+        self.box_max = jnp.asarray(data["box_max"], dtype=jnp.float32)
+        self.support_radius = float(data["support_radius"])
+        self.particle_radius = float(data["particle_radius"])
+        self.map_resolution = jnp.asarray(data["map_resolution"], dtype=jnp.int32)
+        self.map_thickness = float(data["map_thickness"])
+        self.spacing = float(data["spacing"])
+
+        grid_data = data["grid"]
+        grid = object.__new__(CubicLagrangeDiscreteGrid)
+        grid.m_domain_min = jnp.asarray(grid_data["domain_min"], dtype=jnp.float32)
+        grid.m_domain_max = jnp.asarray(grid_data["domain_max"], dtype=jnp.float32)
+        grid.m_resolution = jnp.asarray(grid_data["resolution"], dtype=jnp.int32)
+        grid.m_cell_size = jnp.asarray(grid_data["cell_size"], dtype=jnp.float32)
+        grid.m_inv_cell_size = jnp.asarray(grid_data["inv_cell_size"], dtype=jnp.float32)
+        grid.m_n_cells = int(grid_data["n_cells"])
+        grid.m_n_fields = int(grid_data["n_fields"])
+        grid.m_nodes = [jnp.asarray(node, dtype=jnp.float32) for node in grid_data["nodes"]]
+        grid.m_cells = jnp.asarray(grid_data["cells"], dtype=jnp.int32)
+        grid.m_cell_map = [jnp.asarray(cell_map, dtype=jnp.int32) for cell_map in grid_data["cell_map"]]
+        grid.m_node_positions = jnp.asarray(grid_data["node_positions"], dtype=jnp.float32)
+        self.m_map = grid
+        self.m_signed_distance_field_id = int(data["signed_distance_field_id"])
+        self.m_boundary_volume_field_id = int(data["boundary_volume_field_id"])
+        self.m_integration_offsets = jnp.asarray(data["integration_offsets"], dtype=jnp.float32)
+        self.m_integration_weights = jnp.asarray(data["integration_weights"], dtype=jnp.float32)
+        self.m_full_volume_value = float(data["full_volume_value"])
+
+    def _integration_rule(self) -> tuple[jax.Array, jax.Array]:
+        nodes_1d, weights_1d = _legendre_gauss(30, jnp.float32)
+        axis = self.support_radius * nodes_1d
+        gx, gy, gz = jnp.meshgrid(axis, axis, axis, indexing="ij")
+        offsets = jnp.stack((gx, gy, gz), axis=-1).reshape(-1, 3)
+        wx, wy, wz = jnp.meshgrid(weights_1d, weights_1d, weights_1d, indexing="ij")
+        weights = self.support_radius**3 * (wx * wy * wz).reshape(-1)
+        inside = jnp.sum(offsets * offsets, axis=1) <= self.support_radius * self.support_radius
+        idx = jnp.nonzero(inside, size=inside.shape[0], fill_value=0)[0]
+        valid = jnp.arange(inside.shape[0], dtype=jnp.int32) < jnp.sum(inside.astype(jnp.int32))
+        return offsets[idx][valid], weights[idx][valid]
+
+    def signed_distance(self, x: jax.Array) -> jax.Array:
+        x = jnp.asarray(x, dtype=jnp.float32)
+        return box_signed_distance(x, self.box_min, self.box_max, self.map_thickness)
+
+    def signed_distance_and_normal(self, x: jax.Array, *, return_feature_count: bool = False):
+        x = jnp.asarray(x, dtype=jnp.float32)
+        dist, normal = box_signed_distance_and_normal(x, self.box_min, self.box_max, self.map_thickness)
+        distances_to_faces = jnp.stack(
+            (
+                x[:, 0] - self.box_min[0],
+                self.box_max[0] - x[:, 0],
+                x[:, 1] - self.box_min[1],
+                self.box_max[1] - x[:, 1],
+                x[:, 2] - self.box_min[2],
+                self.box_max[2] - x[:, 2],
+            ),
+            axis=1,
+        )
+        face_dist = jnp.min(distances_to_faces, axis=1)
+        nearest = jnp.abs(distances_to_faces - face_dist[:, None]) <= 1.0e-6
         if return_feature_count:
+            feature_count = jnp.maximum(jnp.sum(nearest, axis=1).astype(jnp.int32), 1)
             return dist, normal, feature_count
         return dist, normal
 
-    def queryBoundaryState(
-        self,
-        x: np.ndarray,
-        query: ShapeFunctionQuery | None = None,
-        *,
-        need_volume: bool,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None]:
-        x = np.asarray(x, dtype=np.float64)
-        if query is None:
-            query = self.m_map.determineShapeFunctions(
-                self.m_signedDistanceFieldId,
-                x,
-                compute_gradient=True,
-            )
-
-        self._ensure_query_capacity(x.shape[0])
-        dist = self._query_dist_buffer[: x.shape[0]]
-        normals = self._query_normal_buffer[: x.shape[0]]
-        self._evaluate_field_with_query(
-            self.m_signedDistanceFieldId,
-            query,
-            out_values=dist,
-            invalid_value=np.inf,
-            out_gradients=normals,
-        )
-        lengths = np.linalg.norm(normals, axis=1)
-        valid = np.isfinite(lengths) & (lengths > 1.0e-12)
-        normals[~valid] = 0.0
-        normals[valid] /= lengths[valid, None]
-
-        volume = None
-        if need_volume:
-            volume = self._query_volume_buffer[: x.shape[0]]
-            self._evaluate_field_with_query(
-                self.m_boundaryVolumeFieldId,
-                query,
-                out_values=volume,
-                invalid_value=0.0,
-            )
+    def query_boundary_state(self, x: jax.Array, *, need_volume: bool):
+        x = jnp.asarray(x, dtype=jnp.float32)
+        dist, normals = self.signed_distance_and_normal(x)
+        volume = self.query_boundary_volume(x) if need_volume else None
         return dist, normals, volume
 
-    def _boundary_volume_masks(self, dist: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        # For an exact signed-distance field, these regions are trivial:
-        # dist <= -h  => the full support ball lies in the boundary region
-        # dist >= 2h  => the full support ball lies in the fluid region
+    def query_boundary_volume(self, x: jax.Array) -> jax.Array:
+        x = jnp.asarray(x, dtype=jnp.float32)
+        grid = self.m_map
+        return query_cubic_lagrange_field(
+            x,
+            grid.m_domain_min,
+            grid.m_domain_max,
+            grid.m_resolution,
+            grid.m_cell_size,
+            grid.m_inv_cell_size,
+            grid.m_cells,
+            grid.m_nodes[self.m_boundary_volume_field_id],
+        )
+
+    def _boundary_volume_masks(self, dist: jax.Array) -> tuple[jax.Array, jax.Array]:
         full = dist <= -self.support_radius
         transition = (~full) & (dist < 2.0 * self.support_radius)
         return full, transition
 
-    def _add_boundary_volume_field(self) -> int:
-        x = self.m_map.m_node_positions
-        dist = self.m_map.m_nodes[self.m_signedDistanceFieldId]
-        Vb = np.zeros(x.shape[0], dtype=np.float64)
-        full, transition = self._boundary_volume_masks(dist)
-        Vb[full] = self.m_fullVolumeValue
-        active_idx = np.flatnonzero(transition)
-        chunk_size = 512
-        for start in range(0, active_idx.size, chunk_size):
-            idx = active_idx[start : start + chunk_size]
-            sample_points = x[idx, None, :] + self.m_integrationOffsets[None, :, :]
-            phi = self.signedDistance(sample_points.reshape(-1, 3)).reshape(sample_points.shape[:2])
-            # MIG 2019 / SPlisHSPlasH compute the volume map as
-            # 0.8 * integral gamma*(Phi(x + xi)) dxi over the support ball.
-            Vb[idx] = 0.8 * (_cubic_extension_function(phi, self.support_radius) @ self.m_integrationWeights)
-        self.m_map.m_nodes.append(Vb)
-        self.m_map.m_cell_map.append(np.arange(self.m_map.m_n_cells, dtype=np.int64))
-        field_id = self.m_map.m_n_fields
-        self.m_map.m_n_fields += 1
+    def _add_boundary_volume_field(self, dist: jax.Array) -> int:
+        volume = _build_boundary_volume_nodes(
+            self.m_map.m_node_positions,
+            dist,
+            self.m_integration_offsets,
+            self.m_integration_weights,
+            self.box_min,
+            self.box_max,
+            self.support_radius,
+            self.map_thickness,
+            self.m_full_volume_value,
+            chunk_size=512,
+        )
+        self.m_map.m_nodes.append(volume)
+        self.m_map.m_cell_map.append(jnp.arange(self.m_map.m_n_cells, dtype=jnp.int32))
+        field_id = len(self.m_map.m_nodes) - 1
+        self.m_map.m_n_fields = len(self.m_map.m_nodes)
         return field_id
-

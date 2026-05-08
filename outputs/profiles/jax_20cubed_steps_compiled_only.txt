@@ -1,0 +1,24 @@
+Sun May  3 21:47:07 2026    outputs\profiles\jax_20cubed_steps_compiled_only.prof
+
+         2 function calls in 2.022 seconds
+
+   Ordered by: cumulative time
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    2.022    2.022    2.022    2.022 profile_jax_20cubed.py:40(run_compiled_steps_only)
+        1    0.000    0.000    0.000    0.000 {method 'disable' of '_lsprof.Profiler' objects}
+
+
+
+--- internal time ---
+Sun May  3 21:47:07 2026    outputs\profiles\jax_20cubed_steps_compiled_only.prof
+
+         2 function calls in 2.022 seconds
+
+   Ordered by: internal time
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    2.022    2.022    2.022    2.022 profile_jax_20cubed.py:40(run_compiled_steps_only)
+        1    0.000    0.000    0.000    0.000 {method 'disable' of '_lsprof.Profiler' objects}
+
+

@@ -299,9 +299,9 @@ def sample_diffuse_particles(
     jitter_velocity_scale: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     axis = safe_normalize(velocities)
-    fallback = np.abs(axis[:, 1]) > 0.8
+    use_x_axis_seed = np.abs(axis[:, 1]) > 0.8
     tangent_seed = np.tile(np.array([0.0, 1.0, 0.0], dtype=np.float32), (axis.shape[0], 1))
-    tangent_seed[fallback] = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+    tangent_seed[use_x_axis_seed] = np.array([1.0, 0.0, 0.0], dtype=np.float32)
     e1 = safe_normalize(np.cross(axis, tangent_seed))
     zero_e1 = np.linalg.norm(e1, axis=1) < 1.0e-6
     if np.any(zero_e1):

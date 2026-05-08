@@ -1,69 +1,42 @@
 from __future__ import annotations
 
-import hashlib
-from pathlib import Path
+from functools import partial
+from math import floor
 
-import numpy as np
+import jax
+import jax.numpy as jnp
 
-from ..geometry.mesh_sampling import make_box_mesh, poisson_disk_sample_mesh, regular_triangle_sample_mesh
 from ..runtime.config import DamBreakConfig
 
 
-_BOUNDARY_CACHE: dict[str, np.ndarray] = {}
+@partial(jax.jit, static_argnames=("min_value", "max_value", "spacing"))
+def _axis_points(min_value: float, max_value: float, spacing: float) -> jnp.ndarray:
+    count = floor((max_value - min_value) / spacing) + 1
+    return min_value + spacing * jnp.arange(max(count, 1), dtype=jnp.float32)
 
 
-def make_boundary_shell(config: DamBreakConfig) -> np.ndarray:
-    domain_min = np.asarray(config.domain_min, dtype=np.float64)
-    domain_max = np.asarray(config.domain_max, dtype=np.float64)
-    spacing = config.boundary_spacing
-    cache_key = boundary_cache_key(config, domain_min, domain_max, spacing)
-    if cache_key in _BOUNDARY_CACHE:
-        return _BOUNDARY_CACHE[cache_key].copy()
-    cache_file = boundary_cache_file(config, cache_key)
-    if cache_file is not None and cache_file.exists():
-        pts = np.load(cache_file)["positions"]
-        _BOUNDARY_CACHE[cache_key] = pts
-        return pts.copy()
-    vertices, faces = make_box_mesh(domain_min, domain_max)
-    if config.boundary_sampling_mode == 0:
-        pts = poisson_disk_sample_mesh(
-            vertices,
-            faces,
-            min_radius=spacing,
-            num_trials=config.boundary_poisson_trials,
-            distance_norm=config.boundary_poisson_distance_norm,
-            seed=config.boundary_sampling_seed,
-        )
-    else:
-        pts = regular_triangle_sample_mesh(vertices, faces, spacing)
-    _BOUNDARY_CACHE[cache_key] = pts
-    if cache_file is not None:
-        cache_file.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(cache_file, positions=pts)
-    return pts.copy()
+@partial(jax.jit, static_argnames=("constant_axis", "constant_value"))
+def _face_points(
+    constant_axis: int,
+    constant_value: float,
+    axes: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
+) -> jnp.ndarray:
+    varying = [axis for axis in range(3) if axis != constant_axis]
+    a, b = jnp.meshgrid(axes[varying[0]], axes[varying[1]], indexing="ij")
+    points = jnp.zeros((a.size, 3), dtype=jnp.float32)
+    points = points.at[:, constant_axis].set(jnp.asarray(constant_value, dtype=jnp.float32))
+    points = points.at[:, varying[0]].set(a.reshape(-1))
+    points = points.at[:, varying[1]].set(b.reshape(-1))
+    return points
 
 
-def boundary_cache_key(
-    config: DamBreakConfig,
-    domain_min: np.ndarray,
-    domain_max: np.ndarray,
-    spacing: float,
-) -> str:
-    payload = (
-        "unitbox_obj_v1",
-        tuple(np.round(domain_min, 12)),
-        tuple(np.round(domain_max, 12)),
-        int(config.boundary_sampling_mode),
-        float(round(spacing, 12)),
-        int(config.boundary_poisson_trials),
-        int(config.boundary_poisson_distance_norm),
-        int(config.boundary_sampling_seed),
-    )
-    return hashlib.sha1(repr(payload).encode("ascii")).hexdigest()
-
-
-def boundary_cache_file(config: DamBreakConfig, cache_key: str) -> Path | None:
-    cache_dir = config.boundary_cache_path
-    if cache_dir is None:
-        return None
-    return cache_dir / f"{cache_key}.npz"
+def make_boundary_shell(config: DamBreakConfig) -> jnp.ndarray:
+    domain_min = tuple(float(v) for v in config.domain_min)
+    domain_max = tuple(float(v) for v in config.domain_max)
+    spacing = float(config.boundary_spacing)
+    axes = tuple(_axis_points(domain_min[k], domain_max[k], spacing) for k in range(3))
+    faces = []
+    for axis in range(3):
+        faces.append(_face_points(axis, domain_min[axis], axes))
+        faces.append(_face_points(axis, domain_max[axis], axes))
+    return jnp.unique(jnp.concatenate(faces, axis=0), axis=0)

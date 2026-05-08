@@ -1,3 +1,3 @@
-from .standard import StandardViscosityModel
+from .standard import compute_standard_viscosity_acceleration
 
-__all__ = ["StandardViscosityModel"]
+__all__ = ["compute_standard_viscosity_acceleration"]

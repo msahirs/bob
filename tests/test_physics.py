@@ -10,6 +10,7 @@ import math
 import numpy as np
 import pytest
 from dataclasses import replace
+import jax.numpy as jnp
 
 # ---------------------------------------------------------------------------
 # Helper imports
@@ -17,11 +18,11 @@ from dataclasses import replace
 from hagelslag.solvers.kernels import (
     cubic_kernel_value,
     cubic_kernel_gradient,
-    cubic_kernel_value_array,
-    cubic_kernel_gradient_array,
+    cubic_kernel_gradient_and_value,
 )
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.solvers.dfsph import DFSPH
+from hagelslag.boundaries.bender2019 import compute_bender_boundary_state
 
 
 # ===========================================================================
@@ -41,27 +42,27 @@ class TestCubicKernel:
 
     def test_W_zero(self):
         h = 0.1
-        k = 8.0 / (math.pi * h ** 3)
-        assert abs(cubic_kernel_value(0.0, h) - k) < 1e-14
+        k = jnp.asarray(8.0 / (math.pi * h ** 3), dtype=jnp.float32)
+        np.testing.assert_allclose(cubic_kernel_value(jnp.asarray(0.0, dtype=jnp.float32), h), k, rtol=1e-6)
 
     def test_W_at_half_support(self):
         """Kernel should be continuous at q=0.5."""
         h = 0.1
         r = 0.5 * h
-        k = 8.0 / (math.pi * h ** 3)
+        k = jnp.asarray(8.0 / (math.pi * h ** 3), dtype=jnp.float32)
         # Both pieces at q=0.5 yield k * 2*(0.5)^3 = k/4
         expected = k * 2.0 * (0.5) ** 3
-        assert abs(cubic_kernel_value(r, h) - expected) < 1e-14
+        np.testing.assert_allclose(cubic_kernel_value(jnp.asarray(r, dtype=jnp.float32), h), expected, rtol=1e-6)
 
     def test_W_at_support_radius_is_zero(self):
         h = 0.1
-        assert cubic_kernel_value(h, h) == 0.0
-        assert cubic_kernel_value(h + 1e-10, h) == 0.0
+        values = cubic_kernel_value(jnp.asarray([h, h + 1e-6], dtype=jnp.float32), h)
+        np.testing.assert_array_equal(values, jnp.zeros(2, dtype=jnp.float32))
 
     def test_W_nonnegative(self):
         h = 0.2
-        for r in np.linspace(0, h, 50):
-            assert cubic_kernel_value(r, h) >= 0.0
+        r = jnp.linspace(0.0, h, 50, dtype=jnp.float32)
+        assert bool(jnp.all(cubic_kernel_value(r, h) >= 0.0))
 
     def test_W_normalized_1d_discrete_sum(self):
         """
@@ -78,7 +79,7 @@ class TestCubicKernel:
         gx, gy, gz = np.meshgrid(coords, coords, coords, indexing="ij")
         pts = np.column_stack((gx.ravel(), gy.ravel(), gz.ravel()))
         dists = np.linalg.norm(pts, axis=1)
-        w_vals = cubic_kernel_value_array(dists, h)
+        w_vals = cubic_kernel_value(jnp.asarray(dists, dtype=jnp.float32), h)
         # With V = 0.8*d^3 and lattice spacing d, the discrete sum approximates:
         # sum_j V * W(r_j) ≈ (V/d^3) * integral(W dr) = 0.8 * 1 = 0.8
         # (not 1.0, because V < d^3; packing fraction is 0.8)
@@ -123,11 +124,11 @@ class TestCubicKernel:
     def test_array_matches_scalar(self):
         h = 0.2
         rs = np.array([[0.05, 0.03, -0.02], [0.0, 0.12, 0.0], [0.18, 0.0, 0.0]])
-        grads = cubic_kernel_gradient_array(rs, h)
-        vals = cubic_kernel_value_array(np.linalg.norm(rs, axis=1), h)
+        grads, vals = cubic_kernel_gradient_and_value(jnp.asarray(rs, dtype=jnp.float32), h)
         for k, r in enumerate(rs):
             np.testing.assert_allclose(grads[k], cubic_kernel_gradient(r, h), atol=1e-14)
-            assert abs(vals[k] - cubic_kernel_value(np.linalg.norm(r), h)) < 1e-14
+            expected = cubic_kernel_value(jnp.asarray(np.linalg.norm(r), dtype=jnp.float32), h)
+            np.testing.assert_allclose(vals[k], expected, rtol=1e-6)
 
 
 # ===========================================================================
@@ -150,7 +151,7 @@ class TestAkinciVolumes:
     def _make_akinci_solver(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         return DFSPH(cfg)
@@ -167,7 +168,7 @@ class TestAkinciVolumes:
         """
         solver = self._make_akinci_solver()
         h = solver.config.support_radius
-        w0 = cubic_kernel_value(0.0, h)
+        w0 = cubic_kernel_value(jnp.asarray(0.0, dtype=jnp.float32), h)
         vols = solver.boundary_model.sample_volumes
         upper_bound = 1.0 / w0
         assert np.all(vols < upper_bound + 1e-12), (
@@ -204,15 +205,13 @@ class TestDFSPHFactor:
     def _make_solver(self, boundary_method: str) -> DFSPH:
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         return DFSPH(cfg)
 
     def _first_step_factors(self, boundary_method: str) -> np.ndarray:
         solver = self._make_solver(boundary_method)
-        solver.boundary_model.project_particles(solver.positions, solver.velocities)
-        solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
         solver.compute_densities()
         return solver.compute_factors()
@@ -236,8 +235,6 @@ class TestDFSPHFactor:
         with boundary < factors of truly isolated interior particles.
         """
         solver = self._make_solver("akinci2012")
-        solver.boundary_model.project_particles(solver.positions, solver.velocities)
-        solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
         solver.compute_densities()
         factors = solver.compute_factors()
@@ -281,12 +278,10 @@ class TestDensityComputation:
     def _initial_densities(self, boundary_method: str):
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        solver.boundary_model.project_particles(solver.positions, solver.velocities)
-        solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
         return solver.compute_densities(), solver
 
@@ -348,12 +343,10 @@ class TestPressureAccel:
     def _solver_with_uniform_pressure(self, method="akinci2012", p_val=0.5):
         cfg = DamBreakConfig(
             boundary_method=method,
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        solver.boundary_model.project_particles(solver.positions, solver.velocities)
-        solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
         solver.compute_densities()
         solver.simulation_data.factors = solver.compute_factors()
@@ -391,7 +384,7 @@ class TestDivergenceSolver:
     def _make_solver(self, boundary_method="akinci2012"):
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -404,8 +397,6 @@ class TestDivergenceSolver:
         """After the divergence solve, density change should be near zero."""
         for method in ("akinci2012", "bender2019"):
             solver = self._make_solver(method)
-            solver.boundary_model.project_particles(solver.positions, solver.velocities)
-            solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
             solver._find_neighbors()
             solver.densities = solver.compute_densities()
             solver.simulation_data.factors = solver.compute_factors()
@@ -429,7 +420,7 @@ class TestPressureSolver:
     def _single_step_solver(self, boundary_method="akinci2012"):
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -451,7 +442,7 @@ class TestPressureSolver:
         """After solving, the density error should be within the configured threshold."""
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -487,7 +478,7 @@ class TestPhysicsOneStep:
         """
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -510,7 +501,7 @@ class TestPhysicsOneStep:
         """
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -534,7 +525,7 @@ class TestPhysicsOneStep:
         """Same confinement test for Bender2019 boundary."""
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -570,19 +561,17 @@ class TestBenderBoundaryXj:
         """
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        bm = solver.boundary_model
-        bm.project_particles(solver.positions, solver.velocities)
-        bm.update_for_fluid(solver.positions, solver.velocities)
-        if bm._active_count == 0:
+        active, _, xj, _ = compute_bender_boundary_state(solver._params.bender, solver.positions)
+        if not bool(jnp.any(active)):
             pytest.skip("No active boundary interactions in this configuration.")
-        xj_world = bm._active_boundaryXj[: bm._active_count]
+        xj_world = xj[active]
         # Convert xj to local space and check signed distance
-        xj_local = bm.rigid_body.world_to_local(xj_world)
-        dist_xj, _ = bm.m_map.signedDistanceAndNormal(xj_local)
+        xj_local = xj_world - solver._params.bender.rigid_position[None, :]
+        dist_xj, _ = solver.boundary_model.m_map.signed_distance_and_normal(xj_local)
         # xj should be at or behind the surface (dist <= 0 OR very slightly inside)
         # The formula places xj at d = max(dist_xi + 0.5r, 2r) behind xi along the normal.
         # If xi has dist_xi > 2r, then xj = xi - dist_xi*n - 0.5r*n  -> dist_xj ≈ -0.5r < 0.
@@ -602,88 +591,21 @@ class TestBenderBoundaryXj:
         """xj must be different from xi (non-zero separation)."""
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        bm = solver.boundary_model
-        bm.project_particles(solver.positions, solver.velocities)
-        bm.update_for_fluid(solver.positions, solver.velocities)
-        if bm._active_count == 0:
+        active, _, xj, _ = compute_bender_boundary_state(solver._params.bender, solver.positions)
+        if not bool(jnp.any(active)):
             pytest.skip("No active boundary interactions.")
-        owners = bm._active_owner[: bm._active_count]
-        xi = solver.positions[owners]
-        xj = bm._active_boundaryXj[: bm._active_count]
+        xi = solver.positions[active]
+        xj = xj[active]
         sep = np.linalg.norm(xi - xj, axis=1)
         min_sep = 2.0 * cfg.particle_radius
         assert np.all(sep >= min_sep * 0.9), (
             f"xj too close to xi: min separation = {sep.min():.5f}, "
             f"expected >= {min_sep:.5f}"
         )
-
-
-# ===========================================================================
-# 10.  PROJECT_PARTICLES: fallback for penetrating particles
-#      Reference: TimeStep::computeVolumeAndBoundaryX animateParticle branch
-#      C++ does: model->getVelocity(i).setZero();
-#      This matches particles that have escaped through the boundary (dist <= 0).
-#      "Typically this never happens, but this is a fallback solution if
-#       too large time steps are used." — SPlisHSPlasH source comment.
-# ===========================================================================
-
-class TestProjectParticles:
-
-    def test_tangential_velocity_zeroed(self):
-        """
-        C++ SPlisHSPlasH zeroes ALL velocity for penetrating particles.
-        Reference: computeVolumeAndBoundaryX animateParticle branch:
-            model->getVelocity(i).setZero();
-        """
-        cfg = DamBreakConfig(
-            boundary_method="bender2019",
-            neighbor_search_backend="kdtree",
-            dt=0.01,
-        )
-        solver = DFSPH(cfg)
-        bm = solver.boundary_model
-
-        # Place a single particle slightly outside the domain (penetrating)
-        # at the bottom face (y = domain_min[1] - small), moving tangentially
-        pos = np.array([[
-            0.5 * (cfg.domain_min[0] + cfg.domain_max[0]),
-            cfg.domain_min[1] - 0.001,  # slightly below floor -> outside box
-            0.5 * (cfg.domain_min[2] + cfg.domain_max[2]),
-        ]])
-        vel = np.array([[1.0, -2.0, 0.5]])  # tangential + inward component
-
-        bm.project_particles(pos, vel)
-
-        # After correction ALL velocity should be zeroed (matching C++ setZero()).
-        # This is a fallback for rare penetration events; DFSPH forces handle
-        # the recovery in subsequent steps.
-        assert np.allclose(vel, 0.0, atol=1e-12), (
-            f"All velocity components should be zeroed for penetrating particles; "
-            f"got {vel[0]}"
-        )
-
-    def test_non_penetrating_particle_unchanged(self):
-        """Particles inside the domain are not modified."""
-        cfg = DamBreakConfig(
-            boundary_method="bender2019",
-            neighbor_search_backend="kdtree",
-            dt=0.01,
-        )
-        solver = DFSPH(cfg)
-        bm = solver.boundary_model
-
-        # Interior particle
-        center = np.array([[(cfg.domain_min[0] + cfg.domain_max[0]) / 2,
-                             (cfg.domain_min[1] + cfg.domain_max[1]) / 2,
-                             (cfg.domain_min[2] + cfg.domain_max[2]) / 2]])
-        vel = np.array([[3.0, -1.0, 2.0]])
-        vel_copy = vel.copy()
-        bm.project_particles(center, vel)
-        np.testing.assert_array_equal(vel, vel_copy)
 
 
 # ===========================================================================
@@ -697,12 +619,10 @@ class TestComputeAijPj:
     def test_aij_finite(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        solver.boundary_model.project_particles(solver.positions, solver.velocities)
-        solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
         solver.densities = solver.compute_densities()
         solver.simulation_data.factors = solver.compute_factors()
@@ -714,12 +634,10 @@ class TestComputeAijPj:
     def test_zero_accel_gives_zero_aij(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        solver.boundary_model.project_particles(solver.positions, solver.velocities)
-        solver.boundary_model.update_for_fluid(solver.positions, solver.velocities)
         solver._find_neighbors()
         solver.densities = solver.compute_densities()
         solver.simulation_data.factors = solver.compute_factors()
@@ -739,7 +657,7 @@ class TestMultiStepStability:
     def test_energy_bounded_20steps(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -764,7 +682,7 @@ class TestMultiStepStability:
     def test_energy_bounded_20steps_bender(self):
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="kdtree",
+            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,

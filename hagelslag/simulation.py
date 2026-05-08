@@ -8,11 +8,11 @@ import numpy as np
 
 from .runtime.config import DamBreakConfig
 from .runtime.state import SimulationState
-from .solvers.time_step import TimeStep
+from .solvers.dfsph import DFSPH
 
 
 class Simulation:
-    def __init__(self, config: DamBreakConfig, time_step: TimeStep | None = None) -> None:
+    def __init__(self, config: DamBreakConfig, time_step: DFSPH | None = None) -> None:
         self.config = replace(config)
         if time_step is not None:
             self.time_step = time_step

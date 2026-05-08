@@ -2,111 +2,85 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from functools import partial
 
-import numpy as np
-from scipy.sparse import coo_matrix
-
-from .rigid_body import RigidBodyState
+import jax
+import jax.numpy as jnp
 
 
 @dataclass(slots=True)
 class BoundaryInteractionData:
-    owner: np.ndarray
-    ptr: np.ndarray
-    sample_positions: np.ndarray
-    sample_volumes: np.ndarray
-    pair_velocities: np.ndarray
-    displacements: np.ndarray
-    dist2: np.ndarray
+    owner: jax.Array
+    ptr: jax.Array
+    sample_positions: jax.Array
+    sample_volumes: jax.Array
+    pair_velocities: jax.Array
+    displacements: jax.Array
+    dist2: jax.Array
 
 
 def _empty_boundary_interactions(particle_count: int, buffers: object) -> BoundaryInteractionData:
+    dtype = getattr(getattr(buffers, "boundary_displacements_buf", None), "dtype", jnp.float32)
     return BoundaryInteractionData(
-        owner=np.empty(0, dtype=np.int32),
-        ptr=np.zeros(particle_count + 1, dtype=np.int64),
-        sample_positions=np.empty((0, 3), dtype=np.float64),
-        sample_volumes=np.empty(0, dtype=np.float64),
-        pair_velocities=buffers.boundary_pair_velocity_buf[:0],
-        displacements=buffers.boundary_displacements_buf[:0],
-        dist2=buffers.boundary_dist2_buf[:0],
+        owner=jnp.empty(0, dtype=jnp.int32),
+        ptr=jnp.zeros(particle_count + 1, dtype=jnp.int32),
+        sample_positions=jnp.empty((0, 3), dtype=dtype),
+        sample_volumes=jnp.empty(0, dtype=dtype),
+        pair_velocities=jnp.empty((0, 3), dtype=dtype),
+        displacements=jnp.empty((0, 3), dtype=dtype),
+        dist2=jnp.empty(0, dtype=dtype),
     )
 
 
-def _pack_pairs_by_owner(
-    owner: np.ndarray,
-    neighbor: np.ndarray,
-    owner_count: int,
-    neighbor_count: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    if owner.size == 0:
-        return (
-            np.empty(0, dtype=np.int32),
-            np.empty(0, dtype=np.int32),
-            np.zeros(owner_count + 1, dtype=np.int64),
-        )
-    packed = coo_matrix(
-        (np.ones(owner.shape[0], dtype=np.uint8), (owner, neighbor)),
-        shape=(owner_count, neighbor_count),
-    ).tocsr()
-    ptr = packed.indptr.astype(np.int64, copy=False)
-    counts = np.diff(ptr)
-    owner_grouped = np.repeat(np.arange(owner_count, dtype=np.int32), counts)
-    neighbor_grouped = packed.indices.astype(np.int32, copy=False)
+@partial(jax.jit, static_argnames=("owner_count",))
+def _pack_pairs_by_owner(owner: jax.Array, neighbor: jax.Array, owner_count: int) -> tuple[jax.Array, jax.Array, jax.Array]:
+    owner = jnp.asarray(owner, dtype=jnp.int32)
+    neighbor = jnp.asarray(neighbor, dtype=jnp.int32)
+    order = jnp.argsort(owner, stable=True)
+    owner_grouped = owner[order]
+    neighbor_grouped = neighbor[order]
+    counts = jnp.bincount(owner_grouped, length=owner_count)
+    ptr = jnp.concatenate((jnp.zeros(1, dtype=jnp.int32), jnp.cumsum(counts).astype(jnp.int32)))
     return owner_grouped, neighbor_grouped, ptr
 
 
 class BoundaryModel(ABC):
-    def __init__(self, rigid_body: RigidBodyState) -> None:
+    def __init__(self, rigid_body: object) -> None:
         self.rigid_body = rigid_body
 
     @property
-    def sample_positions(self) -> np.ndarray:
-        return np.empty((0, 3), dtype=np.float64)
+    def sample_positions(self) -> jax.Array:
+        return jnp.empty((0, 3), dtype=jnp.float32)
 
     @property
-    def sample_volumes(self) -> np.ndarray:
-        return np.empty(0, dtype=np.float64)
+    def sample_volumes(self) -> jax.Array:
+        return jnp.empty(0, dtype=jnp.float32)
 
     def reset(self) -> None:
-        pass
+        return None
 
     def initialize_fluid_state(self, particle_count: int) -> None:
         del particle_count
 
-    def project_particles(self, positions: np.ndarray, velocities: np.ndarray) -> None:
-        del positions, velocities
-
     def prepare_boundary_interactions(
         self,
-        fluid_positions: np.ndarray,
-        boundary_owner: np.ndarray,
-        boundary_neighbor: np.ndarray,
+        fluid_positions: jax.Array,
+        boundary_owner: jax.Array,
+        boundary_neighbor: jax.Array,
         particle_count: int,
         buffers: object,
     ) -> BoundaryInteractionData:
         if boundary_owner.size == 0:
             return _empty_boundary_interactions(particle_count, buffers)
 
-        owner_grouped, neighbor_grouped, ptr = _pack_pairs_by_owner(
-            np.asarray(boundary_owner, dtype=np.int32),
-            np.asarray(boundary_neighbor, dtype=np.int32),
-            particle_count,
-            self.sample_positions.shape[0],
-        )
-        interaction_count = owner_grouped.shape[0]
-        buffers.ensure_boundary_pair_capacity(interaction_count)
-        buffers.boundary_owner_buf[:interaction_count] = owner_grouped
-        owner = buffers.boundary_owner_buf[:interaction_count]
+        owner_grouped, neighbor_grouped, ptr = _pack_pairs_by_owner(boundary_owner, boundary_neighbor, particle_count)
         sample_positions = self.sample_positions[neighbor_grouped]
         sample_volumes = self.sample_volumes[neighbor_grouped]
-        displacements = buffers.boundary_displacements_buf[:interaction_count]
-        np.subtract(fluid_positions[owner], sample_positions, out=displacements)
-        pair_velocities = buffers.boundary_pair_velocity_buf[:interaction_count]
-        self.rigid_body.point_velocity(sample_positions, out=pair_velocities)
-        dist2 = buffers.boundary_dist2_buf[:interaction_count]
-        np.einsum("ij,ij->i", displacements, displacements, out=dist2)
+        displacements = jnp.asarray(fluid_positions)[owner_grouped] - sample_positions
+        pair_velocities = self.rigid_body.point_velocity(sample_positions)
+        dist2 = jnp.einsum("ij,ij->i", displacements, displacements)
         return BoundaryInteractionData(
-            owner=owner,
+            owner=owner_grouped,
             ptr=ptr,
             sample_positions=sample_positions,
             sample_volumes=sample_volumes,
@@ -115,9 +89,9 @@ class BoundaryModel(ABC):
             dist2=dist2,
         )
 
-    def point_velocities(self, points: np.ndarray) -> np.ndarray:
+    def point_velocities(self, points: jax.Array) -> jax.Array:
         return self.rigid_body.point_velocity(points)
 
     @abstractmethod
-    def update_for_fluid(self, positions: np.ndarray, velocities: np.ndarray) -> None:
-        pass
+    def update_for_fluid(self, positions: jax.Array, velocities: jax.Array) -> None:
+        ...

@@ -16,18 +16,21 @@ class DamBreakConfig:
     fluid_counts: tuple[int, int, int] | None = None
     dam_break_fill_axis: int = 0
     particle_diameter: float = 0.08
+    particle_spacing: tuple[float, float, float] | None = None
     sampling_spacing: float | None = None
     fluid_block_mode: int = 0
     boundary_sampling_mode: int = 0
-    boundary_method: str = "akinci2012"
+    boundary_method: str = "bender2019"
     boundary_sample_distance: float | None = None
-    boundary_poisson_trials: int = 10
-    boundary_poisson_distance_norm: int = 1
-    boundary_sampling_seed: int = 12345
     boundary_cache_dir: Optional[str] = ".cache/hagelslag_boundaries"
     boundary_map_resolution: tuple[int, int, int] = (40, 20, 20)
     boundary_map_thickness: float = 0.0
-    neighbor_search_backend: str = "kdtree"
+    neighbor_search_backend: str = "compactnsearch"
+    neighbor_max_particles_per_cell: int = 16
+    boundary_max_particles_per_cell: int = 16
+    neighbor_max_pairs_per_particle: int = 24
+    boundary_max_pairs_per_particle: int = 96
+    jax_device_count: int | None = None
     solver_method: str = "dfsph"
     steps_per_z_sort: int = 500
     support_radius: float = 0.16
@@ -61,9 +64,12 @@ class DamBreakConfig:
         if axis < 0 or axis > 2:
             raise ValueError("dam_break_fill_axis must be 0, 1, or 2")
         backend = str(self.neighbor_search_backend).lower()
-        valid_backends = {"kdtree", "grid", "compactnsearch", "treensearch"}
+        if backend == "compact":
+            backend = "compactnsearch"
+        valid_backends = {"treensearch", "compactnsearch"}
         if backend not in valid_backends:
             raise ValueError(f"Unsupported neighbor_search_backend: {self.neighbor_search_backend}")
+        self.neighbor_search_backend = backend
         solver_method = str(self.solver_method).lower()
         valid_solver_methods = {"dfsph"}
         if solver_method not in valid_solver_methods:
@@ -84,6 +90,16 @@ class DamBreakConfig:
             raise ValueError("steps_per_z_sort must be >= 0")
         if self.neighbor_cell_size_factor is not None and self.neighbor_cell_size_factor <= 0.0:
             raise ValueError("neighbor_cell_size_factor must be > 0")
+        if self.neighbor_max_particles_per_cell <= 0:
+            raise ValueError("neighbor_max_particles_per_cell must be > 0")
+        if self.boundary_max_particles_per_cell <= 0:
+            raise ValueError("boundary_max_particles_per_cell must be > 0")
+        if self.neighbor_max_pairs_per_particle <= 0:
+            raise ValueError("neighbor_max_pairs_per_particle must be > 0")
+        if self.boundary_max_pairs_per_particle <= 0:
+            raise ValueError("boundary_max_pairs_per_particle must be > 0")
+        if self.jax_device_count is not None and self.jax_device_count <= 0:
+            raise ValueError("jax_device_count must be > 0")
         if self.tree_nsearch_recursion_cap <= 0:
             raise ValueError("tree_nsearch_recursion_cap must be > 0")
 
@@ -119,6 +135,18 @@ class DamBreakConfig:
             if len(counts) != 3 or any(v <= 0 for v in counts):
                 raise ValueError("fluid_counts must contain three positive integers")
             self.fluid_counts = counts
+            fluid_extent = fluid_max - fluid_min
+            axis_spacing = fluid_extent / (np.asarray(counts, dtype=np.float64) + 1.0)
+            if np.any(axis_spacing <= 0.0):
+                raise ValueError("fluid block extent must be positive in all axes when fluid_counts is set")
+            spacing_tuple = tuple(float(v) for v in axis_spacing)
+            reference_spacing = min(spacing_tuple)
+            self.particle_spacing = spacing_tuple
+            self.particle_diameter = reference_spacing
+            diam = reference_spacing
+            if self.sampling_spacing is None:
+                self.sampling_spacing = reference_spacing
+            self.support_radius = 2.0 * max(spacing_tuple)
 
     @property
     def spacing(self) -> float:
@@ -127,8 +155,16 @@ class DamBreakConfig:
         return self.sampling_spacing
 
     @property
+    def spacing_vec(self) -> tuple[float, float, float]:
+        if self.particle_spacing is None:
+            spacing = self.spacing
+            return (spacing, spacing, spacing)
+        return self.particle_spacing
+
+    @property
     def fluid_volume(self) -> float:
-        return 0.8 * (self.particle_diameter ** 3)
+        sx, sy, sz = self.spacing_vec
+        return 0.8 * sx * sy * sz
 
     @property
     def particle_mass(self) -> float:

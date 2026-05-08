@@ -6,7 +6,7 @@ import numpy as np
 
 from .runtime.config import DamBreakConfig
 from .simulation import Simulation
-from .solvers.time_step import TimeStep
+from .solvers.dfsph import DFSPH
 from .geometry.fluid_block import make_fluid_block
 
 
@@ -44,10 +44,8 @@ def _source_like_config() -> DamBreakConfig:
     )
 
 
-def _initial_density_state(config: DamBreakConfig, boundary_method: str) -> tuple[np.ndarray, TimeStep]:
+def _initial_density_state(config: DamBreakConfig, boundary_method: str) -> tuple[np.ndarray, DFSPH]:
     time_step = Simulation(replace(config, boundary_method=boundary_method)).time_step
-    time_step.boundary_model.project_particles(time_step.positions, time_step.velocities)
-    time_step.boundary_model.update_for_fluid(time_step.positions, time_step.velocities)
     time_step._find_neighbors()
     densities = time_step.compute_densities()
     return densities, time_step
@@ -62,7 +60,7 @@ def _check_source_like_startup_density_bounds() -> None:
         rho, time_step = _initial_density_state(config, boundary_method)
         assert np.isfinite(rho).all(), boundary_method
         assert float(rho.max()) <= config.density0, boundary_method
-        boundary_sum = time_step.neighborhood_data.boundary_kernel_weighted_sum
+        boundary_sum = time_step._require_neighbors().boundary_kernel_weighted_sum
         assert np.isfinite(boundary_sum).all(), boundary_method
         assert float(boundary_sum.max()) > 0.0, boundary_method
 

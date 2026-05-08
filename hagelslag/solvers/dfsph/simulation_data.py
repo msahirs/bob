@@ -2,31 +2,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
+import jax
+import jax.numpy as jnp
 
 
 @dataclass(slots=True)
 class DFSPHSimulationData:
-    density_adv: np.ndarray
-    factors: np.ndarray
-    pressure_accel: np.ndarray
-    pressure_rho2: np.ndarray
-    pressure_rho2_v: np.ndarray
+    density_adv: jax.Array
+    factors: jax.Array
+    pressure_accel: jax.Array
+    pressure_rho2: jax.Array
+    pressure_rho2_v: jax.Array
 
     @classmethod
-    def allocate(cls, particle_count: int) -> DFSPHSimulationData:
+    def allocate(cls, particle_count: int, dtype: jnp.dtype = jnp.float32) -> "DFSPHSimulationData":
         return cls(
-            density_adv=np.zeros(particle_count, dtype=np.float64),
-            factors=np.zeros(particle_count, dtype=np.float64),
-            pressure_accel=np.zeros((particle_count, 3), dtype=np.float64),
-            pressure_rho2=np.zeros(particle_count, dtype=np.float64),
-            pressure_rho2_v=np.zeros(particle_count, dtype=np.float64),
+            density_adv=jnp.zeros(particle_count, dtype=dtype),
+            factors=jnp.zeros(particle_count, dtype=dtype),
+            pressure_accel=jnp.zeros((particle_count, 3), dtype=dtype),
+            pressure_rho2=jnp.zeros(particle_count, dtype=dtype),
+            pressure_rho2_v=jnp.zeros(particle_count, dtype=dtype),
         )
 
-    def reorder(self, order: np.ndarray) -> None:
-        order = np.asarray(order, dtype=np.intp)
-        self.density_adv = np.take(self.density_adv, order, axis=0)
-        self.factors = np.take(self.factors, order, axis=0)
-        self.pressure_accel = np.take(self.pressure_accel, order, axis=0)
-        self.pressure_rho2 = np.take(self.pressure_rho2, order, axis=0)
-        self.pressure_rho2_v = np.take(self.pressure_rho2_v, order, axis=0)
+    def reorder(self, order: jax.Array) -> None:
+        order = jnp.asarray(order, dtype=jnp.int32)
+        self.density_adv = jnp.take(self.density_adv, order, axis=0)
+        self.factors = jnp.take(self.factors, order, axis=0)
+        self.pressure_accel = jnp.take(self.pressure_accel, order, axis=0)
+        self.pressure_rho2 = jnp.take(self.pressure_rho2, order, axis=0)
+        self.pressure_rho2_v = jnp.take(self.pressure_rho2_v, order, axis=0)
