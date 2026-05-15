@@ -23,12 +23,13 @@ def cubic_kernel_value(distance: jax.Array, h: float | jax.Array) -> jax.Array:
 def cubic_kernel_gradient_and_value(r: jax.Array, h: float | jax.Array) -> tuple[jax.Array, jax.Array]:
     r = jnp.asarray(r)
     h = jnp.asarray(h, dtype=r.dtype)
-    norm = jnp.linalg.norm(r, axis=-1)
+    norm2 = jnp.sum(r * r, axis=-1)
+    norm = jnp.sqrt(norm2)
     q = norm / h
     k, l = _kernel_constants(h)
     safe_norm = jnp.maximum(norm, 1.0e-12)
     grad_q = r / (safe_norm[..., None] * h)
-    support = (norm > 1.0e-12) & (q <= 1.0)
+    support = (norm2 > 1.0e-24) & (q <= 1.0)
 
     value_inner = k * (6.0 * q**3 - 6.0 * q**2 + 1.0)
     value_outer = k * (2.0 * (1.0 - q) ** 3)
@@ -44,4 +45,18 @@ def cubic_kernel_gradient_and_value(r: jax.Array, h: float | jax.Array) -> tuple
 
 @jax.jit
 def cubic_kernel_gradient(r: jax.Array, h: float | jax.Array) -> jax.Array:
-    return cubic_kernel_gradient_and_value(jnp.asarray(r), h)[0]
+    r = jnp.asarray(r)
+    h = jnp.asarray(h, dtype=r.dtype)
+    norm2 = jnp.sum(r * r, axis=-1)
+    norm = jnp.sqrt(norm2)
+    q = norm / h
+    _, l = _kernel_constants(h)
+    safe_norm = jnp.maximum(norm, 1.0e-12)
+    grad_q = r / (safe_norm[..., None] * h)
+    support = (norm2 > 1.0e-24) & (q <= 1.0)
+    grad_inner = (l * q * (3.0 * q - 2.0))[..., None] * grad_q
+    factor = 1.0 - q
+    grad_outer = (-l * factor * factor)[..., None] * grad_q
+    gradients = jnp.where((support & (q <= 0.5))[..., None], grad_inner, 0.0)
+    gradients = jnp.where((support & (q > 0.5))[..., None], grad_outer, gradients)
+    return gradients

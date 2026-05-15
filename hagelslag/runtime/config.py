@@ -19,11 +19,10 @@ class DamBreakConfig:
     particle_spacing: tuple[float, float, float] | None = None
     sampling_spacing: float | None = None
     fluid_block_mode: int = 0
-    boundary_sampling_mode: int = 0
     boundary_method: str = "bender2019"
     boundary_sample_distance: float | None = None
     boundary_cache_dir: Optional[str] = ".cache/hagelslag_boundaries"
-    boundary_map_resolution: tuple[int, int, int] = (40, 20, 20)
+    boundary_map_resolution: tuple[int, int, int] = (20, 20, 20)
     boundary_map_thickness: float = 0.0
     neighbor_search_backend: str = "compactnsearch"
     neighbor_max_particles_per_cell: int = 16
@@ -31,9 +30,11 @@ class DamBreakConfig:
     neighbor_max_pairs_per_particle: int = 24
     boundary_max_pairs_per_particle: int = 96
     jax_device_count: int | None = None
+    jax_compilation_cache_dir: Optional[str] = None
+    jax_persistent_cache_min_compile_time_secs: float = 0.0
     solver_method: str = "dfsph"
     steps_per_z_sort: int = 500
-    support_radius: float = 0.16
+    support_radius: float | None = None
     neighbor_cell_size_factor: float | None = None
     tree_nsearch_recursion_cap: int = 1000
     density0: float = 1000.0
@@ -41,12 +42,12 @@ class DamBreakConfig:
     gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
     viscosity: float = 0.02
     boundary_viscosity: float = 0.04
-    max_pressure_iterations: int = 32
-    max_divergence_iterations: int = 32
+    max_pressure_iterations: int = 50
+    max_divergence_iterations: int = 50
     min_pressure_iterations: int = 2
     min_divergence_iterations: int = 1
-    max_density_error_percent: float = 0.1
-    max_divergence_error_percent: float = 0.2
+    max_density_error_percent: float = 0.5
+    max_divergence_error_percent: float = 0.5
     jacobi_omega: float = 0.5
     enable_pressure_warmstart: bool = True
     enable_divergence_warmstart: bool = True
@@ -56,16 +57,19 @@ class DamBreakConfig:
     output_dir: str = "outputs/dambreak"
 
     def __post_init__(self) -> None:
+        def _isclose(a: float, b: float) -> bool:
+            return bool(np.isclose(a, b, rtol=1.0e-9, atol=1.0e-12))
+
         domain_min = np.asarray(self.domain_min, dtype=np.float64)
         domain_max = np.asarray(self.domain_max, dtype=np.float64)
         span = domain_max - domain_min
         diam = float(self.particle_diameter)
+        if diam <= 0.0:
+            raise ValueError("particle_diameter must be > 0")
         axis = int(self.dam_break_fill_axis)
         if axis < 0 or axis > 2:
             raise ValueError("dam_break_fill_axis must be 0, 1, or 2")
         backend = str(self.neighbor_search_backend).lower()
-        if backend == "compact":
-            backend = "compactnsearch"
         valid_backends = {"treensearch", "compactnsearch"}
         if backend not in valid_backends:
             raise ValueError(f"Unsupported neighbor_search_backend: {self.neighbor_search_backend}")
@@ -100,9 +104,10 @@ class DamBreakConfig:
             raise ValueError("boundary_max_pairs_per_particle must be > 0")
         if self.jax_device_count is not None and self.jax_device_count <= 0:
             raise ValueError("jax_device_count must be > 0")
+        if self.jax_persistent_cache_min_compile_time_secs < 0.0:
+            raise ValueError("jax_persistent_cache_min_compile_time_secs must be >= 0")
         if self.tree_nsearch_recursion_cap <= 0:
             raise ValueError("tree_nsearch_recursion_cap must be > 0")
-
         if self.fluid_min is None:
             # Mirror the SPlisHSPlasH dam-break scene layout more closely:
             # keep the block one particle diameter off the left/bottom walls,
@@ -139,14 +144,37 @@ class DamBreakConfig:
             axis_spacing = fluid_extent / (np.asarray(counts, dtype=np.float64) + 1.0)
             if np.any(axis_spacing <= 0.0):
                 raise ValueError("fluid block extent must be positive in all axes when fluid_counts is set")
-            spacing_tuple = tuple(float(v) for v in axis_spacing)
+            spacing_tuple = (float(axis_spacing[0]), float(axis_spacing[1]), float(axis_spacing[2]))
             reference_spacing = min(spacing_tuple)
             self.particle_spacing = spacing_tuple
             self.particle_diameter = reference_spacing
-            diam = reference_spacing
-            if self.sampling_spacing is None:
-                self.sampling_spacing = reference_spacing
-            self.support_radius = 2.0 * max(spacing_tuple)
+            self.sampling_spacing = reference_spacing
+            expected_support = 2.0 * reference_spacing
+            if self.support_radius is not None and not _isclose(float(self.support_radius), expected_support):
+                raise ValueError(
+                    "support_radius must equal 2 * particle_diameter derived from fluid_counts"
+                )
+            # SPlisHSPlasH convention for cubic-kernel neighborhood search: h = 4r = 2d.
+            self.support_radius = expected_support
+        else:
+            if self.sampling_spacing is not None and self.sampling_spacing <= 0.0:
+                raise ValueError("sampling_spacing must be > 0")
+            expected_support = 2.0 * self.particle_diameter
+            if self.support_radius is None:
+                self.support_radius = expected_support
+            else:
+                if not _isclose(float(self.support_radius), expected_support):
+                    raise ValueError("support_radius must equal 2 * particle_diameter")
+                self.support_radius = float(self.support_radius)
+
+        if self.boundary_sample_distance is not None and self.boundary_sample_distance <= 0.0:
+            raise ValueError("boundary_sample_distance must be > 0")
+        if self.boundary_sample_distance is not None and not _isclose(
+            float(self.boundary_sample_distance),
+            float(self.particle_diameter),
+        ):
+            raise ValueError("boundary_sample_distance must equal particle_diameter")
+        self.boundary_sample_distance = self.particle_diameter
 
     @property
     def spacing(self) -> float:
@@ -176,11 +204,10 @@ class DamBreakConfig:
 
     @property
     def boundary_spacing(self) -> float:
-        if self.boundary_sample_distance is None:
-            if self.boundary_sampling_mode == 0:
-                return self.particle_radius
-            return 1.5 * self.particle_radius
-        return self.boundary_sample_distance
+        value = self.boundary_sample_distance
+        if value is None:
+            raise RuntimeError("boundary_sample_distance must be initialized in __post_init__")
+        return value
 
     @property
     def gravity_vec(self) -> np.ndarray:

@@ -176,15 +176,20 @@ def compute_bender_boundary_state(
     )
     d = jnp.maximum(dist + 0.5 * data.particle_radius, 2.0 * data.particle_radius)
     local_xj = local - d[:, None] * normal
-    xj = local_xj + data.rigid_position[None, :]
-    xj = jnp.where(active[:, None], xj, positions)
+    local_xj = jnp.where(active[:, None], local_xj, local)
     volume = jnp.where(active, volume, 0.0)
-    return active, volume, xj, positions - xj
+    return active, volume, local_xj, positions - (local_xj + data.rigid_position[None, :])
 
 
 @jax.jit
 def bender_point_velocity(data: Bender2019RuntimeData, points: jnp.ndarray) -> jnp.ndarray:
     rel = points - data.rigid_position[None, :]
+    return data.rigid_velocity[None, :] + jnp.cross(jnp.broadcast_to(data.rigid_angular_velocity, rel.shape), rel)
+
+
+@jax.jit
+def bender_point_velocity_local(data: Bender2019RuntimeData, local_points: jnp.ndarray) -> jnp.ndarray:
+    rel = local_points
     return data.rigid_velocity[None, :] + jnp.cross(jnp.broadcast_to(data.rigid_angular_velocity, rel.shape), rel)
 
 

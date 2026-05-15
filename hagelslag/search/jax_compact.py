@@ -38,6 +38,7 @@ class CompactNSearch:
             support_radius,
             config.spacing_vec,
             config.neighbor_max_particles_per_cell,
+            inclusive_endpoint_padding=True,
         )
         return cls(
             grid=make_grid(

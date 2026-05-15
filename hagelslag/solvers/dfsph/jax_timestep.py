@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from math import ceil
 from time import perf_counter
 
 import jax
@@ -9,11 +8,12 @@ import jax.numpy as jnp
 
 from ...boundaries.factory import create_boundary_model
 from ...boundaries.bender2019 import Bender2019RuntimeData
+from ...boundaries.jax_interface import BoundaryParticleData
 from ...geometry.fluid_block import make_fluid_block
 from ...runtime.config import DamBreakConfig
-from ...runtime.jax_execution import JaxExecution
+from ...runtime.jax_execution import JaxExecution, configure_compilation_cache
 from ...runtime.state import SimulationState
-from ...search.jax_neighbors import create_neighbor_search
+from ...search.jax_neighbors import build_fluid_neighbors, create_neighbor_search
 from ...search.jax_utils import build_cell_table, compute_zsort_order, lattice_cell_capacity
 from .operators import (
     compute_aij_pj,
@@ -25,33 +25,21 @@ from .operators import (
     divergence_solve,
     pressure_solve,
 )
-from .params import BoundaryParticleData, DFSPHParameters
+from .params import DFSPHParameters
 from .neighbors import NeighborState
 from .report import DFSPHStepReport, SolverIterationReport
 from .simulation_data import DFSPHSimulationData
-from .step import make_compiled_steps_function, make_precompute_function, make_step_function
-
-
-def _lattice_neighbor_count(support_to_spacing: float) -> int:
-    radius = float(support_to_spacing)
-    radius2 = radius * radius
-    limit = int(ceil(radius))
-    count = 0
-    eps = 1.0e-7
-    for dz in range(-limit, limit + 1):
-        for dy in range(-limit, limit + 1):
-            for dx in range(-limit, limit + 1):
-                if dx == 0 and dy == 0 and dz == 0:
-                    continue
-                if float(dx * dx + dy * dy + dz * dz) <= radius2 + eps:
-                    count += 1
-    return count
+from .step import make_precompute_function, make_step_function, make_steps_function
 
 
 class DFSPH:
     def __init__(self, config: DamBreakConfig):
         self.config = replace(config)
         self.dtype = jnp.float32
+        configure_compilation_cache(
+            self.config.jax_compilation_cache_dir,
+            self.config.jax_persistent_cache_min_compile_time_secs,
+        )
         self.execution = JaxExecution.create(self.config.jax_device_count)
         self.positions = self.execution.put_particles(jnp.asarray(make_fluid_block(self.config), dtype=self.dtype))
         self.velocities = self.execution.put_particles(jnp.zeros_like(self.positions))
@@ -63,7 +51,7 @@ class DFSPH:
         self.neighbor_search = create_neighbor_search(self.config)
         self.grid = self.neighbor_search.grid
 
-        use_bender = str(self.config.boundary_method).lower() == "bender2019"
+        use_bender = self.config.boundary_method == "bender2019"
         bender = Bender2019RuntimeData.from_boundary_model(self.boundary_model, self.dtype) if use_bender else None
         boundary_max_particles_per_cell = lattice_cell_capacity(
             self.grid.cell_size,
@@ -73,14 +61,41 @@ class DFSPH:
         boundary_table = (
             None
             if use_bender or self.boundary_positions.shape[0] == 0
-            else build_cell_table(self.grid, self.boundary_positions, boundary_max_particles_per_cell)
+            else build_cell_table(
+                self.grid,
+                self.boundary_positions,
+                boundary_max_particles_per_cell,
+            )
         )
-        support_to_spacing = self.config.support_radius / self.config.spacing
-        lattice_neighbor_estimate = _lattice_neighbor_count(support_to_spacing)
-        directed_neighbors_per_particle = max(
-            int(self.config.neighbor_max_pairs_per_particle),
-            lattice_neighbor_estimate,
+        directed_neighbors_per_particle = int(self.config.neighbor_max_pairs_per_particle)
+        tentative_max_fluid_pairs = max(
+            1,
+            (int(self.positions.shape[0]) * directed_neighbors_per_particle + 1) // 2,
         )
+        _, pair_probe = build_fluid_neighbors(
+            self.neighbor_search,
+            self.positions,
+            tentative_max_fluid_pairs,
+        )
+        probe_valid_count, probe_overflow = jax.device_get(
+            (
+                jnp.sum(pair_probe.valid.astype(jnp.int32)),
+                pair_probe.overflow_count,
+            )
+        )
+        probed_pairs = int(probe_valid_count) + int(probe_overflow)
+        probed_pairs = max(1, probed_pairs)
+        safety_margin = max(1024, probed_pairs // 24)
+        max_fluid_pairs = probed_pairs + safety_margin
+        max_boundary_pairs = (
+            max(1, int(self.positions.shape[0]))
+            if use_bender
+            else max(1, int(self.positions.shape[0]) * int(self.config.boundary_max_pairs_per_particle))
+        )
+        support_radius = self.config.support_radius
+        if support_radius is None:
+            raise RuntimeError("support_radius must be initialized in DamBreakConfig")
+        gravity = self.config.gravity
         self._params = DFSPHParameters(
             neighbor_search=self.neighbor_search,
             bender=bender,
@@ -94,13 +109,12 @@ class DFSPH:
             dtype=self.dtype,
             density0=float(self.config.density0),
             fluid_volume=float(self.config.fluid_volume),
-            particle_mass=float(self.config.particle_mass),
-            support_radius=float(self.config.support_radius),
+            support_radius=float(support_radius),
             particle_diameter=float(self.config.particle_diameter),
             particle_radius=float(self.config.particle_radius),
             viscosity=float(self.config.viscosity),
             boundary_viscosity=float(self.config.boundary_viscosity),
-            gravity=tuple(float(v) for v in self.config.gravity),
+            gravity=(float(gravity[0]), float(gravity[1]), float(gravity[2])),
             max_pressure_iterations=int(self.config.max_pressure_iterations),
             max_divergence_iterations=int(self.config.max_divergence_iterations),
             min_pressure_iterations=int(self.config.min_pressure_iterations),
@@ -114,8 +128,8 @@ class DFSPH:
             cfl_min_time_step_size=float(self.config.cfl_min_time_step_size),
             cfl_max_time_step_size=float(self.config.cfl_max_time_step_size),
             use_bender_boundary=use_bender,
-            max_fluid_pairs=max(1, (int(self.positions.shape[0]) * directed_neighbors_per_particle + 1) // 2),
-            max_boundary_pairs=max(1, int(self.positions.shape[0]) * int(self.config.boundary_max_pairs_per_particle)),
+            max_fluid_pairs=max_fluid_pairs,
+            max_boundary_pairs=max_boundary_pairs,
         )
         self.dt = jnp.asarray(self.config.dt, dtype=self.dtype)
         self.simulation_data = DFSPHSimulationData.allocate(self.positions.shape[0], self.dtype)
@@ -127,7 +141,7 @@ class DFSPH:
             pressure_rho2_v=self.execution.put_particles(self.simulation_data.pressure_rho2_v),
         )
         self._step_fn = make_step_function(self._params)
-        self._compiled_steps_fn = make_compiled_steps_function(self._params)
+        self._steps_fn = make_steps_function(self._params)
         self._precompute_fn = make_precompute_function(self._params)
         self._zsort_fn = jax.jit(lambda positions: compute_zsort_order(self.grid, positions))
         self._neighbor_state: NeighborState | None = None
@@ -202,16 +216,26 @@ class DFSPH:
     def step(self) -> SimulationState:
         t0 = perf_counter()
         dt_used = self.dt
-        (
+        result = self._step_fn(
             self.positions,
             self.velocities,
             self.densities,
             self.simulation_data.pressure_rho2,
             self.simulation_data.pressure_rho2_v,
-            self.simulation_data.density_adv,
-            self.simulation_data.factors,
-            self.simulation_data.pressure_accel,
             self.dt,
+        )
+        result[0].block_until_ready()
+        elapsed = perf_counter() - t0
+        (
+            positions,
+            velocities,
+            densities,
+            pressure_rho2,
+            pressure_rho2_v,
+            density_adv,
+            factors,
+            pressure_accel,
+            dt_next,
             pressure_iter,
             pressure_residual,
             pressure_actual,
@@ -220,21 +244,7 @@ class DFSPH:
             divergence_actual,
             max_velocity,
             overflow_count,
-            _,
-        ) = self._step_fn(
-            self.positions,
-            self.velocities,
-            self.densities,
-            self.simulation_data.pressure_rho2,
-            self.simulation_data.pressure_rho2_v,
-            self.dt,
-        )
-        self.positions.block_until_ready()
-        self._neighbor_state = None
-        self._step_index += 1
-        if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
-            self._apply_zsort()
-        elapsed = perf_counter() - t0
+        ) = result
         (
             dt_used_f,
             dt_next_f,
@@ -249,7 +259,7 @@ class DFSPH:
         ) = jax.device_get(
             (
                 dt_used,
-                self.dt,
+                dt_next,
                 max_velocity,
                 pressure_iter,
                 pressure_residual,
@@ -260,6 +270,21 @@ class DFSPH:
                 overflow_count,
             )
         )
+        if int(overflow_f) != 0:
+            raise RuntimeError(f"Neighbor search capacity overflowed by {int(overflow_f)} entries.")
+        self.positions = positions
+        self.velocities = velocities
+        self.densities = densities
+        self.simulation_data.pressure_rho2 = pressure_rho2
+        self.simulation_data.pressure_rho2_v = pressure_rho2_v
+        self.simulation_data.density_adv = density_adv
+        self.simulation_data.factors = factors
+        self.simulation_data.pressure_accel = pressure_accel
+        self.dt = dt_next
+        self._neighbor_state = None
+        self._step_index += 1
+        if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
+            self._apply_zsort()
         dt_used_f = float(dt_used_f)
         report = DFSPHStepReport(
             elapsed_s=elapsed,
@@ -279,7 +304,7 @@ class DFSPH:
         self.last_step_diagnostics = report.as_diagnostics()
         return self._snapshot_state(dt_used_f)
 
-    def run_compiled_steps(self, steps: int) -> SimulationState:
+    def run_steps(self, steps: int) -> SimulationState:
         if steps <= 0:
             raise ValueError("steps must be positive")
         remaining = int(steps)
@@ -293,26 +318,7 @@ class DFSPH:
 
             t0 = perf_counter()
             dt_used = self.dt
-            (
-                self.positions,
-                self.velocities,
-                self.densities,
-                self.simulation_data.pressure_rho2,
-                self.simulation_data.pressure_rho2_v,
-                self.simulation_data.density_adv,
-                self.simulation_data.factors,
-                self.simulation_data.pressure_accel,
-                self.dt,
-                pressure_iter,
-                pressure_residual,
-                pressure_actual,
-                divergence_iter,
-                divergence_residual,
-                divergence_actual,
-                max_velocity,
-                overflow_count,
-                _,
-            ) = self._compiled_steps_fn(
+            result = self._steps_fn(
                 self.positions,
                 self.velocities,
                 self.densities,
@@ -321,12 +327,27 @@ class DFSPH:
                 self.dt,
                 chunk,
             )
-            self.positions.block_until_ready()
+            result[0].block_until_ready()
             elapsed = perf_counter() - t0
-            self._neighbor_state = None
-            self._step_index += chunk
-            remaining -= chunk
-
+            (
+                positions,
+                velocities,
+                densities,
+                pressure_rho2,
+                pressure_rho2_v,
+                density_adv,
+                factors,
+                pressure_accel,
+                dt_next,
+                pressure_iter,
+                pressure_residual,
+                pressure_actual,
+                divergence_iter,
+                divergence_residual,
+                divergence_actual,
+                max_velocity,
+                overflow_count,
+            ) = result
             (
                 dt_used_f,
                 dt_next_f,
@@ -341,7 +362,7 @@ class DFSPH:
             ) = jax.device_get(
                 (
                     dt_used,
-                    self.dt,
+                    dt_next,
                     max_velocity,
                     pressure_iter,
                     pressure_residual,
@@ -352,6 +373,20 @@ class DFSPH:
                     overflow_count,
                 )
             )
+            if int(overflow_f) != 0:
+                raise RuntimeError(f"Neighbor search capacity overflowed by {int(overflow_f)} entries.")
+            self.positions = positions
+            self.velocities = velocities
+            self.densities = densities
+            self.simulation_data.pressure_rho2 = pressure_rho2
+            self.simulation_data.pressure_rho2_v = pressure_rho2_v
+            self.simulation_data.density_adv = density_adv
+            self.simulation_data.factors = factors
+            self.simulation_data.pressure_accel = pressure_accel
+            self.dt = dt_next
+            self._neighbor_state = None
+            self._step_index += chunk
+            remaining -= chunk
             last_dt_used = float(dt_used_f)
             report = DFSPHStepReport(
                 elapsed_s=elapsed / float(chunk),

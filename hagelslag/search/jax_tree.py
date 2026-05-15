@@ -98,6 +98,7 @@ class TreeNSearch:
             cell_size,
             config.spacing_vec,
             config.neighbor_max_particles_per_cell,
+            inclusive_endpoint_padding=True,
         )
         max_cells_per_leaf = max(int(config.tree_nsearch_recursion_cap), 1)
         max_particles_per_leaf = max_cells_per_leaf * max_particles_per_cell

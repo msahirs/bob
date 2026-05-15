@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import cProfile
+from dataclasses import fields
 import json
 import pstats
 from pathlib import Path
@@ -14,10 +15,19 @@ from hagelslag.solvers.dfsph import DFSPH
 
 SOURCE_CONFIG = Path("outputs") / "dambreak_dt0002_15625p_2500steps_water" / "config.json"
 PROFILE_STEPS = 20
+_CONFIG_FIELDS = {item.name for item in fields(DamBreakConfig)}
 
 
 def make_config() -> DamBreakConfig:
-    payload = json.loads(SOURCE_CONFIG.read_text(encoding="utf-8"))
+    payload = {
+        key: value
+        for key, value in json.loads(SOURCE_CONFIG.read_text(encoding="utf-8")).items()
+        if key in _CONFIG_FIELDS
+    }
+    payload.pop("particle_diameter", None)
+    payload.pop("support_radius", None)
+    payload.pop("sampling_spacing", None)
+    payload.pop("boundary_sample_distance", None)
     payload.update(
         boundary_method="bender2019",
         neighbor_search_backend="treensearch",

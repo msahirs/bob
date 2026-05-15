@@ -17,6 +17,8 @@ def update_time_step_size_cfl(
     accelerations: jax.Array,
     dt: jax.Array,
 ) -> jax.Array:
+    if params.cfl_min_time_step_size == params.cfl_max_time_step_size:
+        return jnp.asarray(params.cfl_min_time_step_size, dtype=params.dtype)
     predicted = velocities + accelerations * dt
     max_vel_sq = jnp.maximum(jnp.max(jnp.sum(predicted * predicted, axis=1)), 1.0e-9)
     h = params.cfl_factor * 0.4 * (params.particle_diameter / jnp.sqrt(max_vel_sq))
@@ -42,7 +44,7 @@ def _step_core(
     neighbors = precompute_neighbors(params, positions)
     densities = compute_densities(params, neighbors)
     factors = compute_factors(params, neighbors)
-    velocities, divergence_accel, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
+    velocities, _divergence_accel, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
         params,
         neighbors,
         velocities,
@@ -66,7 +68,7 @@ def _step_core(
         dt,
     )
     positions = positions + dt * velocities
-    max_velocity = jnp.max(jnp.linalg.norm(velocities, axis=1))
+    max_velocity = jnp.sqrt(jnp.max(jnp.sum(velocities * velocities, axis=1)))
     return (
         positions,
         velocities,
@@ -85,7 +87,6 @@ def _step_core(
         div_actual,
         max_velocity,
         neighbors.overflow_count,
-        jnp.max(jnp.linalg.norm(divergence_accel, axis=1)),
     )
 
 
@@ -135,7 +136,6 @@ def _run_steps_fn(
         zeros_scalar,
         zeros_scalar,
         zeros_int,
-        zeros_scalar,
     )
 
     def body(_: int, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
@@ -153,7 +153,7 @@ def _run_steps_fn(
         ) = carry
         return _step_core(params, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
 
-    return jax.lax.fori_loop(0, steps, body, init)
+    return jax.lax.fori_loop(0, steps, body, init, unroll=min(steps, 5))
 
 
 def make_precompute_function(params: DFSPHParameters):
@@ -172,7 +172,7 @@ def make_step_function(params: DFSPHParameters):
     )
 
 
-def make_compiled_steps_function(params: DFSPHParameters):
+def make_steps_function(params: DFSPHParameters):
     return lambda positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, steps: _run_steps_fn(
         params,
         positions,

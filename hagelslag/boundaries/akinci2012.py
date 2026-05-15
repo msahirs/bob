@@ -48,7 +48,11 @@ def _compute_akinci_sample_volumes(config: DamBreakConfig, sample_positions: jax
         config.boundary_spacing,
         config.boundary_max_particles_per_cell,
     )
-    table = build_cell_table(grid, sample_positions, max_particles_per_cell)
+    table = build_cell_table(
+        grid,
+        sample_positions,
+        max_particles_per_cell,
+    )
     candidates = build_fluid_pair_candidates_for_particles(grid, table, table.cell_ids)
     return _accumulate_akinci_sample_volumes(sample_positions, candidates, config.support_radius)
 

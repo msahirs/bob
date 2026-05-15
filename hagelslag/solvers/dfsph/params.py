@@ -6,24 +6,9 @@ import jax
 import jax.numpy as jnp
 
 from ...boundaries.bender2019 import Bender2019RuntimeData
+from ...boundaries.jax_interface import BoundaryParticleData
 from ...search.jax_neighbors import NeighborSearchBackend
-from ...search.jax_utils import JaxCellTable, JaxSearchGrid
-
-
-@jax.tree_util.register_pytree_node_class
-@dataclass(frozen=True, slots=True)
-class BoundaryParticleData:
-    positions: jax.Array
-    volumes: jax.Array
-    table: JaxCellTable | None
-    has_particles: bool
-
-    def tree_flatten(self) -> tuple[tuple[jax.Array, jax.Array, JaxCellTable | None], bool]:
-        return (self.positions, self.volumes, self.table), self.has_particles
-
-    @classmethod
-    def tree_unflatten(cls, aux_data: bool, children: tuple[jax.Array, jax.Array, JaxCellTable | None]) -> "BoundaryParticleData":
-        return cls(positions=children[0], volumes=children[1], table=children[2], has_particles=aux_data)
+from ...search.jax_utils import JaxSearchGrid
 
 
 @jax.tree_util.register_pytree_node_class
@@ -36,7 +21,6 @@ class DFSPHParameters:
     dtype: jnp.dtype
     density0: float
     fluid_volume: float
-    particle_mass: float
     support_radius: float
     particle_diameter: float
     particle_radius: float
@@ -75,7 +59,6 @@ class DFSPHParameters:
                 self.dtype,
                 self.density0,
                 self.fluid_volume,
-                self.particle_mass,
                 self.support_radius,
                 self.particle_diameter,
                 self.particle_radius,
@@ -108,7 +91,6 @@ class DFSPHParameters:
             dtype,
             density0,
             fluid_volume,
-            particle_mass,
             support_radius,
             particle_diameter,
             particle_radius,
@@ -139,7 +121,6 @@ class DFSPHParameters:
             dtype=dtype,
             density0=density0,
             fluid_volume=fluid_volume,
-            particle_mass=particle_mass,
             support_radius=support_radius,
             particle_diameter=particle_diameter,
             particle_radius=particle_radius,

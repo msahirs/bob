@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import jax
+import jax.numpy as jnp
+
+from ..search.jax_utils import (
+    JaxCellTable,
+    JaxPairCandidates,
+    build_boundary_pair_candidates_for_particles,
+    compact_pair_candidates,
+    safe_candidate_indices,
+    scatter_owner_scalar,
+    scatter_owner_vector,
+)
+from .bender2019 import Bender2019RuntimeData, bender_point_velocity_local, compute_bender_boundary_state
+
+
+@jax.tree_util.register_pytree_node_class
+@dataclass(frozen=True, slots=True)
+class BoundaryParticleData:
+    positions: jax.Array
+    volumes: jax.Array
+    table: JaxCellTable | None
+    has_particles: bool
+
+    def tree_flatten(self) -> tuple[tuple[jax.Array, jax.Array, JaxCellTable | None], bool]:
+        return (self.positions, self.volumes, self.table), self.has_particles
+
+    @classmethod
+    def tree_unflatten(cls, aux_data: bool, children: tuple[jax.Array, jax.Array, JaxCellTable | None]) -> "BoundaryParticleData":
+        return cls(positions=children[0], volumes=children[1], table=children[2], has_particles=aux_data)
+
+
+def _prepare_bender_pairs(
+    particle_count: int,
+    bender: Bender2019RuntimeData,
+    positions: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+    valid, volumes, local_sample_positions, displacements = compute_bender_boundary_state(bender, positions)
+    pair_velocities = bender_point_velocity_local(bender, local_sample_positions)
+    owner = jnp.arange(particle_count, dtype=jnp.int32)
+    return (
+        owner,
+        valid,
+        volumes,
+        pair_velocities,
+        displacements,
+        jnp.asarray(0, dtype=jnp.int32),
+        True,
+    )
+
+
+def _prepare_particle_pairs(
+    grid,
+    boundary_particles: BoundaryParticleData,
+    particle_cell_ids: jax.Array,
+    positions: jax.Array,
+    support_radius: float,
+    max_boundary_pairs: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+    boundary_table = boundary_particles.table
+    if boundary_table is None:
+        raise ValueError("Particle boundary search requires a precomputed boundary cell table.")
+    candidates = build_boundary_pair_candidates_for_particles(grid, boundary_table, particle_cell_ids)
+    owner, neighbor = safe_candidate_indices(candidates)
+    sample_positions = boundary_particles.positions[neighbor]
+    displacements = positions[owner] - sample_positions
+    dist2 = jnp.sum(displacements * displacements, axis=1)
+    valid = candidates.valid & (dist2 <= support_radius * support_radius)
+    candidates = compact_pair_candidates(
+        JaxPairCandidates(i=candidates.i, j=candidates.j, valid=valid, overflow_count=candidates.overflow_count),
+        max_boundary_pairs,
+    )
+    owner, neighbor = safe_candidate_indices(candidates)
+    sample_positions = boundary_particles.positions[neighbor]
+    volumes = boundary_particles.volumes[neighbor]
+    displacements = positions[owner] - sample_positions
+    valid = candidates.valid
+    volumes = jnp.where(valid, volumes, 0.0)
+    return (
+        owner,
+        valid,
+        volumes,
+        jnp.zeros_like(displacements),
+        displacements,
+        candidates.overflow_count,
+        False,
+    )
+
+
+def prepare_boundary_pairs(
+    *,
+    particle_count: int,
+    grid,
+    bender: Bender2019RuntimeData | None,
+    boundary_particles: BoundaryParticleData,
+    particle_cell_ids: jax.Array,
+    positions: jax.Array,
+    support_radius: float,
+    max_boundary_pairs: int,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+    if bender is not None:
+        return _prepare_bender_pairs(particle_count, bender, positions)
+    return _prepare_particle_pairs(
+        grid,
+        boundary_particles,
+        particle_cell_ids,
+        positions,
+        support_radius,
+        max_boundary_pairs,
+    )
+
+
+def accumulate_boundary_contributions(
+    *,
+    particle_count: int,
+    owner: jax.Array,
+    valid: jax.Array,
+    volumes: jax.Array,
+    kernel_values: jax.Array,
+    volume_gradients: jax.Array,
+    velocity_grad: jax.Array,
+    particle_aligned: bool,
+    dtype: jnp.dtype,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    if particle_aligned:
+        return (
+            volume_gradients,
+            volumes * kernel_values,
+            velocity_grad,
+            valid.astype(jnp.int32),
+        )
+    return (
+        scatter_owner_vector(particle_count, owner, volume_gradients),
+        scatter_owner_scalar(
+            particle_count,
+            owner,
+            volumes * kernel_values,
+        ),
+        scatter_owner_scalar(
+            particle_count,
+            owner,
+            velocity_grad,
+        ),
+        scatter_owner_scalar(particle_count, owner, valid.astype(dtype)).astype(jnp.int32),
+    )

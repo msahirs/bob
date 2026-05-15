@@ -25,13 +25,20 @@ def estimate_particle_count(config: DamBreakConfig) -> int:
     return max(1, ceil_positive((span[0] / config.spacing) * (span[1] / config.spacing) * (span[2] / config.spacing)))
 
 
-def lattice_cell_capacity(cell_size: float, spacing: float | tuple[float, float, float], configured_capacity: int) -> int:
+def lattice_cell_capacity(
+    cell_size: float,
+    spacing: float | tuple[float, float, float],
+    configured_capacity: int,
+    *,
+    inclusive_endpoint_padding: bool = False,
+) -> int:
     if isinstance(spacing, tuple):
         axis_spacing = tuple(float(v) for v in spacing)
     else:
         s = float(spacing)
         axis_spacing = (s, s, s)
-    particles_per_axis = tuple(max(ceil_positive(float(cell_size) / s) + 1, 1) for s in axis_spacing)
+    padding = 1 if inclusive_endpoint_padding else 0
+    particles_per_axis = tuple(max(ceil_positive(float(cell_size) / s) + padding, 1) for s in axis_spacing)
     lattice_capacity = particles_per_axis[0] * particles_per_axis[1] * particles_per_axis[2]
     return max(int(configured_capacity), lattice_capacity)
 
@@ -53,6 +60,12 @@ def make_grid(
     dims = (pow2_dim, pow2_dim, pow2_dim)
     strides = (1, dims[0], dims[0] * dims[1])
     cell_count = dims[0] * dims[1] * dims[2]
+    cell_id_lut = jnp.arange(cell_count, dtype=jnp.int32)
+    cz = cell_id_lut // jnp.int32(dims[0] * dims[1])
+    rem = cell_id_lut - cz * jnp.int32(dims[0] * dims[1])
+    cy = rem // jnp.int32(dims[0])
+    cx = rem - cy * jnp.int32(dims[0])
+    cell_coords_lut = jnp.stack((cx, cy, cz), axis=1).astype(jnp.int32)
     full_offsets, full_cell_offsets, pair_offsets, pair_cell_offsets = build_neighbor_offsets(cell_radius, strides)
     return JaxSearchGrid(
         origin=jnp.asarray(origin, dtype=jnp.float32),
@@ -60,6 +73,7 @@ def make_grid(
         dims=jnp.asarray(dims, dtype=jnp.int32),
         strides=jnp.asarray(strides, dtype=jnp.int32),
         cell_count=cell_count,
+        cell_coords_lut=cell_coords_lut,
         pair_neighbor_offsets=pair_offsets,
         pair_neighbor_cell_offsets=pair_cell_offsets,
         full_neighbor_offsets=full_offsets,
@@ -77,6 +91,7 @@ class JaxSearchGrid:
     dims: jnp.ndarray
     strides: jnp.ndarray
     cell_count: int
+    cell_coords_lut: jnp.ndarray
     pair_neighbor_offsets: jnp.ndarray
     pair_neighbor_cell_offsets: jnp.ndarray
     full_neighbor_offsets: jnp.ndarray
@@ -90,6 +105,7 @@ class JaxSearchGrid:
                 self.origin,
                 self.dims,
                 self.strides,
+                self.cell_coords_lut,
                 self.pair_neighbor_offsets,
                 self.pair_neighbor_cell_offsets,
                 self.full_neighbor_offsets,
@@ -113,6 +129,7 @@ class JaxSearchGrid:
             origin,
             dims,
             strides,
+            cell_coords_lut,
             pair_neighbor_offsets,
             pair_neighbor_cell_offsets,
             full_neighbor_offsets,
@@ -125,6 +142,7 @@ class JaxSearchGrid:
             dims=dims,
             strides=strides,
             cell_count=cell_count,
+            cell_coords_lut=cell_coords_lut,
             pair_neighbor_offsets=pair_neighbor_offsets,
             pair_neighbor_cell_offsets=pair_neighbor_cell_offsets,
             full_neighbor_offsets=full_neighbor_offsets,
@@ -174,16 +192,9 @@ class JaxCellOccupancy:
 @dataclass(frozen=True, slots=True)
 class JaxCellTable:
     cell_ids: jnp.ndarray
-    sorted_cell_ids: jnp.ndarray
-    sorted_particle_ids: jnp.ndarray
     dense_cell_rows: jnp.ndarray
     dense_cell_counts: jnp.ndarray
     particle_ids: jnp.ndarray
-    counts: jnp.ndarray
-    active_cell_ids: jnp.ndarray
-    active_cell_coords: jnp.ndarray
-    active_counts: jnp.ndarray
-    active_valid: jnp.ndarray
     overflow_count: jnp.ndarray
     max_particles_per_cell: int
 
@@ -191,16 +202,9 @@ class JaxCellTable:
         return (
             (
                 self.cell_ids,
-                self.sorted_cell_ids,
-                self.sorted_particle_ids,
                 self.dense_cell_rows,
                 self.dense_cell_counts,
                 self.particle_ids,
-                self.counts,
-                self.active_cell_ids,
-                self.active_cell_coords,
-                self.active_counts,
-                self.active_valid,
                 self.overflow_count,
             ),
             self.max_particles_per_cell,
@@ -210,30 +214,16 @@ class JaxCellTable:
     def tree_unflatten(cls, aux_data: int, children: tuple[jax.Array, ...]) -> "JaxCellTable":
         (
             cell_ids,
-            sorted_cell_ids,
-            sorted_particle_ids,
             dense_cell_rows,
             dense_cell_counts,
             particle_ids,
-            counts,
-            active_cell_ids,
-            active_cell_coords,
-            active_counts,
-            active_valid,
             overflow_count,
         ) = children
         return cls(
             cell_ids=cell_ids,
-            sorted_cell_ids=sorted_cell_ids,
-            sorted_particle_ids=sorted_particle_ids,
             dense_cell_rows=dense_cell_rows,
             dense_cell_counts=dense_cell_counts,
             particle_ids=particle_ids,
-            counts=counts,
-            active_cell_ids=active_cell_ids,
-            active_cell_coords=active_cell_coords,
-            active_counts=active_counts,
-            active_valid=active_valid,
             overflow_count=overflow_count,
             max_particles_per_cell=aux_data,
         )
@@ -310,14 +300,14 @@ def compute_cell_ids(grid: JaxSearchGrid, positions: jnp.ndarray) -> jnp.ndarray
 @jax.jit
 def compute_zsort_order(grid: JaxSearchGrid, positions: jnp.ndarray) -> jnp.ndarray:
     cell_ids = compute_cell_ids(grid, positions)
-    coords = cell_ids_to_coords(cell_ids, grid.dims)
+    coords = grid.cell_coords_lut[cell_ids]
     return jnp.argsort(morton3_codes(coords), stable=True).astype(jnp.int32)
 
 
 @partial(jax.jit, static_argnames=("particle_count",))
 def compute_zsort_order_from_table(grid: JaxSearchGrid, table: JaxCellTable, particle_count: int) -> jnp.ndarray:
     del particle_count
-    coords = cell_ids_to_coords(table.cell_ids, grid.dims)
+    coords = grid.cell_coords_lut[table.cell_ids]
     return jnp.argsort(morton3_codes(coords), stable=True).astype(jnp.int32)
 
 
@@ -365,32 +355,22 @@ def build_cell_occupancy(grid: JaxSearchGrid, positions: jnp.ndarray, max_partic
 
 
 @partial(jax.jit, static_argnames=("max_particles_per_cell",))
-def build_cell_table(grid: JaxSearchGrid, positions: jnp.ndarray, max_particles_per_cell: int) -> JaxCellTable:
+def build_cell_table(
+    grid: JaxSearchGrid,
+    positions: jnp.ndarray,
+    max_particles_per_cell: int,
+) -> JaxCellTable:
     particle_count = positions.shape[0]
     if particle_count == 0:
         cell_ids = jnp.empty(0, dtype=jnp.int32)
-        sorted_cell_ids = jnp.empty(0, dtype=jnp.int32)
-        sorted_particle_ids = jnp.empty(0, dtype=jnp.int32)
         dense_cell_rows = jnp.zeros(grid.cell_count, dtype=jnp.int32)
         dense_cell_counts = jnp.zeros(grid.cell_count, dtype=jnp.int32)
-        counts = jnp.zeros(1, dtype=jnp.int32)
-        active_cell_ids = jnp.zeros(1, dtype=jnp.int32)
-        active_cell_coords = jnp.zeros((1, 3), dtype=jnp.int32)
-        active_counts = jnp.zeros(1, dtype=jnp.int32)
-        active_valid = jnp.zeros(1, dtype=bool)
         overflow_count = jnp.array(0, dtype=jnp.int32)
         return JaxCellTable(
             cell_ids=cell_ids,
-            sorted_cell_ids=sorted_cell_ids,
-            sorted_particle_ids=sorted_particle_ids,
             dense_cell_rows=dense_cell_rows,
             dense_cell_counts=dense_cell_counts,
             particle_ids=jnp.full((1, max_particles_per_cell), -1, dtype=jnp.int32),
-            counts=counts,
-            active_cell_ids=active_cell_ids,
-            active_cell_coords=active_cell_coords,
-            active_counts=active_counts,
-            active_valid=active_valid,
             overflow_count=overflow_count,
             max_particles_per_cell=max_particles_per_cell,
         )
@@ -416,7 +396,6 @@ def build_cell_table(grid: JaxSearchGrid, positions: jnp.ndarray, max_particles_
     active_cell_ids = jnp.where(active_valid, sorted_cell_ids[active_starts], 0).astype(jnp.int32)
     active_ends = jnp.searchsorted(sorted_cell_ids, active_cell_ids, side="right")
     active_counts = jnp.where(active_valid, active_ends - active_starts, 0).astype(jnp.int32)
-    active_cell_coords = cell_ids_to_coords(active_cell_ids, grid.dims)
     overflow_count = jnp.maximum(active_counts - max_particles_per_cell, 0).sum() + jnp.sum(outside_grid.astype(jnp.int32))
     dense_cell_rows = jnp.zeros(grid.cell_count, dtype=jnp.int32).at[active_cell_ids].add(
         jnp.where(active_valid, active_slot, 0),
@@ -438,16 +417,9 @@ def build_cell_table(grid: JaxSearchGrid, positions: jnp.ndarray, max_particles_
     particle_ids = packed_particle_ids - 1
     return JaxCellTable(
         cell_ids=cell_ids,
-        sorted_cell_ids=sorted_cell_ids,
-        sorted_particle_ids=sorted_particle_ids,
         dense_cell_rows=dense_cell_rows,
         dense_cell_counts=dense_cell_counts,
         particle_ids=particle_ids,
-        counts=active_counts,
-        active_cell_ids=active_cell_ids,
-        active_cell_coords=active_cell_coords,
-        active_counts=active_counts,
-        active_valid=active_valid,
         overflow_count=overflow_count,
         max_particles_per_cell=max_particles_per_cell,
     )
@@ -460,7 +432,7 @@ def gather_cell_particles(
     query_valid: jnp.ndarray,
     max_particles_per_cell: int,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    if table.sorted_particle_ids.shape[0] == 0:
+    if table.cell_ids.shape[0] == 0:
         shape = query_cell_ids.shape + (max_particles_per_cell,)
         return (
             jnp.zeros(shape, dtype=jnp.int32),

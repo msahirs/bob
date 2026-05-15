@@ -16,24 +16,24 @@ def compute_densities(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
 
 
 def compute_factors(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
-    grad_p_i = params.fluid_volume * pre.fluid_grad_sum + pre.boundary_grad_sum
-    sum_grad_p_k = (params.fluid_volume * params.fluid_volume) * pre.fluid_grad_sq_sum
-    sum_grad_p_k += jnp.einsum("ij,ij->i", grad_p_i, grad_p_i)
+    grad_p_i = pre.fluid_volume_grad_sum + pre.boundary_grad_sum
+    sum_grad_p_k = pre.fluid_volume_grad_sq_sum
+    sum_grad_p_k += jnp.sum(grad_p_i * grad_p_i, axis=1)
     return jnp.where(sum_grad_p_k > 1.0e-9, 1.0 / sum_grad_p_k, 0.0)
 
 
 def compute_density_change(params: DFSPHParameters, pre: NeighborState, velocities: jax.Array) -> jax.Array:
     vel_diff = velocities[pre.fluid_pair_i] - velocities[pre.fluid_pair_j]
-    contrib = params.fluid_volume * jnp.einsum("ij,ij->i", vel_diff, pre.fluid_gradients)
+    contrib = jnp.sum(vel_diff * pre.fluid_volume_gradients, axis=1)
     change = scatter_pair_scalar(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, contrib, contrib)
-    change += jnp.einsum("ij,ij->i", velocities, pre.boundary_grad_sum)
+    change += jnp.sum(velocities * pre.boundary_grad_sum, axis=1)
     change -= pre.boundary_velocity_grad_sum
     return change
 
 
 def compute_pressure_accel(params: DFSPHParameters, pre: NeighborState, pressure_rho2: jax.Array) -> jax.Array:
-    coeff = -params.fluid_volume * (pressure_rho2[pre.fluid_pair_i] + pressure_rho2[pre.fluid_pair_j])
-    pair_accel = coeff[:, None] * pre.fluid_gradients
+    coeff = -(pressure_rho2[pre.fluid_pair_i] + pressure_rho2[pre.fluid_pair_j])
+    pair_accel = coeff[:, None] * pre.fluid_volume_gradients
     accel = scatter_pair_vector(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, pair_accel, -pair_accel)
     accel -= pressure_rho2[:, None] * pre.boundary_grad_sum
     return accel
@@ -41,9 +41,9 @@ def compute_pressure_accel(params: DFSPHParameters, pre: NeighborState, pressure
 
 def compute_aij_pj(params: DFSPHParameters, pre: NeighborState, accel: jax.Array) -> jax.Array:
     accel_diff = accel[pre.fluid_pair_i] - accel[pre.fluid_pair_j]
-    contrib = params.fluid_volume * jnp.einsum("ij,ij->i", accel_diff, pre.fluid_gradients)
+    contrib = jnp.sum(accel_diff * pre.fluid_volume_gradients, axis=1)
     result = scatter_pair_scalar(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, contrib, contrib)
-    result += jnp.einsum("ij,ij->i", accel, pre.boundary_grad_sum)
+    result += jnp.sum(accel * pre.boundary_grad_sum, axis=1)
     return result
 
 
@@ -59,7 +59,7 @@ def divergence_solve(
     factors: jax.Array,
     pressure_rho2_v: jax.Array,
     dt: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     density_change = jnp.maximum(compute_density_change(params, pre, velocities), 0.0)
     valid = pre.total_neighbor_counts >= 20
     density_change = jnp.where(valid, density_change, 0.0)
@@ -114,7 +114,7 @@ def pressure_solve(
     factors: jax.Array,
     pressure_rho2: jax.Array,
     dt: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     density_adv = densities / params.density0 + dt * compute_density_change(params, pre, velocities)
     factor = factors / (dt * dt)
     warm_pressure = jnp.where(
