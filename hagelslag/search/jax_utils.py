@@ -51,12 +51,13 @@ def make_grid(
 ) -> "JaxSearchGrid":
     domain_min = tuple(float(v) for v in config.domain_min)
     domain_max = tuple(float(v) for v in config.domain_max)
-    center = tuple(0.5 * (domain_min[i] + domain_max[i]) for i in range(3))
-    length = max(domain_max[i] - domain_min[i] for i in range(3))
-    cell_dim = max(ceil_positive(length / cell_size) + 1, 1)
+    span = tuple(domain_max[i] - domain_min[i] for i in range(3))
+    margin = float(cell_radius) * float(cell_size)
+    length = max(span) + 2.0 * margin
+    cell_dim = max(ceil_positive(length / cell_size), 1)
     pow2_dim = 1 << (cell_dim - 1).bit_length()
-    length = cell_size * pow2_dim
-    origin = tuple(center[i] - 0.5 * length for i in range(3))
+    alignment_offset = 0.25 * float(cell_size)
+    origin = tuple(domain_min[i] - margin - alignment_offset for i in range(3))
     dims = (pow2_dim, pow2_dim, pow2_dim)
     strides = (1, dims[0], dims[0] * dims[1])
     cell_count = dims[0] * dims[1] * dims[2]
@@ -531,15 +532,12 @@ def safe_candidate_indices(candidates: JaxPairCandidates) -> tuple[jax.Array, ja
 def compact_pair_candidates(candidates: JaxPairCandidates, max_pairs: int) -> JaxPairCandidates:
     valid_count = jnp.sum(candidates.valid.astype(jnp.int32))
     overflow_count = candidates.overflow_count + jnp.maximum(valid_count - max_pairs, 0)
-    rank = jnp.cumsum(candidates.valid.astype(jnp.int32)) - 1
-    keep = candidates.valid & (rank < max_pairs)
-    safe_rank = jnp.minimum(jnp.maximum(rank, 0), max_pairs - 1)
-    packed_i = jnp.zeros(max_pairs, dtype=jnp.int32).at[safe_rank].add(jnp.where(keep, candidates.i + 1, 0))
-    packed_j = jnp.zeros(max_pairs, dtype=jnp.int32).at[safe_rank].add(jnp.where(keep, candidates.j + 1, 0))
-    valid = packed_i > 0
+    packed_candidate_idx = jnp.nonzero(candidates.valid, size=max_pairs, fill_value=0)[0].astype(jnp.int32)
+    slot = jnp.arange(max_pairs, dtype=jnp.int32)
+    valid = slot < valid_count
     return JaxPairCandidates(
-        i=jnp.where(valid, packed_i - 1, 0).astype(jnp.int32),
-        j=jnp.where(valid, packed_j - 1, 0).astype(jnp.int32),
+        i=jnp.where(valid, candidates.i[packed_candidate_idx], 0).astype(jnp.int32),
+        j=jnp.where(valid, candidates.j[packed_candidate_idx], 0).astype(jnp.int32),
         valid=valid,
         overflow_count=overflow_count,
     )

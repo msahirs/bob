@@ -32,7 +32,7 @@ def main() -> None:
         cfl_max_time_step_size=0.0025,
         viscosity=0.001,
         boundary_viscosity=0.001,
-        neighbor_max_particles_per_cell=16,
+        neighbor_max_particles_per_cell=8,
         neighbor_max_pairs_per_particle=24,
     )
     construct_t0 = perf_counter()
