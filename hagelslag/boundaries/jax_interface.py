@@ -14,7 +14,7 @@ from ..search.jax_utils import (
     scatter_owner_scalar,
     scatter_owner_vector,
 )
-from .bender2019 import Bender2019RuntimeData, bender_point_velocity_local, compute_bender_boundary_state
+from .bender2019 import Bender2019BoundarySet, Bender2019RuntimeData, bender_point_velocity_local, compute_bender_boundary_state
 
 
 @jax.tree_util.register_pytree_node_class
@@ -37,18 +37,52 @@ def _prepare_bender_pairs(
     particle_count: int,
     bender: Bender2019RuntimeData,
     positions: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
     valid, volumes, local_sample_positions, displacements = compute_bender_boundary_state(bender, positions)
     pair_velocities = bender_point_velocity_local(bender, local_sample_positions)
     owner = jnp.arange(particle_count, dtype=jnp.int32)
+    body_id = jnp.zeros(particle_count, dtype=jnp.int32)
     return (
         owner,
+        body_id,
         valid,
         volumes,
         pair_velocities,
         displacements,
         jnp.asarray(0, dtype=jnp.int32),
         True,
+    )
+
+
+def _prepare_bender_set_pairs(
+    particle_count: int,
+    bender: Bender2019BoundarySet,
+    positions: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+    owners = []
+    body_ids = []
+    valids = []
+    volumes = []
+    pair_velocities = []
+    displacements = []
+    owner = jnp.arange(particle_count, dtype=jnp.int32)
+    for body_index, body in enumerate(bender.bodies):
+        valid, volume, local_sample_positions, displacement = compute_bender_boundary_state(body, positions)
+        owners.append(owner)
+        body_ids.append(jnp.full(particle_count, body_index, dtype=jnp.int32))
+        valids.append(valid)
+        volumes.append(volume)
+        pair_velocities.append(bender_point_velocity_local(body, local_sample_positions))
+        displacements.append(displacement)
+    return (
+        jnp.concatenate(tuple(owners), axis=0),
+        jnp.concatenate(tuple(body_ids), axis=0),
+        jnp.concatenate(tuple(valids), axis=0),
+        jnp.concatenate(tuple(volumes), axis=0),
+        jnp.concatenate(tuple(pair_velocities), axis=0),
+        jnp.concatenate(tuple(displacements), axis=0),
+        jnp.asarray(0, dtype=jnp.int32),
+        False,
     )
 
 
@@ -59,7 +93,7 @@ def _prepare_particle_pairs(
     positions: jax.Array,
     support_radius: float,
     max_boundary_pairs: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
     boundary_table = boundary_particles.table
     if boundary_table is None:
         raise ValueError("Particle boundary search requires a precomputed boundary cell table.")
@@ -81,6 +115,7 @@ def _prepare_particle_pairs(
     volumes = jnp.where(valid, volumes, 0.0)
     return (
         owner,
+        jnp.zeros_like(owner),
         valid,
         volumes,
         jnp.zeros_like(displacements),
@@ -94,14 +129,16 @@ def prepare_boundary_pairs(
     *,
     particle_count: int,
     grid,
-    bender: Bender2019RuntimeData | None,
+    bender: Bender2019RuntimeData | Bender2019BoundarySet | None,
     boundary_particles: BoundaryParticleData,
     particle_cell_ids: jax.Array,
     positions: jax.Array,
     support_radius: float,
     max_boundary_pairs: int,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
     if bender is not None:
+        if isinstance(bender, Bender2019BoundarySet):
+            return _prepare_bender_set_pairs(particle_count, bender, positions)
         return _prepare_bender_pairs(particle_count, bender, positions)
     return _prepare_particle_pairs(
         grid,

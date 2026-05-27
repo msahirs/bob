@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import jax
 import jax.numpy as jnp
 
-from ...boundaries.bender2019 import Bender2019RuntimeData
+from ...boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
 from ...boundaries.jax_interface import BoundaryParticleData
 from ...search.jax_neighbors import NeighborSearchBackend
 from ...search.jax_utils import JaxSearchGrid
@@ -15,7 +15,7 @@ from ...search.jax_utils import JaxSearchGrid
 @dataclass(frozen=True, slots=True)
 class DFSPHParameters:
     neighbor_search: NeighborSearchBackend
-    bender: Bender2019RuntimeData | None
+    bender: Bender2019RuntimeData | Bender2019BoundarySet | None
     boundary_particles: BoundaryParticleData
     particle_count: int
     dtype: jnp.dtype
@@ -46,6 +46,9 @@ class DFSPHParameters:
     @property
     def grid(self) -> JaxSearchGrid:
         return self.neighbor_search.grid
+
+    def with_bender(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> "DFSPHParameters":
+        return replace(self, bender=bender)
 
     def tree_flatten(self) -> tuple[tuple[object, ...], tuple[object, ...]]:
         return (

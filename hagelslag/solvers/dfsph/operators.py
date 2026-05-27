@@ -39,6 +39,20 @@ def compute_pressure_accel(params: DFSPHParameters, pre: NeighborState, pressure
     return accel
 
 
+def compute_boundary_pressure_force_samples(
+    params: DFSPHParameters,
+    pre: NeighborState,
+    positions: jax.Array,
+    pressure_rho2: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    owner = pre.boundary_owner
+    sample_positions = positions[owner] - pre.boundary_displacements
+    pair_accel = -pressure_rho2[owner, None] * pre.boundary_volume_gradients
+    forces = -jnp.asarray(params.density0 * params.fluid_volume, dtype=params.dtype) * pair_accel
+    forces = jnp.where(pre.boundary_valid[:, None], forces, 0.0)
+    return sample_positions, forces, pre.boundary_body_id
+
+
 def compute_aij_pj(params: DFSPHParameters, pre: NeighborState, accel: jax.Array) -> jax.Array:
     accel_diff = accel[pre.fluid_pair_i] - accel[pre.fluid_pair_j]
     contrib = jnp.sum(accel_diff * pre.fluid_volume_gradients, axis=1)
@@ -59,7 +73,7 @@ def divergence_solve(
     factors: jax.Array,
     pressure_rho2_v: jax.Array,
     dt: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     density_change = jnp.maximum(compute_density_change(params, pre, velocities), 0.0)
     valid = pre.total_neighbor_counts >= 20
     density_change = jnp.where(valid, density_change, 0.0)
@@ -103,7 +117,7 @@ def divergence_solve(
     initial_error = jnp.mean(params.density0 * density_change)
     actual_error = jnp.where(iterations > 0, avg_error, initial_error)
     residual = actual_error
-    return velocities, pressure_accel, pressure_rho2_v, iterations, residual, actual_error
+    return velocities, pressure_accel, pressure, pressure_rho2_v, iterations, residual, actual_error
 
 
 def pressure_solve(
@@ -114,7 +128,7 @@ def pressure_solve(
     factors: jax.Array,
     pressure_rho2: jax.Array,
     dt: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     density_adv = densities / params.density0 + dt * compute_density_change(params, pre, velocities)
     factor = factors / (dt * dt)
     warm_pressure = jnp.where(
@@ -157,4 +171,4 @@ def pressure_solve(
     initial_error = jnp.mean(jnp.maximum(density_adv - 1.0, 0.0) * params.density0)
     actual_error = jnp.where(iterations > 0, avg_error, initial_error)
     residual = actual_error
-    return velocities, pressure_accel, pressure_rho2, density_adv, iterations, residual, actual_error
+    return velocities, pressure_accel, pressure, pressure_rho2, density_adv, iterations, residual, actual_error

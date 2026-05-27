@@ -7,7 +7,7 @@ import jax
 import jax.numpy as jnp
 
 from ...boundaries.factory import create_boundary_model
-from ...boundaries.bender2019 import Bender2019RuntimeData
+from ...boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
 from ...boundaries.jax_interface import BoundaryParticleData
 from ...geometry.fluid_block import make_fluid_block
 from ...runtime.config import DamBreakConfig
@@ -86,9 +86,9 @@ class DFSPH:
         probed_pairs = int(probe_valid_count) + int(probe_overflow)
         probed_pairs = max(1, probed_pairs)
         safety_margin = max(1024, probed_pairs // 24)
-        max_fluid_pairs = probed_pairs + safety_margin
+        max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs + safety_margin)
         max_boundary_pairs = (
-            max(1, int(self.positions.shape[0]))
+            max(1, int(self.positions.shape[0]) * self._bender_body_count(bender))
             if use_bender
             else max(1, int(self.positions.shape[0]) * int(self.config.boundary_max_pairs_per_particle))
         )
@@ -151,6 +151,23 @@ class DFSPH:
         self._step_index = 0
         self._apply_zsort()
 
+    @staticmethod
+    def _bender_body_count(bender: object) -> int:
+        return len(getattr(bender, "bodies", (bender,))) if bender is not None else 0
+
+    def _set_bender_runtime(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> None:
+        max_boundary_pairs = self._params.max_boundary_pairs
+        if self._params.use_bender_boundary:
+            max_boundary_pairs = max(1, int(self.positions.shape[0]) * self._bender_body_count(bender))
+        rebuild_step = max_boundary_pairs != self._params.max_boundary_pairs
+        self._params = replace(self._params.with_bender(bender), max_boundary_pairs=max_boundary_pairs)
+        self._precompute_fn = make_precompute_function(self._params)
+        if rebuild_step:
+            self._step_fn = make_step_function(self._params)
+            self._steps_fn = make_steps_function(self._params)
+        if bender is not None:
+            self.boundary_model.rigid_body = bender.rigid_body
+
     def _find_neighbors(self) -> None:
         self._neighbor_state = self._precompute_fn(self.positions)
 
@@ -178,7 +195,7 @@ class DFSPH:
         return compute_pressure_accel_and_aij(self._params, self._require_neighbors(), jnp.asarray(pressure_rho2, dtype=self.dtype))
 
     def _divergence_solve(self) -> tuple[int, list[float], float]:
-        self.velocities, self.simulation_data.pressure_accel, self.simulation_data.pressure_rho2_v, iterations, residual, actual = divergence_solve(
+        self.velocities, self.simulation_data.pressure_accel, _pressure, self.simulation_data.pressure_rho2_v, iterations, residual, actual = divergence_solve(
             self._params,
             self._require_neighbors(),
             self.velocities,
@@ -193,6 +210,7 @@ class DFSPH:
         (
             self.velocities,
             self.simulation_data.pressure_accel,
+            _pressure,
             self.simulation_data.pressure_rho2,
             self.simulation_data.density_adv,
             iterations,
@@ -217,6 +235,7 @@ class DFSPH:
         t0 = perf_counter()
         dt_used = self.dt
         result = self._step_fn(
+            self._params.bender,
             self.positions,
             self.velocities,
             self.densities,
@@ -244,6 +263,7 @@ class DFSPH:
             divergence_actual,
             max_velocity,
             overflow_count,
+            bender,
         ) = result
         (
             dt_used_f,
@@ -281,6 +301,7 @@ class DFSPH:
         self.simulation_data.factors = factors
         self.simulation_data.pressure_accel = pressure_accel
         self.dt = dt_next
+        self._set_bender_runtime(bender)
         self._neighbor_state = None
         self._step_index += 1
         if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
@@ -319,6 +340,7 @@ class DFSPH:
             t0 = perf_counter()
             dt_used = self.dt
             result = self._steps_fn(
+                self._params.bender,
                 self.positions,
                 self.velocities,
                 self.densities,
@@ -347,6 +369,7 @@ class DFSPH:
                 divergence_actual,
                 max_velocity,
                 overflow_count,
+                bender,
             ) = result
             (
                 dt_used_f,
@@ -384,6 +407,7 @@ class DFSPH:
             self.simulation_data.factors = factors
             self.simulation_data.pressure_accel = pressure_accel
             self.dt = dt_next
+            self._set_bender_runtime(bender)
             self._neighbor_state = None
             self._step_index += chunk
             remaining -= chunk

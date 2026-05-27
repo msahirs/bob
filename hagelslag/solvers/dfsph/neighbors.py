@@ -26,6 +26,7 @@ class NeighborState:
     fluid_visc_scales: jax.Array
     fluid_kernel_sum: jax.Array
     boundary_owner: jax.Array
+    boundary_body_id: jax.Array
     boundary_valid: jax.Array
     boundary_displacements: jax.Array
     boundary_dist2: jax.Array
@@ -50,6 +51,7 @@ class NeighborState:
                 self.fluid_visc_scales,
                 self.fluid_kernel_sum,
                 self.boundary_owner,
+                self.boundary_body_id,
                 self.boundary_valid,
                 self.boundary_displacements,
                 self.boundary_dist2,
@@ -141,6 +143,7 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
     )
     (
         boundary_owner,
+        boundary_body_id,
         boundary_valid,
         boundary_volumes,
         boundary_pair_velocities,
@@ -182,6 +185,7 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         fluid_visc_scales=fluid_visc_scales,
         fluid_kernel_sum=fluid_kernel_sum,
         boundary_owner=boundary_owner,
+        boundary_body_id=boundary_body_id,
         boundary_valid=boundary_valid,
         boundary_displacements=boundary_displacements,
         boundary_dist2=boundary_dist2,

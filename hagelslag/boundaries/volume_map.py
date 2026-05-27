@@ -10,6 +10,9 @@ import jax
 import jax.numpy as jnp
 
 
+_CLOSED_BOX_FACES = (True, True, True, True, True, True)
+
+
 @jax.jit
 def _cubic_extension_function(phi: jax.Array, h: float) -> jax.Array:
     phi = jnp.asarray(phi)
@@ -79,6 +82,15 @@ def cubic_lagrange_shape_values(xi: jax.Array) -> jax.Array:
         9.0 * one_mz2 * one_p3z * one_px * one_py / 64.0,
     )
     return jnp.stack(values, axis=1)
+
+
+def _cubic_lagrange_shape_values_single(xi: jax.Array) -> jax.Array:
+    return cubic_lagrange_shape_values(xi[None, :])[0]
+
+
+@jax.jit
+def cubic_lagrange_shape_gradients(xi: jax.Array) -> jax.Array:
+    return jax.vmap(jax.jacfwd(_cubic_lagrange_shape_values_single))(xi)
 
 
 @partial(jax.jit, static_argnames=("n", "dtype"))
@@ -179,6 +191,82 @@ def box_signed_distance_and_normal(
 
 
 @jax.jit
+def open_box_signed_distance(
+    x: jax.Array,
+    box_min: jax.Array,
+    box_max: jax.Array,
+    closed_faces: jax.Array,
+    map_thickness: float,
+) -> jax.Array:
+    x = jnp.asarray(x)
+    face_distance = jnp.stack(
+        (
+            x[:, 0] - box_min[0],
+            box_max[0] - x[:, 0],
+            x[:, 1] - box_min[1],
+            box_max[1] - x[:, 1],
+            x[:, 2] - box_min[2],
+            box_max[2] - x[:, 2],
+        ),
+        axis=1,
+    )
+    closed = closed_faces.astype(bool)
+    masked_distance = jnp.where(closed[None, :], face_distance, jnp.inf)
+    inside_fluid_region = jnp.all(masked_distance >= 0.0, axis=1)
+    positive_distance = jnp.min(masked_distance, axis=1)
+    penetration = jnp.where(closed[None, :], jnp.maximum(-face_distance, 0.0), 0.0)
+    negative_distance = -jnp.linalg.norm(penetration, axis=1)
+    return jnp.where(inside_fluid_region, positive_distance, negative_distance) - map_thickness
+
+
+@jax.jit
+def open_box_signed_distance_and_normal(
+    x: jax.Array,
+    box_min: jax.Array,
+    box_max: jax.Array,
+    closed_faces: jax.Array,
+    map_thickness: float,
+) -> tuple[jax.Array, jax.Array]:
+    x = jnp.asarray(x)
+    face_distance = jnp.stack(
+        (
+            x[:, 0] - box_min[0],
+            box_max[0] - x[:, 0],
+            x[:, 1] - box_min[1],
+            box_max[1] - x[:, 1],
+            x[:, 2] - box_min[2],
+            box_max[2] - x[:, 2],
+        ),
+        axis=1,
+    )
+    face_normals = jnp.asarray(
+        (
+            (1.0, 0.0, 0.0),
+            (-1.0, 0.0, 0.0),
+            (0.0, 1.0, 0.0),
+            (0.0, -1.0, 0.0),
+            (0.0, 0.0, 1.0),
+            (0.0, 0.0, -1.0),
+        ),
+        dtype=x.dtype,
+    )
+    closed = closed_faces.astype(bool)
+    masked_distance = jnp.where(closed[None, :], face_distance, jnp.inf)
+    inside_fluid_region = jnp.all(masked_distance >= 0.0, axis=1)
+    positive_distance = jnp.min(masked_distance, axis=1)
+    nearest = jnp.argmin(masked_distance, axis=1)
+    normal_inside = face_normals[nearest]
+
+    penetration = jnp.where(closed[None, :], jnp.maximum(-face_distance, 0.0), 0.0)
+    negative_distance = -jnp.linalg.norm(penetration, axis=1)
+    normal_outside = jnp.einsum("ij,jk->ik", penetration, face_normals)
+    normal_outside = normal_outside / jnp.maximum(jnp.linalg.norm(normal_outside, axis=1, keepdims=True), 1.0e-12)
+    dist = jnp.where(inside_fluid_region, positive_distance, negative_distance) - map_thickness
+    normal = jnp.where(inside_fluid_region[:, None], normal_inside, normal_outside)
+    return dist, normal
+
+
+@jax.jit
 def query_cubic_lagrange_field(
     x: jax.Array,
     domain_min: jax.Array,
@@ -204,6 +292,36 @@ def query_cubic_lagrange_field(
     return jnp.where(valid, values, 0.0)
 
 
+@jax.jit
+def query_cubic_lagrange_field_and_gradient(
+    x: jax.Array,
+    domain_min: jax.Array,
+    domain_max: jax.Array,
+    resolution: jax.Array,
+    cell_size: jax.Array,
+    inv_cell_size: jax.Array,
+    cells: jax.Array,
+    field_nodes: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    x = jnp.asarray(x)
+    valid = jnp.all((x >= domain_min[None, :]) & (x <= domain_max[None, :]), axis=1)
+    mi = jnp.floor((x - domain_min[None, :]) * inv_cell_size[None, :]).astype(jnp.int32)
+    mi = jnp.minimum(jnp.maximum(mi, 0), resolution[None, :] - 1)
+    cell_id = mi[:, 0] + resolution[0] * (mi[:, 1] + resolution[1] * mi[:, 2])
+    cell = cells[cell_id]
+    subdomain_min = domain_min[None, :] + mi.astype(x.dtype) * cell_size[None, :]
+    subdomain_max = subdomain_min + cell_size[None, :]
+    denom = subdomain_max - subdomain_min
+    xi = (2.0 / denom) * x - (subdomain_max + subdomain_min) / denom
+    coeff = field_nodes[cell]
+    values_shape = cubic_lagrange_shape_values(xi)
+    gradients_shape = cubic_lagrange_shape_gradients(xi)
+    values = jnp.einsum("ij,ij->i", coeff, values_shape)
+    gradients_xi = jnp.einsum("ij,ijk->ik", coeff, gradients_shape)
+    gradients = gradients_xi * (2.0 / denom)
+    return jnp.where(valid, values, 0.0), jnp.where(valid[:, None], gradients, 0.0)
+
+
 @partial(jax.jit, static_argnames=("chunk_size",))
 def _build_boundary_volume_nodes(
     node_positions: jax.Array,
@@ -212,6 +330,8 @@ def _build_boundary_volume_nodes(
     integration_weights: jax.Array,
     box_min: jax.Array,
     box_max: jax.Array,
+    closed_faces: jax.Array,
+    solid_inside: jax.Array,
     support_radius: float,
     map_thickness: float,
     full_volume_value: float,
@@ -231,9 +351,13 @@ def _build_boundary_volume_nodes(
         idx = jax.lax.dynamic_slice(active_idx, (start,), (chunk_size,))
         valid = jnp.arange(chunk_size, dtype=jnp.int32) + start < active_count
         sample_points = node_positions[idx, None, :] + integration_offsets[None, :, :]
-        phi = box_signed_distance(sample_points.reshape(-1, 3), box_min, box_max, map_thickness).reshape(
-            sample_points.shape[:2]
+        sample_points_flat = sample_points.reshape(-1, 3)
+        raw_phi = jnp.where(
+            jnp.all(closed_faces),
+            box_signed_distance(sample_points_flat, box_min, box_max, map_thickness),
+            open_box_signed_distance(sample_points_flat, box_min, box_max, closed_faces, map_thickness),
         )
+        phi = jnp.where(solid_inside, -raw_phi, raw_phi).reshape(sample_points.shape[:2])
         values = 0.8 * (_cubic_extension_function(phi, support_radius) @ integration_weights)
         return current.at[idx].set(jnp.where(valid, values, current[idx]))
 
@@ -357,6 +481,8 @@ class BoxVolumeMap:
     map_resolution: jax.Array
     map_thickness: float = 0.0
     cache_dir: str | None = None
+    solid_inside: bool = False
+    closed_faces: tuple[bool, bool, bool, bool, bool, bool] = _CLOSED_BOX_FACES
     spacing: float = field(init=False)
     m_map: CubicLagrangeDiscreteGrid = field(init=False)
     m_signed_distance_field_id: int = field(init=False)
@@ -373,6 +499,8 @@ class BoxVolumeMap:
         self.map_resolution = jnp.asarray(self.map_resolution, dtype=jnp.int32)
         self.map_thickness = float(self.map_thickness)
         self.cache_dir = None if self.cache_dir is None else str(self.cache_dir)
+        self.solid_inside = bool(self.solid_inside)
+        self.closed_faces = tuple(bool(v) for v in self.closed_faces)
         cache_file = self._cache_file()
         if cache_file is not None and cache_file.exists():
             self._load_cache(cache_file)
@@ -412,6 +540,8 @@ class BoxVolumeMap:
                 str(self.particle_radius),
                 ",".join(str(int(v)) for v in self.map_resolution.tolist()),
                 str(self.map_thickness),
+                str(int(self.solid_inside)),
+                ",".join(str(int(v)) for v in self.closed_faces),
             )
         )
         digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
@@ -426,6 +556,8 @@ class BoxVolumeMap:
             "particle_radius": self.particle_radius,
             "map_resolution": jax.device_get(self.map_resolution),
             "map_thickness": self.map_thickness,
+            "solid_inside": self.solid_inside,
+            "closed_faces": self.closed_faces,
             "spacing": self.spacing,
             "grid": {
                 "domain_min": jax.device_get(self.m_map.m_domain_min),
@@ -458,6 +590,8 @@ class BoxVolumeMap:
         self.particle_radius = float(data["particle_radius"])
         self.map_resolution = jnp.asarray(data["map_resolution"], dtype=jnp.int32)
         self.map_thickness = float(data["map_thickness"])
+        self.solid_inside = bool(data.get("solid_inside", False))
+        self.closed_faces = tuple(bool(v) for v in data.get("closed_faces", _CLOSED_BOX_FACES))
         self.spacing = float(data["spacing"])
 
         grid_data = data["grid"]
@@ -494,11 +628,33 @@ class BoxVolumeMap:
 
     def signed_distance(self, x: jax.Array) -> jax.Array:
         x = jnp.asarray(x, dtype=jnp.float32)
-        return box_signed_distance(x, self.box_min, self.box_max, self.map_thickness)
+        if self.closed_faces == _CLOSED_BOX_FACES:
+            dist = box_signed_distance(x, self.box_min, self.box_max, self.map_thickness)
+        else:
+            dist = open_box_signed_distance(
+                x,
+                self.box_min,
+                self.box_max,
+                jnp.asarray(self.closed_faces, dtype=jnp.bool_),
+                self.map_thickness,
+            )
+        return -dist if self.solid_inside else dist
 
     def signed_distance_and_normal(self, x: jax.Array, *, return_feature_count: bool = False):
         x = jnp.asarray(x, dtype=jnp.float32)
-        dist, normal = box_signed_distance_and_normal(x, self.box_min, self.box_max, self.map_thickness)
+        if self.closed_faces == _CLOSED_BOX_FACES:
+            dist, normal = box_signed_distance_and_normal(x, self.box_min, self.box_max, self.map_thickness)
+        else:
+            dist, normal = open_box_signed_distance_and_normal(
+                x,
+                self.box_min,
+                self.box_max,
+                jnp.asarray(self.closed_faces, dtype=jnp.bool_),
+                self.map_thickness,
+            )
+        if self.solid_inside:
+            dist = -dist
+            normal = -normal
         distances_to_faces = jnp.stack(
             (
                 x[:, 0] - self.box_min[0],
@@ -550,6 +706,8 @@ class BoxVolumeMap:
             self.m_integration_weights,
             self.box_min,
             self.box_max,
+            jnp.asarray(self.closed_faces, dtype=jnp.bool_),
+            jnp.asarray(self.solid_inside, dtype=jnp.bool_),
             self.support_radius,
             self.map_thickness,
             self.m_full_volume_value,

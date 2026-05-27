@@ -8,10 +8,19 @@ import jax.numpy as jnp
 from ..runtime.config import DamBreakConfig
 from .base import BoundaryInteractionData, BoundaryModel, _empty_boundary_interactions
 from .rigid_body import RigidBodyState
-from .volume_map import BoxVolumeMap, box_signed_distance_and_normal, query_cubic_lagrange_field
+from .volume_map import (
+    BoxVolumeMap,
+    box_signed_distance_and_normal,
+    open_box_signed_distance_and_normal,
+    query_cubic_lagrange_field,
+    query_cubic_lagrange_field_and_gradient,
+)
 
 
-_VOLUME_MAP_CACHE: dict[tuple[tuple[float, ...], tuple[float, ...], float, float, tuple[int, ...], float], BoxVolumeMap] = {}
+_VOLUME_MAP_CACHE: dict[
+    tuple[tuple[float, ...], tuple[float, ...], float, float, tuple[int, ...], float, bool, tuple[bool, ...]],
+    BoxVolumeMap,
+] = {}
 _BENDER_RUNTIME_CACHE: dict[tuple[object, ...], "Bender2019RuntimeData"] = {}
 
 
@@ -22,7 +31,9 @@ def _volume_map_key(
     particle_radius: float,
     map_resolution: jax.Array,
     map_thickness: float,
-) -> tuple[tuple[float, ...], tuple[float, ...], float, float, tuple[int, ...], float]:
+    solid_inside: bool,
+    closed_faces: tuple[bool, ...],
+) -> tuple[tuple[float, ...], tuple[float, ...], float, float, tuple[int, ...], float, bool, tuple[bool, ...]]:
     return (
         tuple(float(v) for v in jnp.asarray(box_min).tolist()),
         tuple(float(v) for v in jnp.asarray(box_max).tolist()),
@@ -30,6 +41,8 @@ def _volume_map_key(
         float(particle_radius),
         tuple(int(v) for v in jnp.asarray(map_resolution).tolist()),
         float(map_thickness),
+        bool(solid_inside),
+        tuple(bool(v) for v in closed_faces),
     )
 
 
@@ -41,9 +54,20 @@ def _cached_box_volume_map(
     particle_radius: float,
     map_resolution: jax.Array,
     map_thickness: float,
+    solid_inside: bool = False,
+    closed_faces: tuple[bool, bool, bool, bool, bool, bool] = (True, True, True, True, True, True),
     cache_dir: str | None,
 ) -> BoxVolumeMap:
-    key = _volume_map_key(box_min, box_max, support_radius, particle_radius, map_resolution, map_thickness)
+    key = _volume_map_key(
+        box_min,
+        box_max,
+        support_radius,
+        particle_radius,
+        map_resolution,
+        map_thickness,
+        solid_inside,
+        closed_faces,
+    )
     volume_map = _VOLUME_MAP_CACHE.get(key)
     if volume_map is None:
         volume_map = BoxVolumeMap(
@@ -53,6 +77,8 @@ def _cached_box_volume_map(
             particle_radius=particle_radius,
             map_resolution=map_resolution,
             map_thickness=map_thickness,
+            solid_inside=solid_inside,
+            closed_faces=closed_faces,
             cache_dir=cache_dir,
         )
         _VOLUME_MAP_CACHE[key] = volume_map
@@ -62,48 +88,82 @@ def _cached_box_volume_map(
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, slots=True)
 class Bender2019RuntimeData:
+    rigid_body: RigidBodyState
     box_min: jnp.ndarray
     box_max: jnp.ndarray
-    rigid_position: jnp.ndarray
-    rigid_velocity: jnp.ndarray
-    rigid_angular_velocity: jnp.ndarray
     map_domain_min: jnp.ndarray
     map_domain_max: jnp.ndarray
     map_resolution: jnp.ndarray
     map_cell_size: jnp.ndarray
     map_inv_cell_size: jnp.ndarray
     map_cells: jnp.ndarray
+    signed_distance_nodes: jnp.ndarray
     boundary_volume_nodes: jnp.ndarray
     support_radius: float
     particle_radius: float
     map_thickness: float
+    solid_inside: bool = False
+    closed_faces: tuple[bool, bool, bool, bool, bool, bool] = (True, True, True, True, True, True)
 
-    def tree_flatten(self) -> tuple[tuple[jnp.ndarray, ...], tuple[float, float, float]]:
+    def tree_flatten(
+        self,
+    ) -> tuple[tuple[jnp.ndarray, ...], tuple[float, float, float, bool, tuple[bool, bool, bool, bool, bool, bool]]]:
         return (
             (
+                self.rigid_body,
                 self.box_min,
                 self.box_max,
-                self.rigid_position,
-                self.rigid_velocity,
-                self.rigid_angular_velocity,
                 self.map_domain_min,
                 self.map_domain_max,
                 self.map_resolution,
                 self.map_cell_size,
                 self.map_inv_cell_size,
                 self.map_cells,
+                self.signed_distance_nodes,
                 self.boundary_volume_nodes,
             ),
-            (self.support_radius, self.particle_radius, self.map_thickness),
+            (self.support_radius, self.particle_radius, self.map_thickness, self.solid_inside, self.closed_faces),
         )
 
     @classmethod
     def tree_unflatten(
         cls,
-        aux_data: tuple[float, float, float],
+        aux_data: tuple[float, float, float, bool, tuple[bool, bool, bool, bool, bool, bool]],
         children: tuple[jnp.ndarray, ...],
     ) -> "Bender2019RuntimeData":
         return cls(*children, *aux_data)
+
+    @property
+    def rigid_position(self) -> jnp.ndarray:
+        return self.rigid_body.position
+
+    @property
+    def rigid_velocity(self) -> jnp.ndarray:
+        return self.rigid_body.velocity
+
+    @property
+    def rigid_angular_velocity(self) -> jnp.ndarray:
+        return self.rigid_body.angular_velocity
+
+    def with_rigid_body(self, rigid_body: RigidBodyState) -> "Bender2019RuntimeData":
+        return Bender2019RuntimeData(
+            rigid_body=rigid_body,
+            box_min=self.box_min,
+            box_max=self.box_max,
+            map_domain_min=self.map_domain_min,
+            map_domain_max=self.map_domain_max,
+            map_resolution=self.map_resolution,
+            map_cell_size=self.map_cell_size,
+            map_inv_cell_size=self.map_inv_cell_size,
+            map_cells=self.map_cells,
+            signed_distance_nodes=self.signed_distance_nodes,
+            boundary_volume_nodes=self.boundary_volume_nodes,
+            support_radius=self.support_radius,
+            particle_radius=self.particle_radius,
+            map_thickness=self.map_thickness,
+            solid_inside=self.solid_inside,
+            closed_faces=self.closed_faces,
+        )
 
     @classmethod
     def from_boundary_model(
@@ -117,31 +177,63 @@ class Bender2019RuntimeData:
             id(grid),
             str(jnp.asarray(0.0, dtype=dtype).dtype),
             tuple(float(v) for v in jnp.asarray(model.rigid_body.position).tolist()),
+            tuple(float(v) for v in jnp.asarray(model.rigid_body.rotation).reshape(-1).tolist()),
             tuple(float(v) for v in jnp.asarray(model.rigid_body.velocity).tolist()),
             tuple(float(v) for v in jnp.asarray(model.rigid_body.angular_velocity).tolist()),
+            float(jnp.asarray(model.rigid_body.mass)),
+            tuple(float(v) for v in jnp.asarray(model.rigid_body.body_inertia_inverse).reshape(-1).tolist()),
+            bool(model.rigid_body.dynamic),
+            bool(volume_map.solid_inside),
+            tuple(bool(v) for v in volume_map.closed_faces),
         )
         cached = _BENDER_RUNTIME_CACHE.get(key)
         if cached is not None:
             return cached
         data = cls(
+            rigid_body=model.rigid_body,
             box_min=jnp.asarray(volume_map.box_min, dtype=dtype),
             box_max=jnp.asarray(volume_map.box_max, dtype=dtype),
-            rigid_position=jnp.asarray(model.rigid_body.position, dtype=dtype),
-            rigid_velocity=jnp.asarray(model.rigid_body.velocity, dtype=dtype),
-            rigid_angular_velocity=jnp.asarray(model.rigid_body.angular_velocity, dtype=dtype),
             map_domain_min=jnp.asarray(grid.m_domain_min, dtype=dtype),
             map_domain_max=jnp.asarray(grid.m_domain_max, dtype=dtype),
             map_resolution=jnp.asarray(grid.m_resolution, dtype=jnp.int32),
             map_cell_size=jnp.asarray(grid.m_cell_size, dtype=dtype),
             map_inv_cell_size=jnp.asarray(grid.m_inv_cell_size, dtype=dtype),
             map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
+            signed_distance_nodes=jnp.asarray(grid.m_nodes[volume_map.m_signed_distance_field_id], dtype=dtype),
             boundary_volume_nodes=jnp.asarray(grid.m_nodes[volume_map.m_boundary_volume_field_id], dtype=dtype),
             support_radius=float(volume_map.support_radius),
             particle_radius=float(volume_map.particle_radius),
             map_thickness=float(volume_map.map_thickness),
+            solid_inside=bool(volume_map.solid_inside),
+            closed_faces=tuple(bool(v) for v in volume_map.closed_faces),
         )
         _BENDER_RUNTIME_CACHE[key] = data
         return data
+
+
+@jax.tree_util.register_pytree_node_class
+@dataclass(frozen=True, slots=True)
+class Bender2019BoundarySet:
+    bodies: tuple[Bender2019RuntimeData, ...]
+
+    def tree_flatten(self) -> tuple[tuple[Bender2019RuntimeData, ...], None]:
+        return self.bodies, None
+
+    @classmethod
+    def tree_unflatten(cls, aux_data: None, children: tuple[Bender2019RuntimeData, ...]) -> "Bender2019BoundarySet":
+        del aux_data
+        return cls(tuple(children))
+
+    def with_body(self, index: int, body: Bender2019RuntimeData) -> "Bender2019BoundarySet":
+        bodies = list(self.bodies)
+        bodies[index] = body
+        return Bender2019BoundarySet(tuple(bodies))
+
+    @property
+    def rigid_body(self) -> RigidBodyState:
+        if not self.bodies:
+            raise ValueError("Bender2019BoundarySet must contain at least one body.")
+        return self.bodies[0].rigid_body
 
 
 @jax.jit
@@ -159,12 +251,53 @@ def query_bender_boundary_volume(data: Bender2019RuntimeData, local_x: jnp.ndarr
 
 
 @jax.jit
+def query_bender_signed_distance_and_normal(
+    data: Bender2019RuntimeData,
+    local_x: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    dist, gradient = query_cubic_lagrange_field_and_gradient(
+        local_x,
+        data.map_domain_min,
+        data.map_domain_max,
+        data.map_resolution,
+        data.map_cell_size,
+        data.map_inv_cell_size,
+        data.map_cells,
+        data.signed_distance_nodes,
+    )
+    normal_length = jnp.linalg.norm(gradient, axis=1, keepdims=True)
+    normal = gradient / jnp.maximum(normal_length, 1.0e-12)
+    return dist, normal
+
+
+@jax.jit
+def query_bender_box_signed_distance_and_normal(
+    data: Bender2019RuntimeData,
+    local_x: jnp.ndarray,
+) -> tuple[jnp.ndarray, jnp.ndarray]:
+    if all(data.closed_faces):
+        dist, normal = box_signed_distance_and_normal(local_x, data.box_min, data.box_max, data.map_thickness)
+    else:
+        dist, normal = open_box_signed_distance_and_normal(
+            local_x,
+            data.box_min,
+            data.box_max,
+            jnp.asarray(data.closed_faces, dtype=jnp.bool_),
+            data.map_thickness,
+        )
+    if data.solid_inside:
+        dist = -dist
+        normal = -normal
+    return dist, normal
+
+
+@jax.jit
 def compute_bender_boundary_state(
     data: Bender2019RuntimeData,
     positions: jnp.ndarray,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    local = positions - data.rigid_position[None, :]
-    dist, normal = box_signed_distance_and_normal(local, data.box_min, data.box_max, data.map_thickness)
+    local = data.rigid_body.world_to_local(positions)
+    dist, normal = query_bender_box_signed_distance_and_normal(data, local)
     volume = query_bender_boundary_volume(data, local)
     normal_length = jnp.linalg.norm(normal, axis=1)
     active = (
@@ -178,19 +311,32 @@ def compute_bender_boundary_state(
     local_xj = local - d[:, None] * normal
     local_xj = jnp.where(active[:, None], local_xj, local)
     volume = jnp.where(active, volume, 0.0)
-    return active, volume, local_xj, positions - (local_xj + data.rigid_position[None, :])
+    return active, volume, local_xj, positions - data.rigid_body.local_to_world(local_xj)
 
 
 @jax.jit
 def bender_point_velocity(data: Bender2019RuntimeData, points: jnp.ndarray) -> jnp.ndarray:
-    rel = points - data.rigid_position[None, :]
-    return data.rigid_velocity[None, :] + jnp.cross(jnp.broadcast_to(data.rigid_angular_velocity, rel.shape), rel)
+    return data.rigid_body.point_velocity(points)
 
 
 @jax.jit
 def bender_point_velocity_local(data: Bender2019RuntimeData, local_points: jnp.ndarray) -> jnp.ndarray:
-    rel = local_points
-    return data.rigid_velocity[None, :] + jnp.cross(jnp.broadcast_to(data.rigid_angular_velocity, rel.shape), rel)
+    world_points = data.rigid_body.local_to_world(local_points)
+    return data.rigid_body.point_velocity(world_points)
+
+
+def bender_point_velocity_by_body(
+    data: Bender2019RuntimeData | Bender2019BoundarySet,
+    body_id: jnp.ndarray,
+    points: jnp.ndarray,
+) -> jnp.ndarray:
+    if isinstance(data, Bender2019BoundarySet):
+        velocity = jnp.zeros_like(points)
+        for index, body in enumerate(data.bodies):
+            body_velocity = bender_point_velocity(body, points)
+            velocity = velocity + jnp.where((body_id == index)[:, None], body_velocity, 0.0)
+        return velocity
+    return bender_point_velocity(data, points)
 
 
 class BoundaryModelBender2019(BoundaryModel):
@@ -207,6 +353,7 @@ class BoundaryModelBender2019(BoundaryModel):
             particle_radius=config.particle_radius,
             map_resolution=jnp.asarray(config.boundary_map_resolution, dtype=jnp.int32),
             map_thickness=config.boundary_map_thickness,
+            solid_inside=False,
             cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
         )
         self.m_boundaryVolume = jnp.empty(0, dtype=jnp.float32)
