@@ -10,14 +10,14 @@
     0.7175
   ],
   "fluid_min": [
-    0.04484375,
-    0.04484375,
-    0.04484375
+    0.0,
+    0.0,
+    0.0
   ],
   "fluid_max": [
     0.7175,
-    0.6,
-    0.67265625
+    0.65,
+    0.7175
   ],
   "fluid_counts": [
     15,
@@ -25,16 +25,16 @@
     15
   ],
   "dam_break_fill_axis": 0,
-  "particle_diameter": 0.034697265625,
+  "particle_diameter": 0.040625,
   "particle_spacing": [
-    0.042041015625000004,
-    0.034697265625,
-    0.03923828125
+    0.04484375,
+    0.040625,
+    0.04484375
   ],
-  "sampling_spacing": 0.034697265625,
+  "sampling_spacing": 0.040625,
   "fluid_block_mode": 0,
   "boundary_method": "bender2019",
-  "boundary_sample_distance": 0.034697265625,
+  "boundary_sample_distance": 0.040625,
   "boundary_cache_dir": null,
   "boundary_map_resolution": [
     24,
@@ -52,18 +52,18 @@
   "jax_persistent_cache_min_compile_time_secs": 0.0,
   "solver_method": "dfsph",
   "steps_per_z_sort": 0,
-  "support_radius": 0.06939453125,
+  "support_radius": 0.08125,
   "neighbor_cell_size_factor": null,
   "tree_nsearch_recursion_cap": 1000,
   "density0": 1000.0,
-  "dt": 0.003,
+  "dt": 0.002,
   "gravity": [
     0.0,
     -9.81,
     0.0
   ],
-  "viscosity": 0.02,
-  "boundary_viscosity": 0.04,
+  "viscosity": 0.001,
+  "boundary_viscosity": 1e-06,
   "max_pressure_iterations": 64,
   "max_divergence_iterations": 64,
   "min_pressure_iterations": 1,
@@ -74,7 +74,29 @@
   "enable_pressure_warmstart": true,
   "enable_divergence_warmstart": true,
   "cfl_factor": 0.5,
-  "cfl_min_time_step_size": 0.003,
-  "cfl_max_time_step_size": 0.003,
-  "output_dir": "outputs\\dambreak_15cubed_dt0003_500steps_bender_no_cube_splishsplash_ic"
+  "cfl_min_time_step_size": 0.002,
+  "cfl_max_time_step_size": 0.002,
+  "output_dir": "outputs\\dambreak_15cubed_dt0002_500steps_bender_cube_surface_contact",
+  "rigid_cube": {
+    "center": [
+      1.25,
+      0.05,
+      0.35875
+    ],
+    "size": [
+      0.1,
+      0.1,
+      0.1
+    ],
+    "density": 500.0,
+    "volume_map_resolution": [
+      16,
+      16,
+      16
+    ],
+    "solid_inside": true
+  },
+  "source_config": "outputs\\dambreak_15cubed_dt0002_1000steps_bender_cube_floor_edge\\config.json",
+  "steps": 500,
+  "notes": "15^3 dt=0.002 rigid cube case rerun with Bender volume-map surface contact."
 }

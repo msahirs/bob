@@ -99,6 +99,8 @@ class Bender2019RuntimeData:
     map_cells: jnp.ndarray
     signed_distance_nodes: jnp.ndarray
     boundary_volume_nodes: jnp.ndarray
+    surface_local_points: jnp.ndarray
+    surface_weights: jnp.ndarray
     support_radius: float
     particle_radius: float
     map_thickness: float
@@ -121,6 +123,8 @@ class Bender2019RuntimeData:
                 self.map_cells,
                 self.signed_distance_nodes,
                 self.boundary_volume_nodes,
+                self.surface_local_points,
+                self.surface_weights,
             ),
             (self.support_radius, self.particle_radius, self.map_thickness, self.solid_inside, self.closed_faces),
         )
@@ -158,6 +162,8 @@ class Bender2019RuntimeData:
             map_cells=self.map_cells,
             signed_distance_nodes=self.signed_distance_nodes,
             boundary_volume_nodes=self.boundary_volume_nodes,
+            surface_local_points=self.surface_local_points,
+            surface_weights=self.surface_weights,
             support_radius=self.support_radius,
             particle_radius=self.particle_radius,
             map_thickness=self.map_thickness,
@@ -189,6 +195,7 @@ class Bender2019RuntimeData:
         cached = _BENDER_RUNTIME_CACHE.get(key)
         if cached is not None:
             return cached
+        surface_local_points, surface_weights = volume_map_surface_samples(volume_map, dtype)
         data = cls(
             rigid_body=model.rigid_body,
             box_min=jnp.asarray(volume_map.box_min, dtype=dtype),
@@ -201,6 +208,8 @@ class Bender2019RuntimeData:
             map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
             signed_distance_nodes=jnp.asarray(grid.m_nodes[volume_map.m_signed_distance_field_id], dtype=dtype),
             boundary_volume_nodes=jnp.asarray(grid.m_nodes[volume_map.m_boundary_volume_field_id], dtype=dtype),
+            surface_local_points=surface_local_points,
+            surface_weights=surface_weights,
             support_radius=float(volume_map.support_radius),
             particle_radius=float(volume_map.particle_radius),
             map_thickness=float(volume_map.map_thickness),
@@ -209,6 +218,19 @@ class Bender2019RuntimeData:
         )
         _BENDER_RUNTIME_CACHE[key] = data
         return data
+
+
+def volume_map_surface_samples(volume_map: BoxVolumeMap, dtype: jnp.dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
+    grid = volume_map.m_map
+    node_positions = jnp.asarray(grid.m_node_positions, dtype=dtype)
+    signed_distance, normal = volume_map.signed_distance_and_normal(node_positions)
+    signed_distance = jnp.asarray(signed_distance, dtype=dtype)
+    normal = jnp.asarray(normal, dtype=dtype)
+    surface_points = node_positions - signed_distance[:, None] * normal
+    band = jnp.asarray(jnp.max(grid.m_cell_size), dtype=dtype)
+    cell_volume = jnp.asarray(jnp.prod(grid.m_cell_size), dtype=dtype)
+    shell_weight = jnp.maximum(1.0 - jnp.abs(signed_distance) / jnp.maximum(band, 1.0e-12), 0.0)
+    return surface_points, shell_weight * cell_volume / jnp.maximum(band, 1.0e-12)
 
 
 @jax.tree_util.register_pytree_node_class
