@@ -76,7 +76,7 @@
   "cfl_factor": 0.5,
   "cfl_min_time_step_size": 0.002,
   "cfl_max_time_step_size": 0.002,
-  "output_dir": "outputs\\dambreak_15cubed_dt0002_500steps_bender_cube_distributed_contact_energy_limited",
+  "output_dir": "outputs/dambreak_15cubed_dt0002_500steps_substepped_fix",
   "rigid_cube": {
     "center": [
       1.25,
@@ -95,8 +95,5 @@
       16
     ],
     "solid_inside": true
-  },
-  "source_config": "outputs\\dambreak_15cubed_dt0002_1000steps_bender_cube_floor_edge\\config.json",
-  "steps": 500,
-  "notes": "15^3 dt=0.002 rigid cube rerun with projected Bender surface samples, distributed contact impulses, and inelastic static-contact energy limiting."
+  }
 }

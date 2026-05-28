@@ -8,6 +8,11 @@ from hagelslag.boundaries.bender2019 import Bender2019BoundarySet, Bender2019Run
 from hagelslag.boundaries.rigid_dynamics import advance_bender_rigid_bodies
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
+from hagelslag.boundaries.jax_interface import BoundaryParticleData
+from hagelslag.solvers.dfsph.neighbors import NeighborState
+from hagelslag.solvers.dfsph.operators import compute_boundary_pressure_force_samples, compute_pressure_accel
+from hagelslag.solvers.dfsph.params import DFSPHParameters
+from hagelslag.viscosity.standard import compute_standard_viscosity_acceleration_and_boundary_forces
 
 
 def _bender_runtime_from_map(volume_map: BoxVolumeMap, body: RigidBodyState) -> Bender2019RuntimeData:
@@ -33,6 +38,84 @@ def _bender_runtime_from_map(volume_map: BoxVolumeMap, body: RigidBodyState) -> 
         map_thickness=float(volume_map.map_thickness),
         solid_inside=bool(volume_map.solid_inside),
         closed_faces=tuple(bool(v) for v in volume_map.closed_faces),
+    )
+
+
+def _params(particle_count: int) -> DFSPHParameters:
+    return DFSPHParameters(
+        neighbor_search=None,
+        bender=None,
+        boundary_particles=BoundaryParticleData(
+            positions=jnp.zeros((0, 3), dtype=jnp.float32),
+            volumes=jnp.zeros(0, dtype=jnp.float32),
+            table=None,
+            has_particles=False,
+        ),
+        particle_count=particle_count,
+        dtype=jnp.float32,
+        density0=1000.0,
+        fluid_volume=1.25e-4,
+        support_radius=0.1,
+        particle_diameter=0.05,
+        particle_radius=0.025,
+        viscosity=0.001,
+        boundary_viscosity=0.01,
+        gravity=(0.0, -9.81, 0.0),
+        max_pressure_iterations=1,
+        max_divergence_iterations=1,
+        min_pressure_iterations=1,
+        min_divergence_iterations=1,
+        max_density_error_percent=0.1,
+        max_divergence_error_percent=0.1,
+        jacobi_omega=0.5,
+        enable_pressure_warmstart=False,
+        enable_divergence_warmstart=False,
+        cfl_factor=0.5,
+        cfl_min_time_step_size=0.001,
+        cfl_max_time_step_size=0.001,
+        use_bender_boundary=False,
+        max_fluid_pairs=1,
+        max_boundary_pairs=3,
+    )
+
+
+def _neighbor_state(
+    *,
+    boundary_owner: jax.Array,
+    boundary_displacements: jax.Array,
+    boundary_volume_gradients: jax.Array,
+    boundary_volumes: jax.Array,
+    boundary_pair_velocities: jax.Array,
+) -> NeighborState:
+    particle_count = 2
+    boundary_valid = jnp.ones(boundary_owner.shape[0], dtype=bool)
+    boundary_grad_sum = jnp.zeros((particle_count, 3), dtype=jnp.float32).at[boundary_owner].add(boundary_volume_gradients)
+    boundary_velocity_grad = jnp.sum(boundary_pair_velocities * boundary_volume_gradients, axis=1)
+    boundary_velocity_grad_sum = jnp.zeros(particle_count, dtype=jnp.float32).at[boundary_owner].add(boundary_velocity_grad)
+    boundary_kernel_weighted_sum = jnp.zeros(particle_count, dtype=jnp.float32).at[boundary_owner].add(boundary_volumes)
+    total_counts = jnp.zeros(particle_count, dtype=jnp.int32).at[boundary_owner].add(jnp.ones_like(boundary_owner))
+    return NeighborState(
+        fluid_pair_i=jnp.zeros(0, dtype=jnp.int32),
+        fluid_pair_j=jnp.zeros(0, dtype=jnp.int32),
+        fluid_displacements=jnp.zeros((0, 3), dtype=jnp.float32),
+        fluid_volume_gradients=jnp.zeros((0, 3), dtype=jnp.float32),
+        fluid_visc_scales=jnp.zeros(0, dtype=jnp.float32),
+        fluid_kernel_sum=jnp.zeros(particle_count, dtype=jnp.float32),
+        boundary_owner=boundary_owner,
+        boundary_body_id=jnp.zeros(boundary_owner.shape[0], dtype=jnp.int32),
+        boundary_valid=boundary_valid,
+        boundary_displacements=boundary_displacements,
+        boundary_dist2=jnp.sum(boundary_displacements * boundary_displacements, axis=1),
+        boundary_volume_gradients=boundary_volume_gradients,
+        boundary_volumes=boundary_volumes,
+        boundary_pair_velocities=boundary_pair_velocities,
+        fluid_volume_grad_sum=jnp.zeros((particle_count, 3), dtype=jnp.float32),
+        fluid_volume_grad_sq_sum=jnp.zeros(particle_count, dtype=jnp.float32),
+        boundary_grad_sum=boundary_grad_sum,
+        boundary_kernel_weighted_sum=boundary_kernel_weighted_sum,
+        boundary_velocity_grad_sum=boundary_velocity_grad_sum,
+        total_neighbor_counts=total_counts,
+        overflow_count=jnp.asarray(0, dtype=jnp.int32),
     )
 
 
@@ -153,6 +236,70 @@ def test_apply_forces_at_accumulates_torque_about_body_center():
 
     np.testing.assert_allclose(force, np.asarray((1.0, 0.0, 0.0), dtype=np.float32), rtol=1.0e-6)
     np.testing.assert_allclose(torque, np.asarray((0.0, 0.0, -1.0), dtype=np.float32), rtol=1.0e-6)
+
+
+def test_boundary_pressure_force_samples_are_equal_and_opposite_to_fluid_acceleration():
+    params = _params(2)
+    pre = _neighbor_state(
+        boundary_owner=jnp.asarray((0, 0, 1), dtype=jnp.int32),
+        boundary_displacements=jnp.asarray(
+            ((0.04, 0.0, 0.0), (0.0, 0.04, 0.0), (0.0, 0.0, 0.04)),
+            dtype=jnp.float32,
+        ),
+        boundary_volume_gradients=jnp.asarray(
+            ((0.2, -0.1, 0.0), (-0.3, 0.4, 0.1), (0.0, -0.2, 0.5)),
+            dtype=jnp.float32,
+        ),
+        boundary_volumes=jnp.asarray((0.001, 0.0015, 0.002), dtype=jnp.float32),
+        boundary_pair_velocities=jnp.zeros((3, 3), dtype=jnp.float32),
+    )
+    pressure_rho2 = jnp.asarray((3.0, 5.0), dtype=jnp.float32)
+
+    fluid_accel = compute_pressure_accel(params, pre, pressure_rho2)
+    _, rigid_forces, _ = compute_boundary_pressure_force_samples(
+        params,
+        pre,
+        jnp.zeros((2, 3), dtype=jnp.float32),
+        pressure_rho2,
+    )
+
+    mass = params.density0 * params.fluid_volume
+    np.testing.assert_allclose(
+        np.sum(np.asarray(rigid_forces), axis=0),
+        -mass * np.sum(np.asarray(fluid_accel), axis=0),
+        rtol=1.0e-6,
+        atol=1.0e-7,
+    )
+
+
+def test_boundary_viscosity_force_samples_are_equal_and_opposite_to_fluid_acceleration():
+    params = _params(2)
+    pre = _neighbor_state(
+        boundary_owner=jnp.asarray((0, 1), dtype=jnp.int32),
+        boundary_displacements=jnp.asarray(((0.04, 0.0, 0.0), (0.0, 0.04, 0.0)), dtype=jnp.float32),
+        boundary_volume_gradients=jnp.asarray(((0.2, -0.1, 0.0), (0.0, -0.2, 0.5)), dtype=jnp.float32),
+        boundary_volumes=jnp.asarray((0.001, 0.002), dtype=jnp.float32),
+        boundary_pair_velocities=jnp.asarray(((0.0, 0.0, 0.0), (0.0, 0.1, 0.0)), dtype=jnp.float32),
+    )
+    positions = jnp.asarray(((0.04, 0.0, 0.0), (0.0, 0.04, 0.0)), dtype=jnp.float32)
+    velocities = jnp.asarray(((0.3, -0.1, 0.0), (0.1, 0.0, 0.2)), dtype=jnp.float32)
+    densities = jnp.asarray((1000.0, 1000.0), dtype=jnp.float32)
+
+    fluid_accel, _, rigid_forces, _ = compute_standard_viscosity_acceleration_and_boundary_forces(
+        params,
+        pre,
+        positions,
+        velocities,
+        densities,
+    )
+
+    mass = params.density0 * params.fluid_volume
+    np.testing.assert_allclose(
+        np.sum(np.asarray(rigid_forces), axis=0),
+        -mass * np.sum(np.asarray(fluid_accel), axis=0),
+        rtol=1.0e-5,
+        atol=1.0e-7,
+    )
 
 
 def test_bender_surface_contact_holds_dynamic_cube_on_static_floor():

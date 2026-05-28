@@ -82,6 +82,10 @@ class DamBreakConfig:
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:
             raise ValueError(f"Unsupported boundary_method: {self.boundary_method}")
+        if self.dt <= 0.0:
+            raise ValueError("dt must be > 0")
+        if self.viscosity < 0.0:
+            raise ValueError("viscosity must be >= 0")
         if self.boundary_viscosity < 0.0:
             raise ValueError("boundary_viscosity must be >= 0")
         map_resolution = tuple(int(v) for v in self.boundary_map_resolution)

@@ -70,7 +70,7 @@ class DFSPH:
         directed_neighbors_per_particle = int(self.config.neighbor_max_pairs_per_particle)
         tentative_max_fluid_pairs = max(
             1,
-            (int(self.positions.shape[0]) * directed_neighbors_per_particle + 1) // 2,
+            int(self.positions.shape[0]) * directed_neighbors_per_particle,
         )
         _, pair_probe = build_fluid_neighbors(
             self.neighbor_search,
@@ -86,7 +86,7 @@ class DFSPH:
         probed_pairs = int(probe_valid_count) + int(probe_overflow)
         probed_pairs = max(1, probed_pairs)
         safety_margin = max(1024, probed_pairs // 24)
-        max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs + safety_margin)
+        max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs) + safety_margin
         max_boundary_pairs = (
             max(1, int(self.positions.shape[0]) * self._bender_body_count(bender))
             if use_bender

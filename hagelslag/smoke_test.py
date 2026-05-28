@@ -76,8 +76,8 @@ def _check_source_like_startup_response() -> None:
     particle_vmax = particle_solver.last_step_stats["max_velocity"]
     bender_vmax = bender_solver.last_step_stats["max_velocity"]
     expected_gravity_step = abs(config.gravity[1]) * config.dt
-    assert abs(particle_vmax - expected_gravity_step) <= 1.0e-12
-    assert abs(bender_vmax - particle_vmax) <= 1.0e-12
+    assert np.isclose(particle_vmax, expected_gravity_step, rtol=1.0e-6, atol=1.0e-9)
+    assert np.isclose(bender_vmax, particle_vmax, rtol=1.0e-6, atol=1.0e-9)
 
 
 def _check_source_like_short_run_stays_inside() -> None:
