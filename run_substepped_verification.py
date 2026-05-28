@@ -195,11 +195,14 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5)
+    parser.add_argument("--bender-no-slip-iterations", type=int, default=None)
     args = parser.parse_args()
     if args.steps <= 0:
         parser.error("--steps must be positive")
     if args.save_every <= 0:
         parser.error("--save-every must be positive")
+    if args.bender_no_slip_iterations is not None and args.bender_no_slip_iterations <= 0:
+        parser.error("--bender-no-slip-iterations must be positive")
     return args
 
 
@@ -214,6 +217,8 @@ def main():
     config_dict.pop("notes", None)
     steps = int(args.steps)
     config_dict["output_dir"] = str(args.output_dir)
+    if args.bender_no_slip_iterations is not None:
+        config_dict["bender_no_slip_iterations"] = int(args.bender_no_slip_iterations)
     
     import inspect
     from hagelslag.runtime.config import DamBreakConfig

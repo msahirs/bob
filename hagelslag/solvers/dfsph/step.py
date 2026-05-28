@@ -5,7 +5,11 @@ from functools import partial
 import jax
 import jax.numpy as jnp
 
-from ...boundaries.rigid_dynamics import advance_bender_rigid_bodies
+from ...boundaries.rigid_dynamics import (
+    apply_bender_no_slip_constraints,
+    apply_bender_rigid_body_forces,
+    integrate_bender_rigid_bodies,
+)
 from ...viscosity.standard import compute_standard_viscosity_acceleration_and_boundary_forces
 from .neighbors import NeighborState, precompute_neighbors
 from .operators import compute_boundary_pressure_force_samples, compute_densities, compute_factors, divergence_solve, pressure_solve
@@ -48,6 +52,7 @@ def _step_core(
     neighbors = precompute_neighbors(params, positions)
     densities = compute_densities(params, neighbors)
     factors = compute_factors(params, neighbors)
+    divergence_neighbors = neighbors
     velocities, _divergence_accel, divergence_pressure, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
         params,
         neighbors,
@@ -79,12 +84,20 @@ def _step_core(
         dt,
     )
     if params.use_bender_boundary:
-        div_points, div_forces, div_body_id = compute_boundary_pressure_force_samples(params, neighbors, positions, divergence_pressure)
+        div_points, div_forces, div_body_id = compute_boundary_pressure_force_samples(
+            params,
+            divergence_neighbors,
+            positions,
+            divergence_pressure,
+        )
         pressure_points, pressure_forces, pressure_body_id = compute_boundary_pressure_force_samples(params, neighbors, positions, pressure)
         force_points = jnp.concatenate((div_points, viscosity_force_points, pressure_points), axis=0)
         forces = jnp.concatenate((div_forces, viscosity_forces, pressure_forces), axis=0)
         force_body_id = jnp.concatenate((div_body_id, viscosity_body_id, pressure_body_id), axis=0)
-        bender = advance_bender_rigid_bodies(bender, force_points, forces, force_body_id, gravity, dt)
+        bender = apply_bender_rigid_body_forces(bender, force_points, forces, force_body_id, gravity, dt)
+        params = params.with_bender(bender)
+        velocities, bender = apply_bender_no_slip_constraints(params, bender, neighbors, positions, velocities)
+        bender = integrate_bender_rigid_bodies(bender, dt)
     positions = positions + dt * velocities
     max_velocity = jnp.sqrt(jnp.max(jnp.sum(velocities * velocities, axis=1)))
     return (

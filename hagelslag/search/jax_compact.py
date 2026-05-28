@@ -37,7 +37,7 @@ class CompactNSearch:
         max_particles_per_cell = lattice_cell_capacity(
             support_radius,
             config.spacing_vec,
-            config.neighbor_max_particles_per_cell,
+            max(config.neighbor_max_particles_per_cell, 2 * config.neighbor_max_pairs_per_particle),
             inclusive_endpoint_padding=True,
         )
         return cls(

@@ -85,7 +85,7 @@ class DFSPH:
         )
         probed_pairs = int(probe_valid_count) + int(probe_overflow)
         probed_pairs = max(1, probed_pairs)
-        safety_margin = max(1024, probed_pairs // 24)
+        safety_margin = max(8192, tentative_max_fluid_pairs // 4, probed_pairs // 4)
         max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs) + safety_margin
         max_boundary_pairs = (
             max(1, int(self.positions.shape[0]) * self._bender_body_count(bender))
@@ -114,6 +114,7 @@ class DFSPH:
             particle_radius=float(self.config.particle_radius),
             viscosity=float(self.config.viscosity),
             boundary_viscosity=float(self.config.boundary_viscosity),
+            bender_no_slip_iterations=int(self.config.bender_no_slip_iterations),
             gravity=(float(gravity[0]), float(gravity[1]), float(gravity[2])),
             max_pressure_iterations=int(self.config.max_pressure_iterations),
             max_divergence_iterations=int(self.config.max_divergence_iterations),
