@@ -12,17 +12,12 @@ from .bender2019 import (
 )
 
 
-def advance_bender_rigid_bodies(
-    bender,
-    force_points: jax.Array,
-    forces: jax.Array,
-    body_id: jax.Array,
-    gravity: jax.Array,
-    dt: jax.Array,
-    contact_iterations: int = 12,
-):
-    bender = apply_bender_rigid_body_forces(bender, force_points, forces, body_id, gravity, dt)
-    return integrate_bender_rigid_bodies(bender, dt, contact_iterations=contact_iterations)
+def has_dynamic_bender_body(bender) -> bool:
+    if bender is None:
+        return False
+    if isinstance(bender, Bender2019BoundarySet):
+        return any(body.rigid_body.dynamic for body in bender.bodies)
+    return bool(bender.rigid_body.dynamic)
 
 
 def apply_bender_rigid_body_forces(
@@ -106,6 +101,10 @@ def apply_bender_no_slip_constraints(
         valid = pre.boundary_valid & (pre.boundary_body_id == body_index) & (distance > 1.0e-6)
         inv_body_mass = jnp.where(rb.dynamic, 1.0 / jnp.maximum(rb.mass, 1.0e-12), 0.0)
         inertia_inverse = rb.world_inertia_inverse()
+        if isinstance(bender, Bender2019BoundarySet):
+            pair_indices = body_index * params.particle_count + jnp.arange(params.particle_count, dtype=jnp.int32)
+        else:
+            pair_indices = jnp.arange(owner.shape[0], dtype=jnp.int32)
 
         def solve_pair(carry: tuple[jax.Array, jax.Array, jax.Array], pair_index: jax.Array):
             velocity, angular_velocity, velocities_current = carry
@@ -151,7 +150,7 @@ def apply_bender_no_slip_constraints(
         velocity, angular_velocity, velocities_now = jax.lax.scan(
             solve_pair,
             (rb.velocity, rb.angular_velocity, velocities_now),
-            jnp.arange(owner.shape[0], dtype=jnp.int32),
+            pair_indices,
         )[0]
         rb = rb.with_kinematics(velocity=velocity, angular_velocity=angular_velocity)
         return body.with_rigid_body(rb), velocities_now
@@ -215,15 +214,11 @@ def _resolve_static_bender_surface_contacts(
 
         rigid_body = _apply_static_surface_contact_impulses(
             rigid_body,
-            static_body.rigid_body,
             world_points,
             normals_world,
             static_body.rigid_body.point_velocity(world_points),
-            dynamic_body.surface_weights,
             face_ids,
             dynamic_body.surface_weights > 0.0,
-            restitution=jnp.asarray(0.0),
-            friction=jnp.asarray(0.0),
             max_iterations=max_iterations,
             dt=dt,
             distances=distances,
@@ -234,20 +229,15 @@ def _resolve_static_bender_surface_contacts(
 
 def _apply_static_surface_contact_impulses(
     rigid_body,
-    static_rigid_body,
     contact_points: jax.Array,
     normals: jax.Array,
     static_velocities: jax.Array,
-    surface_weights: jax.Array,
     face_ids: jax.Array,
     contact_mask: jax.Array,
-    restitution: jax.Array,
-    friction: jax.Array,
     max_iterations: int,
     dt: jax.Array,
     distances: jax.Array,
 ):
-    del static_rigid_body, friction
     inv_mass = jnp.where(rigid_body.dynamic, 1.0 / jnp.maximum(rigid_body.mass, 1.0e-12), 0.0)
     inertia_inverse = rigid_body.world_inertia_inverse()
     rel = contact_points - rigid_body.position[None, :]
@@ -260,7 +250,7 @@ def _apply_static_surface_contact_impulses(
     del dt
     active_base = contact_mask & (distances <= 0.0) & (initial_normal_velocity < 0.0)
 
-    def build_face_contact(face_id: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    def build_face_contact(face_id: jax.Array) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
         face_mask = active_base & (face_ids == face_id)
         face_weights = jnp.where(face_mask, 1.0, 0.0)
         weight_sum = jnp.sum(face_weights)
@@ -272,13 +262,12 @@ def _apply_static_surface_contact_impulses(
         face_normal = face_normal / jnp.maximum(face_normal_norm, 1.0e-12)
         face_normal = face_normal * (weight_sum > 0.0).astype(face_normal.dtype)
         face_static_velocity = jnp.sum(normalized_weights[:, None] * static_velocities, axis=0)
-        face_target_n = jnp.asarray(0.0, dtype=rigid_body.position.dtype)
         rel_cross_normal = jnp.cross(face_rel, face_normal)
         denominator = inv_mass + jnp.dot(rel_cross_normal, rel_cross_normal @ inertia_inverse)
         denominator = jnp.where(weight_sum > 0.0, denominator, 1.0)
-        return face_rel, face_normal, face_static_velocity, face_target_n, denominator
+        return face_rel, face_normal, face_static_velocity, denominator
 
-    face_rel, face_normal, face_static_velocity, face_target_n, denominator = jax.vmap(build_face_contact)(
+    face_rel, face_normal, face_static_velocity, denominator = jax.vmap(build_face_contact)(
         jnp.arange(6, dtype=jnp.int32)
     )
 
@@ -290,10 +279,7 @@ def _apply_static_surface_contact_impulses(
         contact_velocity = velocity + jnp.cross(angular_velocity, face_rel[index])
         relative_velocity = contact_velocity - face_static_velocity[index]
         v_n = jnp.dot(relative_velocity, face_normal[index])
-        delta_lambda = (face_target_n[index] - v_n - restitution * jnp.minimum(v_n, 0.0)) / jnp.maximum(
-            denominator[index],
-            1.0e-12,
-        )
+        delta_lambda = -v_n / jnp.maximum(denominator[index], 1.0e-12)
         new_lambda = jnp.maximum(lambdas[index] + delta_lambda, 0.0)
         delta_lambda = new_lambda - lambdas[index]
         impulse = delta_lambda * face_normal[index]

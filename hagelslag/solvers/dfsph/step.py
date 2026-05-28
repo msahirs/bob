@@ -8,6 +8,7 @@ import jax.numpy as jnp
 from ...boundaries.rigid_dynamics import (
     apply_bender_no_slip_constraints,
     apply_bender_rigid_body_forces,
+    has_dynamic_bender_body,
     integrate_bender_rigid_bodies,
 )
 from ...viscosity.standard import compute_standard_viscosity_acceleration_and_boundary_forces
@@ -46,7 +47,7 @@ def _step_core(
     pressure_rho2_v: jax.Array,
     dt: jax.Array,
 ) -> tuple[jax.Array, ...]:
-    if params.use_bender_boundary:
+    if params.use_bender_boundary and has_dynamic_bender_body(bender):
         params = params.with_bender(bender)
     gravity = jnp.asarray(params.gravity, dtype=params.dtype)
     neighbors = precompute_neighbors(params, positions)

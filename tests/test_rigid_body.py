@@ -7,7 +7,11 @@ import jax
 import jax.numpy as jnp
 
 from hagelslag.boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData, volume_map_surface_samples
-from hagelslag.boundaries.rigid_dynamics import advance_bender_rigid_bodies, apply_bender_no_slip_constraints
+from hagelslag.boundaries.rigid_dynamics import (
+    apply_bender_no_slip_constraints,
+    apply_bender_rigid_body_forces,
+    integrate_bender_rigid_bodies,
+)
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
 from hagelslag.boundaries.jax_interface import BoundaryParticleData
@@ -352,6 +356,38 @@ def test_bender_no_slip_constraint_matches_tangential_velocity_and_conserves_lin
     np.testing.assert_allclose(final_momentum, initial_momentum, rtol=1.0e-6, atol=1.0e-6)
 
 
+def test_bender_no_slip_does_not_project_static_tank_boundary_particles():
+    params = replace(_params(1), use_bender_boundary=True, boundary_viscosity=0.0)
+    body = RigidBodyState.identity_box(
+        jnp.asarray((0.0, 0.0, 0.0), dtype=jnp.float32),
+        jnp.asarray((1.0, 1.0, 1.0), dtype=jnp.float32),
+    )
+    volume_map = BoxVolumeMap(
+        box_min=jnp.asarray((-0.5, -0.5, -0.5), dtype=jnp.float32),
+        box_max=jnp.asarray((0.5, 0.5, 0.5), dtype=jnp.float32),
+        support_radius=0.1,
+        particle_radius=0.025,
+        map_resolution=jnp.asarray((8, 8, 8), dtype=jnp.int32),
+        solid_inside=False,
+        cache_dir=None,
+    )
+    bender = _bender_runtime_from_map(volume_map, body)
+    pre = _neighbor_state(
+        boundary_owner=jnp.asarray((0,), dtype=jnp.int32),
+        boundary_displacements=jnp.asarray(((0.04, 0.0, 0.0),), dtype=jnp.float32),
+        boundary_volume_gradients=jnp.asarray(((1.0, 0.0, 0.0),), dtype=jnp.float32),
+        boundary_volumes=jnp.asarray((0.001,), dtype=jnp.float32),
+        boundary_pair_velocities=jnp.zeros((1, 3), dtype=jnp.float32),
+    )
+    positions = jnp.asarray(((0.04, 0.5, 0.5),), dtype=jnp.float32)
+    velocities = jnp.asarray(((0.0, 1.0, 0.5),), dtype=jnp.float32)
+
+    next_velocities, next_bender = apply_bender_no_slip_constraints(params, bender, pre, positions, velocities)
+
+    np.testing.assert_allclose(next_velocities, velocities, rtol=0.0, atol=0.0)
+    assert not next_bender.rigid_body.dynamic
+
+
 def test_bender_surface_contact_holds_dynamic_cube_on_static_floor():
     domain_min = jnp.asarray((0.0, 0.0, 0.0), dtype=jnp.float32)
     domain_max = jnp.asarray((1.0, 1.0, 1.0), dtype=jnp.float32)
@@ -391,7 +427,7 @@ def test_bender_surface_contact_holds_dynamic_cube_on_static_floor():
     )
 
     for _ in range(5):
-        bender = advance_bender_rigid_bodies(
+        bender = apply_bender_rigid_body_forces(
             bender,
             jnp.zeros((1, 3), dtype=jnp.float32),
             jnp.zeros((1, 3), dtype=jnp.float32),
@@ -399,6 +435,7 @@ def test_bender_surface_contact_holds_dynamic_cube_on_static_floor():
             jnp.asarray((0.0, -9.81, 0.0), dtype=jnp.float32),
             jnp.asarray(0.004, dtype=jnp.float32),
         )
+        bender = integrate_bender_rigid_bodies(bender, jnp.asarray(0.004, dtype=jnp.float32))
 
     cube = bender.bodies[1].rigid_body
     np.testing.assert_allclose(cube.position, np.asarray((0.5, 0.05, 0.5), dtype=np.float32), atol=2.0e-5)
@@ -445,7 +482,7 @@ def test_bender_surface_contact_centered_wall_impact_does_not_spin_cube():
         )
     )
 
-    bender = advance_bender_rigid_bodies(
+    bender = apply_bender_rigid_body_forces(
         bender,
         jnp.zeros((1, 3), dtype=jnp.float32),
         jnp.zeros((1, 3), dtype=jnp.float32),
@@ -453,6 +490,7 @@ def test_bender_surface_contact_centered_wall_impact_does_not_spin_cube():
         jnp.zeros(3, dtype=jnp.float32),
         jnp.asarray(0.004, dtype=jnp.float32),
     )
+    bender = integrate_bender_rigid_bodies(bender, jnp.asarray(0.004, dtype=jnp.float32))
 
     cube = bender.bodies[1].rigid_body
     assert float(cube.velocity[0]) <= 1.0e-5

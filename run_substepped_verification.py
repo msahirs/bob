@@ -242,9 +242,9 @@ def main():
         bender_set = Bender2019BoundarySet((tank_runtime, cube_runtime))
         solver._set_bender_runtime(bender_set)
 
-    print(f"Starting simulation with {steps} steps, saving every 5 frames...")
-    
     save_every = int(args.save_every)
+    print(f"Starting simulation with {steps} steps, saving every {save_every} frames...")
+
     for step in range(1, steps + 1):
         state = solver.step()
         
