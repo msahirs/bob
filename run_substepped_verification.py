@@ -186,12 +186,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--config",
         type=Path,
-        default=Path("outputs/dambreak_15cubed_dt0002_500steps_bender_cube_distributed_contact/config.json"),
+        default=Path("outputs/dambreak_15cubed_dt0002_500steps_verification_pgs_contact/config.json"),
     )
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=Path("outputs/dambreak_15cubed_dt0002_100steps_iterative_fix"),
+        default=Path("outputs/dambreak_60cubed_dt0002_100steps_iterative_fix"),
     )
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5)
@@ -215,10 +215,21 @@ def main():
     rigid_cube_spec = config_dict.pop("rigid_cube", None)
     config_dict.pop("source_config", None)
     config_dict.pop("notes", None)
+    config_dict.pop("particle_diameter", None)
+    config_dict.pop("support_radius", None)
+    config_dict.pop("sampling_spacing", None)
+    config_dict.pop("boundary_sample_distance", None)
     steps = int(args.steps)
     config_dict["output_dir"] = str(args.output_dir)
+    config_dict["fluid_counts"] = (60, 60, 60)
+    config_dict["neighbor_search_backend"] = "compactnsearch"
+    config_dict["support_radius"] = None
+    config_dict["neighbor_max_particles_per_cell"] = 8
+    config_dict["neighbor_max_pairs_per_particle"] = 24
     if args.bender_no_slip_iterations is not None:
         config_dict["bender_no_slip_iterations"] = int(args.bender_no_slip_iterations)
+    else:
+        config_dict["bender_no_slip_iterations"] = 1
     
     import inspect
     from hagelslag.runtime.config import DamBreakConfig
@@ -244,26 +255,32 @@ def main():
 
     save_every = int(args.save_every)
     print(f"Starting simulation with {steps} steps, saving every {save_every} frames...")
+    save_steps = sorted({1, steps, *range(save_every, steps + 1, save_every)})
+    completed_steps = 0
 
-    for step in range(1, steps + 1):
-        state = solver.step()
-        
-        if step % save_every == 0 or step == 1 or step == steps:
-            print(f"Saving frame at step {step}")
-            save_frame(output_dir, step, state.positions, state.velocities, solver._params.bender, config)
-            
-            # Save snapshot
-            np.savez_compressed(
-                output_dir / f"snapshot_{step:05d}.npz",
-                positions=state.positions,
-                velocities=state.velocities,
-                densities=state.densities,
-                time=np.asarray(state.time, dtype=np.float64),
-                step=np.asarray(step, dtype=np.int32),
-                cube_position=solver._params.bender.bodies[1].rigid_body.position if rigid_cube_spec else None,
-                cube_velocity=solver._params.bender.bodies[1].rigid_body.velocity if rigid_cube_spec else None,
-                cube_angular_velocity=solver._params.bender.bodies[1].rigid_body.angular_velocity if rigid_cube_spec else None,
-            )
+    for step in save_steps:
+        advance = step - completed_steps
+        if advance == 1:
+            state = solver.step()
+        else:
+            state = solver.run_steps(advance)
+        completed_steps = step
+
+        print(f"Saving frame at step {step}")
+        save_frame(output_dir, step, state.positions, state.velocities, solver._params.bender, config)
+
+        # Save snapshot
+        np.savez_compressed(
+            output_dir / f"snapshot_{step:05d}.npz",
+            positions=state.positions,
+            velocities=state.velocities,
+            densities=state.densities,
+            time=np.asarray(state.time, dtype=np.float64),
+            step=np.asarray(step, dtype=np.int32),
+            cube_position=solver._params.bender.bodies[1].rigid_body.position if rigid_cube_spec else None,
+            cube_velocity=solver._params.bender.bodies[1].rigid_body.velocity if rigid_cube_spec else None,
+            cube_angular_velocity=solver._params.bender.bodies[1].rigid_body.angular_velocity if rigid_cube_spec else None,
+        )
             
     # Save final config
     full_config = asdict(config)

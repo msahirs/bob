@@ -95,8 +95,6 @@ def apply_bender_no_slip_constraints(
         distance, normal_local = query_bender_box_signed_distance_and_normal(body, local_positions)
         normal = rb.rotate_local_to_world(normal_local)
         sample_positions = positions[owner] - distance[:, None] * normal
-        normal_length = jnp.linalg.norm(normal, axis=1, keepdims=True)
-        normal = normal / jnp.maximum(normal_length, 1.0e-12)
         t1, t2 = _orthogonal_vectors(normal)
         valid = pre.boundary_valid & (pre.boundary_body_id == body_index) & (distance > 1.0e-6)
         inv_body_mass = jnp.where(rb.dynamic, 1.0 / jnp.maximum(rb.mass, 1.0e-12), 0.0)

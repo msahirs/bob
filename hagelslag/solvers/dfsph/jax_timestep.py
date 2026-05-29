@@ -85,8 +85,12 @@ class DFSPH:
         )
         probed_pairs = int(probe_valid_count) + int(probe_overflow)
         probed_pairs = max(1, probed_pairs)
-        safety_margin = max(8192, tentative_max_fluid_pairs // 4, probed_pairs // 4)
-        max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs) + safety_margin
+        if int(probe_overflow) == 0:
+            safety_margin = max(8192, probed_pairs // 8)
+            max_fluid_pairs = probed_pairs + safety_margin
+        else:
+            safety_margin = max(8192, tentative_max_fluid_pairs // 4, probed_pairs // 4)
+            max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs) + safety_margin
         max_boundary_pairs = (
             max(1, int(self.positions.shape[0]) * self._bender_body_count(bender))
             if use_bender
