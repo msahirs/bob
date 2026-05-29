@@ -53,12 +53,9 @@ def make_grid(
     domain_max = tuple(float(v) for v in config.domain_max)
     span = tuple(domain_max[i] - domain_min[i] for i in range(3))
     margin = float(cell_radius) * float(cell_size)
-    length = max(span) + 2.0 * margin
-    cell_dim = max(ceil_positive(length / cell_size), 1)
-    pow2_dim = 1 << (cell_dim - 1).bit_length()
     alignment_offset = 0.25 * float(cell_size)
     origin = tuple(domain_min[i] - margin - alignment_offset for i in range(3))
-    dims = (pow2_dim, pow2_dim, pow2_dim)
+    dims = tuple(max(ceil_positive((span[i] + 2.0 * margin) / cell_size), 1) for i in range(3))
     strides = (1, dims[0], dims[0] * dims[1])
     cell_count = dims[0] * dims[1] * dims[2]
     cell_id_lut = jnp.arange(cell_count, dtype=jnp.int32)

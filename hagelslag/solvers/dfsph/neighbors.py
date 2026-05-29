@@ -100,36 +100,34 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         * (10.0 * params.viscosity * params.density0)
         / (fluid_dist2 + 0.01 * h2)
     )
-
-    fluid_features_i = jnp.concatenate(
-        (
-            fluid_kernel_values[:, None],
-            fluid_volume_gradients,
-            fluid_volume_grad_norm2[:, None],
-            fluid_mask[:, None],
-        ),
-        axis=1,
-    )
-    fluid_features_j = jnp.concatenate(
-        (
-            fluid_kernel_values[:, None],
-            -fluid_volume_gradients,
-            fluid_volume_grad_norm2[:, None],
-            fluid_mask[:, None],
-        ),
-        axis=1,
-    )
-    fluid_aggregates = scatter_pair_vector(
+    fluid_kernel_sum = scatter_pair_scalar(
         params.particle_count,
         fluid_pair_i,
         fluid_pair_j,
-        fluid_features_i,
-        fluid_features_j,
+        fluid_kernel_values,
+        fluid_kernel_values,
     )
-    fluid_kernel_sum = fluid_aggregates[:, 0]
-    fluid_volume_grad_sum = fluid_aggregates[:, 1:4]
-    fluid_volume_grad_sq_sum = fluid_aggregates[:, 4]
-    fluid_counts = fluid_aggregates[:, 5].astype(jnp.int32)
+    fluid_volume_grad_sum = scatter_pair_vector(
+        params.particle_count,
+        fluid_pair_i,
+        fluid_pair_j,
+        fluid_volume_gradients,
+        -fluid_volume_gradients,
+    )
+    fluid_volume_grad_sq_sum = scatter_pair_scalar(
+        params.particle_count,
+        fluid_pair_i,
+        fluid_pair_j,
+        fluid_volume_grad_norm2,
+        fluid_volume_grad_norm2,
+    )
+    fluid_counts = scatter_pair_scalar(
+        params.particle_count,
+        fluid_pair_i,
+        fluid_pair_j,
+        fluid_mask,
+        fluid_mask,
+    ).astype(jnp.int32)
 
     boundary = prepare_boundary_pairs(
         particle_count=params.particle_count,
