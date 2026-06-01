@@ -26,7 +26,8 @@ class DFSPHParameters:
     particle_radius: float
     viscosity: float
     boundary_viscosity: float
-    bender_no_slip_iterations: int
+    bender_constraint_tolerance: float
+    bender_constraint_max_iterations: int
     gravity: tuple[float, float, float]
     max_pressure_iterations: int
     max_divergence_iterations: int
@@ -68,7 +69,8 @@ class DFSPHParameters:
                 self.particle_radius,
                 self.viscosity,
                 self.boundary_viscosity,
-                self.bender_no_slip_iterations,
+                self.bender_constraint_tolerance,
+                self.bender_constraint_max_iterations,
                 self.gravity,
                 self.max_pressure_iterations,
                 self.max_divergence_iterations,
@@ -101,7 +103,8 @@ class DFSPHParameters:
             particle_radius,
             viscosity,
             boundary_viscosity,
-            bender_no_slip_iterations,
+            bender_constraint_tolerance,
+            bender_constraint_max_iterations,
             gravity,
             max_pressure_iterations,
             max_divergence_iterations,
@@ -132,7 +135,8 @@ class DFSPHParameters:
             particle_radius=particle_radius,
             viscosity=viscosity,
             boundary_viscosity=boundary_viscosity,
-            bender_no_slip_iterations=bender_no_slip_iterations,
+            bender_constraint_tolerance=bender_constraint_tolerance,
+            bender_constraint_max_iterations=bender_constraint_max_iterations,
             gravity=gravity,
             max_pressure_iterations=max_pressure_iterations,
             max_divergence_iterations=max_divergence_iterations,

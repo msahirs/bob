@@ -42,7 +42,6 @@ class DamBreakConfig:
     gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
     viscosity: float = 0.02
     boundary_viscosity: float = 0.04
-    bender_no_slip_iterations: int = 8
     max_pressure_iterations: int = 50
     max_divergence_iterations: int = 50
     min_pressure_iterations: int = 2
@@ -55,6 +54,8 @@ class DamBreakConfig:
     cfl_factor: float = 0.5
     cfl_min_time_step_size: float = 0.0001
     cfl_max_time_step_size: float = 0.005
+    bender_constraint_tolerance: float = 1.0e-6
+    bender_constraint_max_iterations: int = 20
     output_dir: str = "outputs/dambreak"
 
     def __post_init__(self) -> None:
@@ -89,8 +90,10 @@ class DamBreakConfig:
             raise ValueError("viscosity must be >= 0")
         if self.boundary_viscosity < 0.0:
             raise ValueError("boundary_viscosity must be >= 0")
-        if self.bender_no_slip_iterations <= 0:
-            raise ValueError("bender_no_slip_iterations must be > 0")
+        if self.bender_constraint_tolerance <= 0.0:
+            raise ValueError("bender_constraint_tolerance must be > 0")
+        if self.bender_constraint_max_iterations <= 0:
+            raise ValueError("bender_constraint_max_iterations must be > 0")
         map_resolution = tuple(int(v) for v in self.boundary_map_resolution)
         if len(map_resolution) != 3 or any(v <= 0 for v in map_resolution):
             raise ValueError("boundary_map_resolution must contain three positive integers")

@@ -217,8 +217,6 @@ def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
     config_dict["support_radius"] = None
     config_dict["neighbor_max_particles_per_cell"] = 8
     config_dict["neighbor_max_pairs_per_particle"] = 24
-    if args.bender_no_slip_iterations is not None:
-        config_dict["bender_no_slip_iterations"] = int(args.bender_no_slip_iterations)
 
     valid_keys = set(inspect.signature(DamBreakConfig).parameters.keys())
     config_dict = {k: v for k, v in config_dict.items() if k in valid_keys}
@@ -271,9 +269,18 @@ def build_profile_paths(output_dir: Path) -> tuple[Path, Path]:
     )
 
 
-def save_checkpoint(output_dir: Path, step: int, state, bender: Bender2019BoundarySet, config: DamBreakConfig, rigid_cube_spec: dict | None) -> None:
-    print(f"Saving frame at step {step}")
-    save_frame(output_dir, step, state.positions, state.velocities, bender, config)
+def save_checkpoint(
+    output_dir: Path,
+    step: int,
+    state,
+    bender: Bender2019BoundarySet,
+    config: DamBreakConfig,
+    rigid_cube_spec: dict | None,
+    save_frames: bool,
+) -> None:
+    print(f"Saving data at step {step}")
+    if save_frames:
+        save_frame(output_dir, step, state.positions, state.velocities, bender, config)
     np.savez_compressed(
         output_dir / f"snapshot_{step:05d}.npz",
         positions=state.positions,
@@ -325,7 +332,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fluid-count", type=int, default=60)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5)
-    parser.add_argument("--bender-no-slip-iterations", type=int, default=None)
+    parser.add_argument("--no-frames", action="store_true")
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     if args.fluid_count <= 0:
@@ -334,8 +341,6 @@ def parse_args() -> argparse.Namespace:
         parser.error("--steps must be positive")
     if args.save_every <= 0:
         parser.error("--save-every must be positive")
-    if args.bender_no_slip_iterations is not None and args.bender_no_slip_iterations <= 0:
-        parser.error("--bender-no-slip-iterations must be positive")
     return args
 
 
@@ -353,20 +358,23 @@ def run_verification(args: argparse.Namespace) -> None:
     print(f"neighbor_backend={config.neighbor_search_backend}")
     print(f"neighbor_max_particles_per_cell={config.neighbor_max_particles_per_cell}")
     print(f"neighbor_max_pairs_per_particle={config.neighbor_max_pairs_per_particle}")
-    print(f"bender_no_slip_iterations={config.bender_no_slip_iterations}")
+    print(f"bender_constraint_tolerance={config.bender_constraint_tolerance}")
+    print(f"bender_constraint_max_iterations={config.bender_constraint_max_iterations}")
     print(f"rigid_cube={'yes' if rigid_cube_spec is not None else 'no'}")
     print(f"cpu_devices={devices}")
     print(f"profiling={'full_cprofile' if args.profile else 'off'}")
+    print(f"save_frames={'no' if args.no_frames else 'yes'}")
 
     print(f"Starting simulation with {args.steps} steps, saving every {args.save_every} frames...")
     def checkpoint_callback(step: int, state) -> None:
         save_checkpoint(
-        output_dir,
-        step,
-        state,
-        solver._params.bender,
-        config,
-        rigid_cube_spec,
+            output_dir,
+            step,
+            state,
+            solver._params.bender,
+            config,
+            rigid_cube_spec,
+            not args.no_frames,
         )
 
     if args.profile:
@@ -385,8 +393,9 @@ def run_verification(args: argparse.Namespace) -> None:
 
     save_config(output_dir, config, rigid_cube_spec)
 
-    print("Simulation complete. Creating video...")
-    create_video(output_dir)
+    if not args.no_frames:
+        print("Simulation complete. Creating video...")
+        create_video(output_dir)
 
 
 def main() -> None:

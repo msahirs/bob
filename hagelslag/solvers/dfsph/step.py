@@ -98,7 +98,7 @@ def _step_core(
         bender = apply_bender_rigid_body_forces(bender, force_points, forces, force_body_id, gravity, dt)
         params = params.with_bender(bender)
         velocities, bender = apply_bender_no_slip_constraints(params, bender, neighbors, positions, velocities)
-        bender = integrate_bender_rigid_bodies(bender, dt)
+        bender = integrate_bender_rigid_bodies(params, bender, dt)
     positions = positions + dt * velocities
     max_velocity = jnp.sqrt(jnp.max(jnp.sum(velocities * velocities, axis=1)))
     return (
