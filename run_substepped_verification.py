@@ -25,8 +25,16 @@ from hagelslag.boundaries.bender2019 import Bender2019BoundarySet, Bender2019Run
 
 DEFAULT_PROFILE_DIR = Path("outputs") / "profiles"
 DEFAULT_PROFILE_PREFIX = "run_substepped_verification"
+DEFAULT_BOUNDARY_CACHE_DIR = Path(".cache") / "hagelslag_boundaries"
+DEFAULT_JAX_COMPILATION_CACHE_DIR = Path(".cache") / "jax_compilation"
 
-def _bender_runtime_from_cube_spec(spec: dict, support_radius: float, particle_radius: float, dtype=jnp.float32) -> Bender2019RuntimeData:
+def _bender_runtime_from_cube_spec(
+    spec: dict,
+    support_radius: float,
+    particle_radius: float,
+    dtype=jnp.float32,
+    cache_dir: Path | None = None,
+) -> Bender2019RuntimeData:
     center = jnp.asarray(spec["center"], dtype=dtype)
     size = jnp.asarray(spec["size"], dtype=dtype)
     density = float(spec["density"])
@@ -45,7 +53,7 @@ def _bender_runtime_from_cube_spec(spec: dict, support_radius: float, particle_r
         particle_radius=particle_radius,
         map_resolution=resolution,
         solid_inside=True,
-        cache_dir=None,
+        cache_dir=None if cache_dir is None else str(cache_dir),
     )
     
     grid = vmap.m_map
@@ -217,6 +225,10 @@ def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
     config_dict["support_radius"] = None
     config_dict["neighbor_max_particles_per_cell"] = 8
     config_dict["neighbor_max_pairs_per_particle"] = 24
+    if config_dict.get("boundary_cache_dir") is None:
+        config_dict["boundary_cache_dir"] = str(DEFAULT_BOUNDARY_CACHE_DIR)
+    if config_dict.get("jax_compilation_cache_dir") is None:
+        config_dict["jax_compilation_cache_dir"] = str(DEFAULT_JAX_COMPILATION_CACHE_DIR)
 
     valid_keys = set(inspect.signature(DamBreakConfig).parameters.keys())
     config_dict = {k: v for k, v in config_dict.items() if k in valid_keys}
@@ -234,6 +246,7 @@ def make_solver(args: argparse.Namespace):
             rigid_cube_spec,
             config.support_radius,
             config.particle_radius,
+            cache_dir=config.boundary_cache_path,
         )
         bender_set = Bender2019BoundarySet((tank_runtime, cube_runtime))
         solver._set_bender_runtime(bender_set)

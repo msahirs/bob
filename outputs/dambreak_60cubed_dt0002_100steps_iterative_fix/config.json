@@ -35,7 +35,7 @@
   "fluid_block_mode": 0,
   "boundary_method": "bender2019",
   "boundary_sample_distance": 0.010655737704918034,
-  "boundary_cache_dir": null,
+  "boundary_cache_dir": ".cache\\hagelslag_boundaries",
   "boundary_map_resolution": [
     24,
     24,
@@ -48,7 +48,7 @@
   "neighbor_max_pairs_per_particle": 24,
   "boundary_max_pairs_per_particle": 96,
   "jax_device_count": null,
-  "jax_compilation_cache_dir": null,
+  "jax_compilation_cache_dir": ".cache\\jax_compilation",
   "jax_persistent_cache_min_compile_time_secs": 0.0,
   "solver_method": "dfsph",
   "steps_per_z_sort": 0,
