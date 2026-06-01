@@ -1,21 +1,30 @@
 from __future__ import annotations
 
-import json
 import argparse
-import subprocess
+import cProfile
+import inspect
+import json
+import pstats
 import shutil
-from pathlib import Path
+import subprocess
 from dataclasses import asdict
+from pathlib import Path
+from time import perf_counter
+
 import jax
 import jax.numpy as jnp
-import numpy as np
 import matplotlib.pyplot as plt
+import numpy as np
 
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.simulation import Simulation
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
 from hagelslag.boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData, volume_map_surface_samples
+
+
+DEFAULT_PROFILE_DIR = Path("outputs") / "profiles"
+DEFAULT_PROFILE_PREFIX = "run_substepped_verification"
 
 def _bender_runtime_from_cube_spec(spec: dict, support_radius: float, particle_radius: float, dtype=jnp.float32) -> Bender2019RuntimeData:
     center = jnp.asarray(spec["center"], dtype=dtype)
@@ -62,6 +71,15 @@ def _bender_runtime_from_cube_spec(spec: dict, support_radius: float, particle_r
         solid_inside=True,
         closed_faces=(True, True, True, True, True, True),
     )
+
+
+def write_stats(profile_path: Path, text_path: Path) -> None:
+    with text_path.open("w", encoding="utf-8") as fh:
+        stats = pstats.Stats(str(profile_path), stream=fh)
+        stats.strip_dirs().sort_stats("cumtime").print_stats(80)
+        fh.write("\n--- internal time ---\n")
+        stats.sort_stats("tottime").print_stats(80)
+
 
 def configure_axes(ax: plt.Axes, config: DamBreakConfig) -> None:
     ax.set_xlim(config.domain_min[0], config.domain_max[0])
@@ -181,6 +199,117 @@ def create_video(output_dir: Path, pattern: str = "frame_*.png"):
     subprocess.run(cmd, check=True)
     print(f"Video saved to {output_video}")
 
+
+def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
+    with open(args.config, "r", encoding="utf-8") as f:
+        config_dict = json.load(f)
+
+    rigid_cube_spec = config_dict.pop("rigid_cube", None)
+    config_dict.pop("source_config", None)
+    config_dict.pop("notes", None)
+    config_dict.pop("particle_diameter", None)
+    config_dict.pop("support_radius", None)
+    config_dict.pop("sampling_spacing", None)
+    config_dict.pop("boundary_sample_distance", None)
+    config_dict["output_dir"] = str(args.output_dir)
+    config_dict["fluid_counts"] = (args.fluid_count, args.fluid_count, args.fluid_count)
+    config_dict["neighbor_search_backend"] = "compactnsearch"
+    config_dict["support_radius"] = None
+    config_dict["neighbor_max_particles_per_cell"] = 8
+    config_dict["neighbor_max_pairs_per_particle"] = 24
+    if args.bender_no_slip_iterations is not None:
+        config_dict["bender_no_slip_iterations"] = int(args.bender_no_slip_iterations)
+
+    valid_keys = set(inspect.signature(DamBreakConfig).parameters.keys())
+    config_dict = {k: v for k, v in config_dict.items() if k in valid_keys}
+    return DamBreakConfig(**config_dict), rigid_cube_spec
+
+
+def make_solver(args: argparse.Namespace):
+    config, rigid_cube_spec = load_scene(args)
+    sim = Simulation(config)
+    solver = sim.time_step
+
+    if rigid_cube_spec:
+        tank_runtime = solver._params.bender
+        cube_runtime = _bender_runtime_from_cube_spec(
+            rigid_cube_spec,
+            config.support_radius,
+            config.particle_radius,
+        )
+        bender_set = Bender2019BoundarySet((tank_runtime, cube_runtime))
+        solver._set_bender_runtime(bender_set)
+
+    return config, rigid_cube_spec, solver
+
+
+def advance_verification_case(solver, steps: int, save_every: int, checkpoint_callback=None):
+    save_steps = sorted({1, steps, *range(save_every, steps + 1, save_every)})
+    completed_steps = 0
+    final_state = None
+
+    for step in save_steps:
+        advance = step - completed_steps
+        if advance == 1:
+            final_state = solver.step()
+        else:
+            final_state = solver.run_steps(advance)
+        completed_steps = step
+        if checkpoint_callback is not None:
+            checkpoint_callback(step, final_state)
+
+    final_state.positions.block_until_ready()
+    return final_state
+
+
+def build_profile_paths(output_dir: Path) -> tuple[Path, Path]:
+    profile_dir = output_dir / DEFAULT_PROFILE_DIR.name
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    return (
+        profile_dir / f"{DEFAULT_PROFILE_PREFIX}.prof",
+        profile_dir / f"{DEFAULT_PROFILE_PREFIX}.txt",
+    )
+
+
+def save_checkpoint(output_dir: Path, step: int, state, bender: Bender2019BoundarySet, config: DamBreakConfig, rigid_cube_spec: dict | None) -> None:
+    print(f"Saving frame at step {step}")
+    save_frame(output_dir, step, state.positions, state.velocities, bender, config)
+    np.savez_compressed(
+        output_dir / f"snapshot_{step:05d}.npz",
+        positions=state.positions,
+        velocities=state.velocities,
+        densities=state.densities,
+        time=np.asarray(state.time, dtype=np.float64),
+        step=np.asarray(step, dtype=np.int32),
+        cube_position=bender.bodies[1].rigid_body.position if rigid_cube_spec else None,
+        cube_velocity=bender.bodies[1].rigid_body.velocity if rigid_cube_spec else None,
+        cube_angular_velocity=bender.bodies[1].rigid_body.angular_velocity if rigid_cube_spec else None,
+    )
+
+
+def run_profiled_advance(args: argparse.Namespace, solver, output_dir: Path, checkpoint_callback=None):
+    profile_path, text_path = build_profile_paths(output_dir)
+    profiler = cProfile.Profile()
+    t0 = perf_counter()
+    final_state = profiler.runcall(
+        advance_verification_case,
+        solver,
+        args.steps,
+        args.save_every,
+        checkpoint_callback,
+    )
+    elapsed_s = perf_counter() - t0
+    profiler.dump_stats(str(profile_path))
+    write_stats(profile_path, text_path)
+    return final_state, elapsed_s, text_path
+
+
+def save_config(output_dir: Path, config: DamBreakConfig, rigid_cube_spec: dict | None) -> None:
+    full_config = asdict(config)
+    if rigid_cube_spec:
+        full_config["rigid_cube"] = rigid_cube_spec
+    (output_dir / "config.json").write_text(json.dumps(full_config, indent=2))
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -193,10 +322,14 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         default=Path("outputs/dambreak_60cubed_dt0002_100steps_iterative_fix"),
     )
+    parser.add_argument("--fluid-count", type=int, default=60)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5)
     parser.add_argument("--bender-no-slip-iterations", type=int, default=None)
+    parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
+    if args.fluid_count <= 0:
+        parser.error("--fluid-count must be positive")
     if args.steps <= 0:
         parser.error("--steps must be positive")
     if args.save_every <= 0:
@@ -206,90 +339,59 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-def main():
-    args = parse_args()
-    with open(args.config, "r") as f:
-        config_dict = json.load(f)
-    
-    # Remove fields not in DamBreakConfig constructor
-    rigid_cube_spec = config_dict.pop("rigid_cube", None)
-    config_dict.pop("source_config", None)
-    config_dict.pop("notes", None)
-    config_dict.pop("particle_diameter", None)
-    config_dict.pop("support_radius", None)
-    config_dict.pop("sampling_spacing", None)
-    config_dict.pop("boundary_sample_distance", None)
-    steps = int(args.steps)
-    config_dict["output_dir"] = str(args.output_dir)
-    config_dict["fluid_counts"] = (60, 60, 60)
-    config_dict["neighbor_search_backend"] = "compactnsearch"
-    config_dict["support_radius"] = None
-    config_dict["neighbor_max_particles_per_cell"] = 8
-    config_dict["neighbor_max_pairs_per_particle"] = 24
-    if args.bender_no_slip_iterations is not None:
-        config_dict["bender_no_slip_iterations"] = int(args.bender_no_slip_iterations)
-    else:
-        config_dict["bender_no_slip_iterations"] = 1
-    
-    import inspect
-    from hagelslag.runtime.config import DamBreakConfig
-    valid_keys = set(inspect.signature(DamBreakConfig).parameters.keys())
-    config_dict = {k: v for k, v in config_dict.items() if k in valid_keys}
-    
-    config = DamBreakConfig(**config_dict)
+def run_verification(args: argparse.Namespace) -> None:
+    config, rigid_cube_spec, solver = make_solver(args)
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    
-    sim = Simulation(config)
-    solver = sim.time_step
-    
-    if rigid_cube_spec:
-        tank_runtime = solver._params.bender
-        cube_runtime = _bender_runtime_from_cube_spec(
-            rigid_cube_spec, 
-            config.support_radius, 
-            config.particle_radius
+
+    devices = ", ".join(str(device) for device in jax.devices("cpu"))
+    print(f"source_config={args.config}")
+    print(f"fluid_count={args.fluid_count}")
+    print(f"steps={args.steps}")
+    print(f"save_every={args.save_every}")
+    print(f"particles={solver.positions.shape[0]}")
+    print(f"neighbor_backend={config.neighbor_search_backend}")
+    print(f"neighbor_max_particles_per_cell={config.neighbor_max_particles_per_cell}")
+    print(f"neighbor_max_pairs_per_particle={config.neighbor_max_pairs_per_particle}")
+    print(f"bender_no_slip_iterations={config.bender_no_slip_iterations}")
+    print(f"rigid_cube={'yes' if rigid_cube_spec is not None else 'no'}")
+    print(f"cpu_devices={devices}")
+    print(f"profiling={'full_cprofile' if args.profile else 'off'}")
+
+    print(f"Starting simulation with {args.steps} steps, saving every {args.save_every} frames...")
+    def checkpoint_callback(step: int, state) -> None:
+        save_checkpoint(
+        output_dir,
+        step,
+        state,
+        solver._params.bender,
+        config,
+        rigid_cube_spec,
         )
-        bender_set = Bender2019BoundarySet((tank_runtime, cube_runtime))
-        solver._set_bender_runtime(bender_set)
 
-    save_every = int(args.save_every)
-    print(f"Starting simulation with {steps} steps, saving every {save_every} frames...")
-    save_steps = sorted({1, steps, *range(save_every, steps + 1, save_every)})
-    completed_steps = 0
+    if args.profile:
+        _, elapsed_s, profile_txt = run_profiled_advance(args, solver, output_dir, checkpoint_callback)
+        profile_msg = f" profile={profile_txt}"
+    else:
+        t0 = perf_counter()
+        advance_verification_case(solver, args.steps, args.save_every, checkpoint_callback=checkpoint_callback)
+        elapsed_s = perf_counter() - t0
+        profile_msg = ""
 
-    for step in save_steps:
-        advance = step - completed_steps
-        if advance == 1:
-            state = solver.step()
-        else:
-            state = solver.run_steps(advance)
-        completed_steps = step
+    print(
+        f"verification_case: steps={args.steps} save_every={args.save_every} elapsed_s={elapsed_s:.4f} "
+        f"step_s={elapsed_s / args.steps:.5f}{profile_msg} last_step_stats={solver.last_step_stats}"
+    )
 
-        print(f"Saving frame at step {step}")
-        save_frame(output_dir, step, state.positions, state.velocities, solver._params.bender, config)
+    save_config(output_dir, config, rigid_cube_spec)
 
-        # Save snapshot
-        np.savez_compressed(
-            output_dir / f"snapshot_{step:05d}.npz",
-            positions=state.positions,
-            velocities=state.velocities,
-            densities=state.densities,
-            time=np.asarray(state.time, dtype=np.float64),
-            step=np.asarray(step, dtype=np.int32),
-            cube_position=solver._params.bender.bodies[1].rigid_body.position if rigid_cube_spec else None,
-            cube_velocity=solver._params.bender.bodies[1].rigid_body.velocity if rigid_cube_spec else None,
-            cube_angular_velocity=solver._params.bender.bodies[1].rigid_body.angular_velocity if rigid_cube_spec else None,
-        )
-            
-    # Save final config
-    full_config = asdict(config)
-    if rigid_cube_spec:
-        full_config["rigid_cube"] = rigid_cube_spec
-    (output_dir / "config.json").write_text(json.dumps(full_config, indent=2))
-    
     print("Simulation complete. Creating video...")
     create_video(output_dir)
+
+
+def main() -> None:
+    args = parse_args()
+    run_verification(args)
 
 if __name__ == "__main__":
     main()

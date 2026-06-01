@@ -20,21 +20,21 @@
     0.7175
   ],
   "fluid_counts": [
-    60,
-    60,
-    60
+    6,
+    6,
+    6
   ],
   "dam_break_fill_axis": 0,
-  "particle_diameter": 0.010655737704918034,
+  "particle_diameter": 0.09285714285714286,
   "particle_spacing": [
-    0.011762295081967213,
-    0.010655737704918034,
-    0.011762295081967213
+    0.10250000000000001,
+    0.09285714285714286,
+    0.10250000000000001
   ],
-  "sampling_spacing": 0.010655737704918034,
+  "sampling_spacing": 0.09285714285714286,
   "fluid_block_mode": 0,
   "boundary_method": "bender2019",
-  "boundary_sample_distance": 0.010655737704918034,
+  "boundary_sample_distance": 0.09285714285714286,
   "boundary_cache_dir": null,
   "boundary_map_resolution": [
     24,
@@ -52,7 +52,7 @@
   "jax_persistent_cache_min_compile_time_secs": 0.0,
   "solver_method": "dfsph",
   "steps_per_z_sort": 0,
-  "support_radius": 0.021311475409836068,
+  "support_radius": 0.18571428571428572,
   "neighbor_cell_size_factor": null,
   "tree_nsearch_recursion_cap": 1000,
   "density0": 1000.0,
@@ -64,7 +64,7 @@
   ],
   "viscosity": 0.001,
   "boundary_viscosity": 1e-06,
-  "bender_no_slip_iterations": 1,
+  "bender_no_slip_iterations": 8,
   "max_pressure_iterations": 64,
   "max_divergence_iterations": 64,
   "min_pressure_iterations": 1,
