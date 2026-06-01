@@ -551,16 +551,52 @@ def build_fluid_pair_neighbors_from_cell_stencil(
     *,
     strict_radius: bool,
 ) -> JaxPairCandidates:
-    candidates = build_fluid_pair_candidates_for_particles(grid, table, particle_cell_ids)
-    owner, neighbor = safe_candidate_indices(candidates)
-    displacements = positions[owner] - positions[neighbor]
-    dist2 = jnp.sum(displacements * displacements, axis=1)
+    particle_count = positions.shape[0]
+    if particle_count == 0:
+        return JaxPairCandidates(
+            i=jnp.zeros(max_pairs, dtype=jnp.int32),
+            j=jnp.zeros(max_pairs, dtype=jnp.int32),
+            valid=jnp.zeros(max_pairs, dtype=bool),
+            overflow_count=table.overflow_count,
+        )
+
+    owner_coords = cell_ids_to_coords(particle_cell_ids, grid.dims)
+    query_coords = owner_coords[:, None, :] + grid.pair_neighbor_offsets[None, :, :]
+    query_valid = jnp.all((query_coords >= 0) & (query_coords < grid.dims[None, None, :]), axis=2)
+    safe_coords = jnp.minimum(jnp.maximum(query_coords, 0), grid.dims[None, None, :] - 1)
+    query_cell_ids = (safe_coords * grid.strides[None, None, :]).sum(axis=2).astype(jnp.int32)
+    particles, slot_valid, _ = gather_cell_particles(
+        table,
+        query_cell_ids,
+        query_valid,
+        table.max_particles_per_cell,
+    )
+
+    owners = jnp.arange(particle_count, dtype=jnp.int32)[:, None, None]
+    same_cell = grid.pair_neighbor_cell_offsets[None, :, None] == 0
+    pair_valid = slot_valid & jnp.where(same_cell, particles > owners, particles >= 0)
+    safe_particles = jnp.where(pair_valid, particles, 0).astype(jnp.int32)
+    displacements = positions[:, None, None, :] - positions[safe_particles]
+    dist2 = jnp.sum(displacements * displacements, axis=3)
     h2 = support_radius * support_radius
     radius_valid = dist2 < h2 if strict_radius else dist2 <= h2
-    valid = candidates.valid & radius_valid
-    return compact_pair_candidates(
-        JaxPairCandidates(i=candidates.i, j=candidates.j, valid=valid, overflow_count=candidates.overflow_count),
-        max_pairs,
+    candidate_valid = (pair_valid & radius_valid).reshape(-1)
+
+    valid_count = jnp.sum(candidate_valid.astype(jnp.int32))
+    overflow_count = table.overflow_count + jnp.maximum(valid_count - max_pairs, 0)
+    packed_candidate_idx = jnp.nonzero(candidate_valid, size=max_pairs, fill_value=0)[0].astype(jnp.int32)
+    slot = jnp.arange(max_pairs, dtype=jnp.int32)
+    valid = slot < valid_count
+
+    slot_count = jnp.asarray(table.max_particles_per_cell, dtype=jnp.int32)
+    offset_count = jnp.asarray(grid.pair_neighbor_offsets.shape[0], dtype=jnp.int32)
+    owner = packed_candidate_idx // (offset_count * slot_count)
+    neighbor = particles.reshape(-1)[packed_candidate_idx]
+    return JaxPairCandidates(
+        i=jnp.where(valid, owner, 0).astype(jnp.int32),
+        j=jnp.where(valid, neighbor, 0).astype(jnp.int32),
+        valid=valid,
+        overflow_count=overflow_count,
     )
 
 
