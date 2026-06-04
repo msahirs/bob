@@ -106,14 +106,7 @@ def _step_core(
         velocities, bender = apply_bender_no_slip_constraints(params, bender, neighbors, positions, velocities)
         bender = integrate_bender_rigid_bodies(params, bender, dt)
     positions = jnp.where(active[:, None], positions + dt * velocities, positions)
-    positions = jax.lax.with_sharding_constraint(positions, P("particle", None))
-    velocities = jax.lax.with_sharding_constraint(velocities, P("particle", None))
-    densities = jax.lax.with_sharding_constraint(densities, P("particle"))
-    pressure_rho2 = jax.lax.with_sharding_constraint(pressure_rho2, P("particle"))
-    pressure_rho2_v = jax.lax.with_sharding_constraint(pressure_rho2_v, P("particle"))
-    density_adv = jax.lax.with_sharding_constraint(density_adv, P("particle"))
-    factors = jax.lax.with_sharding_constraint(factors, P("particle"))
-    pressure_accel = jax.lax.with_sharding_constraint(pressure_accel, P("particle", None))
+    
     max_velocity = jnp.sqrt(jnp.max(jnp.sum(velocities * velocities, axis=1)))
     return (
         positions,
@@ -137,7 +130,6 @@ def _step_core(
     )
 
 
-@partial(jax.jit, donate_argnums=(2, 3, 4, 5, 6))
 def _step_fn(
     params: DFSPHParameters,
     bender,
@@ -150,8 +142,6 @@ def _step_fn(
 ) -> tuple[jax.Array, ...]:
     return _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
 
-
-@partial(jax.jit, static_argnames=("steps",), donate_argnums=(2, 3, 4, 5, 6))
 def _run_steps_fn(
     params: DFSPHParameters,
     bender,
@@ -207,32 +197,20 @@ def _run_steps_fn(
     return jax.lax.fori_loop(0, steps, body, init, unroll=min(steps, 5))
 
 
-def make_precompute_function(params: DFSPHParameters):
-    return lambda positions: _precompute_fn(params, positions)
+def make_precompute_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
+    # Always jit the precompute function for performance. Sharding is optional.
+    if in_shardings is not None:
+        return jax.jit(lambda positions: _precompute_fn(params, positions), in_shardings=in_shardings, out_shardings=out_shardings)
+    return jax.jit(lambda positions: _precompute_fn(params, positions))
 
 
-def make_step_function(params: DFSPHParameters):
-    return lambda bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt: _step_fn(
-        params,
-        bender,
-        positions,
-        velocities,
-        densities,
-        pressure_rho2,
-        pressure_rho2_v,
-        dt,
-    )
+def make_step_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
+    def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt):
+        return _step_fn(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
+    return jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5), in_shardings=in_shardings, out_shardings=out_shardings) if in_shardings is not None else jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5))
 
 
-def make_steps_function(params: DFSPHParameters):
-    return lambda bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, steps: _run_steps_fn(
-        params,
-        bender,
-        positions,
-        velocities,
-        densities,
-        pressure_rho2,
-        pressure_rho2_v,
-        dt,
-        steps,
-    )
+def make_steps_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
+    def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, steps):
+        return _run_steps_fn(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, steps)
+    return jax.jit(fn, static_argnames=("steps",), donate_argnums=(1, 2, 3, 4, 5), in_shardings=in_shardings, out_shardings=out_shardings) if in_shardings is not None else jax.jit(fn, static_argnames=("steps",), donate_argnums=(1, 2, 3, 4, 5))
