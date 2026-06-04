@@ -66,8 +66,9 @@ def _params(particle_count: int) -> DFSPHParameters:
         particle_radius=0.025,
         viscosity=0.001,
         boundary_viscosity=0.01,
-        bender_no_slip_iterations=1,
         gravity=(0.0, -9.81, 0.0),
+        bender_constraint_tolerance=1.0e-6,
+        bender_constraint_max_iterations=20,
         max_pressure_iterations=1,
         max_divergence_iterations=1,
         min_pressure_iterations=1,
@@ -425,6 +426,7 @@ def test_bender_surface_contact_holds_dynamic_cube_on_static_floor():
             _bender_runtime_from_map(cube_map, cube_body),
         )
     )
+    params = _params(1)
 
     for _ in range(5):
         bender = apply_bender_rigid_body_forces(
@@ -435,7 +437,7 @@ def test_bender_surface_contact_holds_dynamic_cube_on_static_floor():
             jnp.asarray((0.0, -9.81, 0.0), dtype=jnp.float32),
             jnp.asarray(0.004, dtype=jnp.float32),
         )
-        bender = integrate_bender_rigid_bodies(bender, jnp.asarray(0.004, dtype=jnp.float32))
+        bender = integrate_bender_rigid_bodies(params, bender, jnp.asarray(0.004, dtype=jnp.float32))
 
     cube = bender.bodies[1].rigid_body
     np.testing.assert_allclose(cube.position, np.asarray((0.5, 0.05, 0.5), dtype=np.float32), atol=2.0e-5)
@@ -481,6 +483,7 @@ def test_bender_surface_contact_centered_wall_impact_does_not_spin_cube():
             _bender_runtime_from_map(cube_map, cube_body),
         )
     )
+    params = _params(1)
 
     bender = apply_bender_rigid_body_forces(
         bender,
@@ -490,7 +493,7 @@ def test_bender_surface_contact_centered_wall_impact_does_not_spin_cube():
         jnp.zeros(3, dtype=jnp.float32),
         jnp.asarray(0.004, dtype=jnp.float32),
     )
-    bender = integrate_bender_rigid_bodies(bender, jnp.asarray(0.004, dtype=jnp.float32))
+    bender = integrate_bender_rigid_bodies(params, bender, jnp.asarray(0.004, dtype=jnp.float32))
 
     cube = bender.bodies[1].rigid_body
     assert float(cube.velocity[0]) <= 1.0e-5

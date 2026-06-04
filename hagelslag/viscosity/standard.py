@@ -39,6 +39,7 @@ def compute_standard_viscosity_acceleration_and_boundary_forces(
     pair_accel_i = coeff_i[:, None] * pre.fluid_volume_gradients
     pair_accel_j = -coeff_j[:, None] * pre.fluid_volume_gradients
     accel = scatter_pair_vector(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, pair_accel_i, pair_accel_j)
+    accel = jnp.where(params.particle_active_mask()[:, None], accel, 0.0)
 
     if params.use_bender_boundary:
         del positions, velocities
@@ -58,4 +59,5 @@ def compute_standard_viscosity_acceleration_and_boundary_forces(
     boundary_accel = jnp.where(pre.boundary_valid[:, None], boundary_accel, 0.0)
     sample_positions = positions[pre.boundary_owner] - pre.boundary_displacements
     sample_forces = -jnp.asarray(params.density0 * params.fluid_volume, dtype=params.dtype) * boundary_accel
-    return accel.at[pre.boundary_owner].add(boundary_accel), sample_positions, sample_forces, pre.boundary_body_id
+    accel = accel.at[pre.boundary_owner].add(boundary_accel)
+    return jnp.where(params.particle_active_mask()[:, None], accel, 0.0), sample_positions, sample_forces, pre.boundary_body_id

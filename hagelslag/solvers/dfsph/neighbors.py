@@ -80,6 +80,7 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         params.neighbor_search,
         positions,
         params.max_fluid_pairs,
+        params.active_count,
     )
     fluid_pair_i, fluid_pair_j = safe_candidate_indices(fluid_pairs)
     fluid_valid = fluid_pairs.valid
@@ -131,6 +132,7 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
 
     boundary = prepare_boundary_pairs(
         particle_count=params.particle_count,
+        active_particle_count=params.active_count,
         grid=params.grid,
         bender=params.bender,
         boundary_particles=params.boundary_particles,

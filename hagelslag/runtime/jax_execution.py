@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import jax
-from jax.sharding import Mesh, NamedSharding, PartitionSpec
+import numpy as np
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
 
 def configure_compilation_cache(cache_dir: str | None, min_compile_time_secs: float) -> None:
@@ -33,8 +34,9 @@ class JaxExecution:
                 f"Requested {requested_device_count} JAX CPU devices, but only {len(devices)} are visible. "
                 "Set XLA_FLAGS=--xla_force_host_platform_device_count=N before Python starts."
             )
-        selected = devices[: requested_device_count or len(devices)]
-        mesh = Mesh(selected, ("particle",))
+        selected = np.asarray(devices[: requested_device_count or len(devices)], dtype=object)
+        mesh = Mesh(selected, ("particle",), axis_types=(AxisType.Auto,))
+        jax.set_mesh(mesh)
         return cls(
             mesh=mesh,
             particle_sharding=NamedSharding(mesh, PartitionSpec("particle")),

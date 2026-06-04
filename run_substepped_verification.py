@@ -225,6 +225,8 @@ def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
     config_dict["support_radius"] = None
     config_dict["neighbor_max_particles_per_cell"] = 8
     config_dict["neighbor_max_pairs_per_particle"] = 24
+    if args.cpu_devices is not None:
+        config_dict["jax_device_count"] = int(args.cpu_devices)
     if config_dict.get("boundary_cache_dir") is None:
         config_dict["boundary_cache_dir"] = str(DEFAULT_BOUNDARY_CACHE_DIR)
     if config_dict.get("jax_compilation_cache_dir") is None:
@@ -345,6 +347,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fluid-count", type=int, default=60)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5)
+    parser.add_argument("--cpu-devices", type=int, default=None)
     parser.add_argument("--no-frames", action="store_true")
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
@@ -354,10 +357,14 @@ def parse_args() -> argparse.Namespace:
         parser.error("--steps must be positive")
     if args.save_every <= 0:
         parser.error("--save-every must be positive")
+    if args.cpu_devices is not None and args.cpu_devices <= 0:
+        parser.error("--cpu-devices must be positive")
     return args
 
 
 def run_verification(args: argparse.Namespace) -> None:
+    if args.cpu_devices is not None:
+        jax.config.update("jax_num_cpu_devices", int(args.cpu_devices))
     config, rigid_cube_spec, solver = make_solver(args)
     output_dir = Path(config.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

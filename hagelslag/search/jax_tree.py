@@ -124,6 +124,7 @@ class TreeNSearch:
         table: JaxCellTable,
         particle_cell_ids: jnp.ndarray,
         max_pairs: int,
+        active_count: int | None = None,
     ) -> JaxPairCandidates:
         return build_fluid_pair_neighbors_from_cell_stencil(
             self.grid,
@@ -132,6 +133,7 @@ class TreeNSearch:
             particle_cell_ids,
             self.support_radius,
             max_pairs,
+            active_count,
             strict_radius=False,
         )
 

@@ -23,21 +23,24 @@ def create_neighbor_search(config: DamBreakConfig) -> NeighborSearchBackend:
     raise ValueError(f"Unsupported neighbor_search_backend: {config.neighbor_search_backend}")
 
 
-@partial(jax.jit, static_argnames=("max_pairs",))
+@partial(jax.jit, static_argnames=("max_pairs", "active_count"))
 def build_fluid_neighbors(
     search: NeighborSearchBackend,
     positions: jax.Array,
     max_pairs: int,
+    active_count: int | None = None,
 ) -> tuple[jax.Array, JaxPairCandidates]:
     table = build_cell_table(
         search.grid,
         jnp.asarray(positions),
         search.grid.max_particles_per_cell,
+        active_count,
     )
     pairs = search.build_pair_neighbors(
         jnp.asarray(positions),
         table,
         table.cell_ids,
         max_pairs,
+        active_count,
     )
     return table.cell_ids, pairs

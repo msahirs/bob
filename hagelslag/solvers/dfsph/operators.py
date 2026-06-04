@@ -9,10 +9,18 @@ from .params import DFSPHParameters
 from ...search.jax_utils import scatter_pair_scalar, scatter_pair_vector
 
 
+def _active_mean(params: DFSPHParameters, values: jax.Array) -> jax.Array:
+    mask = params.particle_active_mask().astype(values.dtype)
+    total = jnp.sum(jnp.where(mask > 0.0, values, 0.0))
+    count = jnp.asarray(max(params.active_count, 1), dtype=values.dtype)
+    return total / count
+
+
 def compute_densities(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
     w0 = cubic_kernel_value(jnp.asarray(0.0, dtype=params.dtype), params.support_radius)
     rho = params.fluid_volume * (w0 + pre.fluid_kernel_sum) + pre.boundary_kernel_weighted_sum
-    return params.density0 * rho
+    active = params.particle_active_mask()
+    return jnp.where(active, params.density0 * rho, params.density0)
 
 
 def compute_factors(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
@@ -28,7 +36,7 @@ def compute_density_change(params: DFSPHParameters, pre: NeighborState, velociti
     change = scatter_pair_scalar(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, contrib, contrib)
     change += jnp.sum(velocities * pre.boundary_grad_sum, axis=1)
     change -= pre.boundary_velocity_grad_sum
-    return change
+    return jnp.where(params.particle_active_mask(), change, 0.0)
 
 
 def compute_pressure_accel(params: DFSPHParameters, pre: NeighborState, pressure_rho2: jax.Array) -> jax.Array:
@@ -36,7 +44,7 @@ def compute_pressure_accel(params: DFSPHParameters, pre: NeighborState, pressure
     pair_accel = coeff[:, None] * pre.fluid_volume_gradients
     accel = scatter_pair_vector(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, pair_accel, -pair_accel)
     accel -= pressure_rho2[:, None] * pre.boundary_grad_sum
-    return accel
+    return jnp.where(params.particle_active_mask()[:, None], accel, 0.0)
 
 
 def compute_boundary_pressure_force_samples(
@@ -75,7 +83,7 @@ def divergence_solve(
     dt: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     density_change = jnp.maximum(compute_density_change(params, pre, velocities), 0.0)
-    valid = pre.total_neighbor_counts >= 20
+    valid = (pre.total_neighbor_counts >= 20) & params.particle_active_mask()
     density_change = jnp.where(valid, density_change, 0.0)
     factor = factors / dt
     warm_pressure = jnp.where(
@@ -103,7 +111,7 @@ def divergence_solve(
             pressure_now - params.jacobi_omega * (-density_change - aij_pj) * factor,
             0.0,
         )
-        avg_error = jnp.mean(-params.density0 * residual)
+        avg_error = _active_mean(params, -params.density0 * residual)
         return iterations + 1, next_pressure, avg_error
 
     iterations, pressure, avg_error = jax.lax.while_loop(
@@ -114,7 +122,7 @@ def divergence_solve(
     pressure_accel = compute_pressure_accel(params, pre, pressure)
     velocities = velocities + dt * pressure_accel
     pressure_rho2_v = jnp.where(params.enable_divergence_warmstart & valid, pressure * dt, 0.0)
-    initial_error = jnp.mean(params.density0 * density_change)
+    initial_error = _active_mean(params, params.density0 * density_change)
     actual_error = jnp.where(iterations > 0, avg_error, initial_error)
     residual = actual_error
     return velocities, pressure_accel, pressure, pressure_rho2_v, iterations, residual, actual_error
@@ -156,7 +164,7 @@ def pressure_solve(
             pressure_now - params.jacobi_omega * (1.0 - density_adv - aij_pj) * factor,
             0.0,
         )
-        avg_error = jnp.mean(-params.density0 * residual)
+        avg_error = _active_mean(params, -params.density0 * residual)
         return iterations + 1, next_pressure, avg_error
 
     iterations, pressure, avg_error = jax.lax.while_loop(
@@ -166,9 +174,9 @@ def pressure_solve(
     )
     pressure_accel = compute_pressure_accel(params, pre, pressure)
     velocities = velocities + dt * pressure_accel
-    compressed = density_adv > 1.0
+    compressed = (density_adv > 1.0) & params.particle_active_mask()
     pressure_rho2 = jnp.where(params.enable_pressure_warmstart & compressed, pressure * (dt * dt), 0.0)
-    initial_error = jnp.mean(jnp.maximum(density_adv - 1.0, 0.0) * params.density0)
+    initial_error = _active_mean(params, jnp.maximum(density_adv - 1.0, 0.0) * params.density0)
     actual_error = jnp.where(iterations > 0, avg_error, initial_error)
     residual = actual_error
     return velocities, pressure_accel, pressure, pressure_rho2, density_adv, iterations, residual, actual_error

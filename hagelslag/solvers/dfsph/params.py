@@ -44,10 +44,22 @@ class DFSPHParameters:
     use_bender_boundary: bool
     max_fluid_pairs: int
     max_boundary_pairs: int
+    active_particle_count: int | None = None
 
     @property
     def grid(self) -> JaxSearchGrid:
         return self.neighbor_search.grid
+
+    @property
+    def active_count(self) -> int:
+        return self.particle_count if self.active_particle_count is None else int(self.active_particle_count)
+
+    @property
+    def has_inactive_padding(self) -> bool:
+        return self.active_count != self.particle_count
+
+    def particle_active_mask(self) -> jax.Array:
+        return jnp.arange(self.particle_count, dtype=jnp.int32) < jnp.asarray(self.active_count, dtype=jnp.int32)
 
     def with_bender(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> "DFSPHParameters":
         return replace(self, bender=bender)
@@ -87,6 +99,7 @@ class DFSPHParameters:
                 self.use_bender_boundary,
                 self.max_fluid_pairs,
                 self.max_boundary_pairs,
+                self.active_particle_count,
             ),
         )
 
@@ -121,6 +134,7 @@ class DFSPHParameters:
             use_bender_boundary,
             max_fluid_pairs,
             max_boundary_pairs,
+            active_particle_count,
         ) = aux_data
         return cls(
             neighbor_search=neighbor_search,
@@ -153,4 +167,5 @@ class DFSPHParameters:
             use_bender_boundary=use_bender_boundary,
             max_fluid_pairs=max_fluid_pairs,
             max_boundary_pairs=max_boundary_pairs,
+            active_particle_count=active_particle_count,
         )

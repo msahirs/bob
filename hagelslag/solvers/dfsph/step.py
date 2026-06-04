@@ -4,6 +4,7 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+from jax.sharding import PartitionSpec as P
 
 from ...boundaries.rigid_dynamics import (
     apply_bender_no_slip_constraints,
@@ -49,6 +50,7 @@ def _step_core(
 ) -> tuple[jax.Array, ...]:
     if params.use_bender_boundary and has_dynamic_bender_body(bender):
         params = params.with_bender(bender)
+    active = params.particle_active_mask()
     gravity = jnp.asarray(params.gravity, dtype=params.dtype)
     neighbors = precompute_neighbors(params, positions)
     densities = compute_densities(params, neighbors)
@@ -64,6 +66,7 @@ def _step_core(
     )
 
     accel = jnp.broadcast_to(gravity[None, :], velocities.shape)
+    accel = jnp.where(active[:, None], accel, 0.0)
     viscosity_accel, viscosity_force_points, viscosity_forces, viscosity_body_id = compute_standard_viscosity_acceleration_and_boundary_forces(
         params,
         neighbors,
@@ -72,8 +75,10 @@ def _step_core(
         densities,
     )
     accel = accel + viscosity_accel
+    accel = jnp.where(active[:, None], accel, 0.0)
     dt_next = update_time_step_size_cfl(params, velocities, accel, dt)
     velocities = velocities + dt * accel
+    velocities = jnp.where(active[:, None], velocities, 0.0)
 
     velocities, pressure_accel, pressure, pressure_rho2, density_adv, pressure_iter, pressure_residual, pressure_actual = pressure_solve(
         params,
@@ -84,6 +89,7 @@ def _step_core(
         pressure_rho2,
         dt,
     )
+    velocities = jnp.where(active[:, None], velocities, 0.0)
     if params.use_bender_boundary:
         div_points, div_forces, div_body_id = compute_boundary_pressure_force_samples(
             params,
@@ -99,7 +105,15 @@ def _step_core(
         params = params.with_bender(bender)
         velocities, bender = apply_bender_no_slip_constraints(params, bender, neighbors, positions, velocities)
         bender = integrate_bender_rigid_bodies(params, bender, dt)
-    positions = positions + dt * velocities
+    positions = jnp.where(active[:, None], positions + dt * velocities, positions)
+    positions = jax.lax.with_sharding_constraint(positions, P("particle", None))
+    velocities = jax.lax.with_sharding_constraint(velocities, P("particle", None))
+    densities = jax.lax.with_sharding_constraint(densities, P("particle"))
+    pressure_rho2 = jax.lax.with_sharding_constraint(pressure_rho2, P("particle"))
+    pressure_rho2_v = jax.lax.with_sharding_constraint(pressure_rho2_v, P("particle"))
+    density_adv = jax.lax.with_sharding_constraint(density_adv, P("particle"))
+    factors = jax.lax.with_sharding_constraint(factors, P("particle"))
+    pressure_accel = jax.lax.with_sharding_constraint(pressure_accel, P("particle", None))
     max_velocity = jnp.sqrt(jnp.max(jnp.sum(velocities * velocities, axis=1)))
     return (
         positions,
