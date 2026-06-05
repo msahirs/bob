@@ -752,9 +752,9 @@ def scatter_owner_vector(owner_count: int, owner: jax.Array, values: jax.Array) 
 
 @partial(jax.jit, static_argnames=("owner_count",))
 def scatter_pair_scalar(owner_count: int, i: jax.Array, j: jax.Array, values_i: jax.Array, values_j: jax.Array) -> jax.Array:
-    return jnp.zeros(owner_count, dtype=values_i.dtype).at[i].add(values_i).at[j].add(values_j)
+    return jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros(owner_count, dtype=values_j.dtype).at[j].add(values_j)
 
 
 @partial(jax.jit, static_argnames=("owner_count",))
 def scatter_pair_vector(owner_count: int, i: jax.Array, j: jax.Array, values_i: jax.Array, values_j: jax.Array) -> jax.Array:
-    return jnp.zeros((owner_count, values_i.shape[-1]), dtype=values_i.dtype).at[i].add(values_i).at[j].add(values_j)
+    return jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros((owner_count, values_j.shape[-1]), dtype=values_j.dtype).at[j].add(values_j)

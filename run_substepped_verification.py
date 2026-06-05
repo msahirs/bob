@@ -257,7 +257,10 @@ def make_solver(args: argparse.Namespace):
 
 
 def advance_verification_case(solver, steps: int, save_every: int, checkpoint_callback=None):
-    save_steps = sorted({1, steps, *range(save_every, steps + 1, save_every)})
+    if checkpoint_callback is None:
+        save_steps = [steps]
+    else:
+        save_steps = sorted({1, steps, *range(save_every, steps + 1, save_every)})
     completed_steps = 0
     final_state = None
 
@@ -349,6 +352,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save-every", type=int, default=5)
     parser.add_argument("--cpu-devices", type=int, default=None)
     parser.add_argument("--no-frames", action="store_true")
+    parser.add_argument("--no-snapshots", action="store_true")
     parser.add_argument("--profile", action="store_true")
     args = parser.parse_args()
     if args.fluid_count <= 0:
@@ -384,18 +388,21 @@ def run_verification(args: argparse.Namespace) -> None:
     print(f"cpu_devices={devices}")
     print(f"profiling={'full_cprofile' if args.profile else 'off'}")
     print(f"save_frames={'no' if args.no_frames else 'yes'}")
+    print(f"save_snapshots={'no' if args.no_snapshots else 'yes'}")
 
     print(f"Starting simulation with {args.steps} steps, saving every {args.save_every} frames...")
-    def checkpoint_callback(step: int, state) -> None:
-        save_checkpoint(
-            output_dir,
-            step,
-            state,
-            solver._params.bender,
-            config,
-            rigid_cube_spec,
-            not args.no_frames,
-        )
+    checkpoint_callback = None
+    if not args.no_snapshots:
+        def checkpoint_callback(step: int, state) -> None:
+            save_checkpoint(
+                output_dir,
+                step,
+                state,
+                solver._params.bender,
+                config,
+                rigid_cube_spec,
+                not args.no_frames,
+            )
 
     if args.profile:
         _, elapsed_s, profile_txt = run_profiled_advance(args, solver, output_dir, checkpoint_callback)

@@ -112,75 +112,83 @@ def apply_bender_no_slip_constraints(
         rb = body.rigid_body
         if not rb.dynamic:
             return body, velocities_now, jnp.asarray(0.0, dtype=velocities_now.dtype)
-        owner = pre.boundary_owner
-        local_positions = rb.world_to_local(positions[owner])
-        distance, normal_local = query_bender_box_signed_distance_and_normal(body, local_positions)
-        normal = rb.rotate_local_to_world(normal_local)
-        sample_positions = positions[owner] - distance[:, None] * normal
-        t1, t2 = _orthogonal_vectors(normal)
-        valid = pre.boundary_valid & (pre.boundary_body_id == body_index) & (distance > 1.0e-8)
-        inv_body_mass = jnp.where(rb.dynamic, 1.0 / jnp.maximum(rb.mass, 1.0e-12), 0.0)
-        inertia_inverse = rb.world_inertia_inverse()
-        if isinstance(bender, Bender2019BoundarySet):
-            pair_indices = body_index * params.particle_count + jnp.arange(params.particle_count, dtype=jnp.int32)
-        else:
-            pair_indices = jnp.arange(owner.shape[0], dtype=jnp.int32)
+        body_pair_valid = pre.boundary_valid & (pre.boundary_body_id == body_index)
 
-        def solve_pair(carry: tuple[jax.Array, jax.Array, jax.Array], pair_index: jax.Array):
-            velocity, angular_velocity, velocities_current = carry
-            particle = owner[pair_index]
-            sample_position = sample_positions[pair_index]
-            rel = sample_position - rb.position
-            point_velocity = velocity + jnp.cross(angular_velocity, rel)
-            relative_velocity = velocities_current[particle] - point_velocity
-            rhs1 = -jnp.dot(relative_velocity, t1[pair_index])
-            rhs2 = -jnp.dot(relative_velocity, t2[pair_index])
+        def solve_active_body(_: None):
+            owner = pre.boundary_owner
+            local_positions = rb.world_to_local(positions[owner])
+            distance, normal_local = query_bender_box_signed_distance_and_normal(body, local_positions)
+            normal = rb.rotate_local_to_world(normal_local)
+            sample_positions = positions[owner] - distance[:, None] * normal
+            t1, t2 = _orthogonal_vectors(normal)
+            valid = body_pair_valid & (distance > 1.0e-8)
+            inv_body_mass = jnp.where(rb.dynamic, 1.0 / jnp.maximum(rb.mass, 1.0e-12), 0.0)
+            inertia_inverse = rb.world_inertia_inverse()
+            if isinstance(bender, Bender2019BoundarySet):
+                pair_indices = body_index * params.particle_count + jnp.arange(params.particle_count, dtype=jnp.int32)
+            else:
+                pair_indices = jnp.arange(owner.shape[0], dtype=jnp.int32)
 
-            k_t1 = _relative_velocity_delta_from_fluid_impulse(
-                rel[None, :],
-                t1[pair_index][None, :],
-                fluid_inv_mass,
-                inv_body_mass,
-                inertia_inverse,
+            def solve_pair(carry: tuple[jax.Array, jax.Array, jax.Array], pair_index: jax.Array):
+                velocity, angular_velocity, velocities_current = carry
+                particle = owner[pair_index]
+                sample_position = sample_positions[pair_index]
+                rel = sample_position - rb.position
+                point_velocity = velocity + jnp.cross(angular_velocity, rel)
+                relative_velocity = velocities_current[particle] - point_velocity
+                rhs1 = -jnp.dot(relative_velocity, t1[pair_index])
+                rhs2 = -jnp.dot(relative_velocity, t2[pair_index])
+
+                k_t1 = _relative_velocity_delta_from_fluid_impulse(
+                    rel[None, :],
+                    t1[pair_index][None, :],
+                    fluid_inv_mass,
+                    inv_body_mass,
+                    inertia_inverse,
+                )[0]
+                k_t2 = _relative_velocity_delta_from_fluid_impulse(
+                    rel[None, :],
+                    t2[pair_index][None, :],
+                    fluid_inv_mass,
+                    inv_body_mass,
+                    inertia_inverse,
+                )[0]
+                k11 = jnp.dot(t1[pair_index], k_t1)
+                k12 = jnp.dot(t1[pair_index], k_t2)
+                k21 = jnp.dot(t2[pair_index], k_t1)
+                k22 = jnp.dot(t2[pair_index], k_t2)
+                determinant = k11 * k22 - k12 * k21
+                active = valid[pair_index]
+                determinant = jnp.where(active, determinant, 1.0)
+                lambda1 = (rhs1 * k22 - k12 * rhs2) / determinant
+                lambda2 = (k11 * rhs2 - rhs1 * k21) / determinant
+                impulse = lambda1 * t1[pair_index] + lambda2 * t2[pair_index]
+                impulse = jnp.where(active, impulse, jnp.zeros(3, dtype=velocities_current.dtype))
+                rigid_impulse = -impulse
+                velocities_current = velocities_current.at[particle].add(fluid_inv_mass * impulse)
+                velocity = velocity + inv_body_mass * rigid_impulse
+                angular_velocity = angular_velocity + inertia_inverse @ jnp.cross(rel, rigid_impulse)
+                return (velocity, angular_velocity, velocities_current), None
+
+            velocity, angular_velocity, solved_velocities = jax.lax.scan(
+                solve_pair,
+                (rb.velocity, rb.angular_velocity, velocities_now),
+                pair_indices,
             )[0]
-            k_t2 = _relative_velocity_delta_from_fluid_impulse(
-                rel[None, :],
-                t2[pair_index][None, :],
-                fluid_inv_mass,
-                inv_body_mass,
-                inertia_inverse,
-            )[0]
-            k11 = jnp.dot(t1[pair_index], k_t1)
-            k12 = jnp.dot(t1[pair_index], k_t2)
-            k21 = jnp.dot(t2[pair_index], k_t1)
-            k22 = jnp.dot(t2[pair_index], k_t2)
-            determinant = k11 * k22 - k12 * k21
-            active = valid[pair_index]
-            determinant = jnp.where(active, determinant, 1.0)
-            lambda1 = (rhs1 * k22 - k12 * rhs2) / determinant
-            lambda2 = (k11 * rhs2 - rhs1 * k21) / determinant
-            impulse = lambda1 * t1[pair_index] + lambda2 * t2[pair_index]
-            impulse = jnp.where(active, impulse, jnp.zeros(3, dtype=velocities_current.dtype))
-            rigid_impulse = -impulse
-            velocities_current = velocities_current.at[particle].add(fluid_inv_mass * impulse)
-            velocity = velocity + inv_body_mass * rigid_impulse
-            angular_velocity = angular_velocity + inertia_inverse @ jnp.cross(rel, rigid_impulse)
-            return (velocity, angular_velocity, velocities_current), None
+            solved_rb = rb.with_kinematics(velocity=velocity, angular_velocity=angular_velocity)
+            pair_particles = owner[pair_indices]
+            pair_rel = sample_positions[pair_indices] - solved_rb.position
+            contact_velocity = velocity + jnp.cross(angular_velocity, pair_rel)
+            relative_velocity = solved_velocities[pair_particles] - contact_velocity
+            tangential_velocity = relative_velocity - jnp.sum(relative_velocity * normal[pair_indices], axis=1, keepdims=True) * normal[pair_indices]
+            tangential_speed_sq = jnp.sum(tangential_velocity * tangential_velocity, axis=1)
+            residual = jnp.sqrt(jnp.max(jnp.where(valid[pair_indices], tangential_speed_sq, 0.0)))
+            return body.with_rigid_body(solved_rb), solved_velocities, residual
 
-        velocity, angular_velocity, velocities_now = jax.lax.scan(
-            solve_pair,
-            (rb.velocity, rb.angular_velocity, velocities_now),
-            pair_indices,
-        )[0]
-        rb = rb.with_kinematics(velocity=velocity, angular_velocity=angular_velocity)
-        pair_particles = owner[pair_indices]
-        pair_rel = sample_positions[pair_indices] - rb.position
-        contact_velocity = velocity + jnp.cross(angular_velocity, pair_rel)
-        relative_velocity = velocities_now[pair_particles] - contact_velocity
-        tangential_velocity = relative_velocity - jnp.sum(relative_velocity * normal[pair_indices], axis=1, keepdims=True) * normal[pair_indices]
-        tangential_speed_sq = jnp.sum(tangential_velocity * tangential_velocity, axis=1)
-        residual = jnp.sqrt(jnp.max(jnp.where(valid[pair_indices], tangential_speed_sq, 0.0)))
-        return body.with_rigid_body(rb), velocities_now, residual
+        def skip_inactive_body(_: None):
+            return body, velocities_now, jnp.asarray(0.0, dtype=velocities_now.dtype)
+
+        return jax.lax.cond(jnp.any(body_pair_valid), solve_active_body, skip_inactive_body, None)
 
     def solve_iteration(state):
         bodies_now, velocities_now = state

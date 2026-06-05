@@ -8,7 +8,7 @@ import jax.numpy as jnp
 
 from ...boundaries.factory import create_boundary_model
 from ...boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
-from ...boundaries.jax_interface import BoundaryParticleData
+from ...boundaries.jax_interface import BoundaryParticleData, prepare_boundary_pairs
 from ...geometry.fluid_block import make_fluid_block
 from ...runtime.config import DamBreakConfig
 from ...runtime.jax_execution import JaxExecution, configure_compilation_cache
@@ -94,14 +94,14 @@ class DFSPH:
         )
         probed_pairs = max(1, int(probe_valid_count) + int(probe_overflow))
         if int(probe_overflow) == 0:
-            safety_margin = max(8192, probed_pairs // 8)
+            safety_margin = max(8192, probed_pairs // 64)
             max_fluid_pairs = probed_pairs + safety_margin
         else:
-            safety_margin = max(8192, tentative_max_fluid_pairs // 4, probed_pairs // 4)
+            safety_margin = max(8192, tentative_max_fluid_pairs // 16, probed_pairs // 16)
             max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs) + safety_margin
         max_fluid_pairs = self._round_up_to_multiple(max_fluid_pairs, max(int(self.execution.mesh.size), 1))
         max_boundary_pairs = (
-            max(1, self.active_particle_count * self._bender_body_count(bender))
+            self._probe_bender_boundary_capacity(bender)
             if use_bender
             else max(1, self.active_particle_count * int(self.config.boundary_max_pairs_per_particle))
         )
@@ -218,10 +218,43 @@ class DFSPH:
     def _bender_body_count(bender: object) -> int:
         return len(getattr(bender, "bodies", (bender,))) if bender is not None else 0
 
+    def _probe_bender_boundary_capacity(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> int:
+        if bender is None:
+            return 1
+        full_capacity = max(1, self.active_particle_count * self._bender_body_count(bender))
+        boundary = prepare_boundary_pairs(
+            particle_count=self.particle_capacity,
+            active_particle_count=self.active_particle_count,
+            grid=self.grid,
+            bender=bender,
+            boundary_particles=self._params.boundary_particles if hasattr(self, "_params") else BoundaryParticleData(
+                positions=self.boundary_positions,
+                volumes=self.boundary_volumes,
+                table=None,
+                has_particles=False,
+            ),
+            particle_cell_ids=jnp.zeros(self.particle_capacity, dtype=jnp.int32),
+            positions=self._positions,
+            support_radius=float(self.config.support_radius),
+            max_boundary_pairs=full_capacity,
+        )
+        valid_count, overflow_count = jax.device_get(
+            (
+                jnp.sum(boundary[2].astype(jnp.int32)),
+                boundary[6],
+            )
+        )
+        used = max(1, int(valid_count) + int(overflow_count))
+        margin = max(8192, used // 4)
+        return min(full_capacity, used + margin)
+
     def _set_bender_runtime(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> None:
         max_boundary_pairs = self._params.max_boundary_pairs
         if self._params.use_bender_boundary:
-            max_boundary_pairs = max(1, self.active_particle_count * self._bender_body_count(bender))
+            current_body_count = self._bender_body_count(self._params.bender)
+            next_body_count = self._bender_body_count(bender)
+            if next_body_count != current_body_count:
+                max_boundary_pairs = self._probe_bender_boundary_capacity(bender)
             max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, max(int(self.execution.mesh.size), 1))
         rebuild_step = max_boundary_pairs != self._params.max_boundary_pairs
         self._params = replace(self._params.with_bender(bender), max_boundary_pairs=max_boundary_pairs)

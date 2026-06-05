@@ -6,6 +6,7 @@ import jax
 import jax.numpy as jnp
 from jax.sharding import PartitionSpec as P
 
+from ...boundaries.bender2019 import Bender2019BoundarySet
 from ...boundaries.rigid_dynamics import (
     apply_bender_no_slip_constraints,
     apply_bender_rigid_body_forces,
@@ -16,6 +17,30 @@ from ...viscosity.standard import compute_standard_viscosity_acceleration_and_bo
 from .neighbors import NeighborState, precompute_neighbors
 from .operators import compute_boundary_pressure_force_samples, compute_densities, compute_factors, divergence_solve, pressure_solve
 from .params import DFSPHParameters
+
+
+def _dynamic_bender_pair_mask(bender, neighbors: NeighborState) -> jax.Array:
+    if not isinstance(bender, Bender2019BoundarySet):
+        return neighbors.boundary_valid
+
+    mask = jnp.zeros_like(neighbors.boundary_valid)
+    for body_index, body in enumerate(bender.bodies):
+        if body.rigid_body.dynamic:
+            mask = mask | (neighbors.boundary_body_id == body_index)
+    return neighbors.boundary_valid & mask
+
+
+def _apply_bender_gravity(bender, gravity: jax.Array, dt: jax.Array):
+    if not isinstance(bender, Bender2019BoundarySet):
+        rb = bender.rigid_body.add_force(bender.rigid_body.mass * gravity, dt)
+        return bender.with_rigid_body(rb)
+
+    updated_bodies = list(bender.bodies)
+    for body_index, body in enumerate(bender.bodies):
+        if body.rigid_body.dynamic:
+            rb = body.rigid_body.add_force(body.rigid_body.mass * gravity, dt)
+            updated_bodies[body_index] = body.with_rigid_body(rb)
+    return Bender2019BoundarySet(tuple(updated_bodies))
 
 
 def update_time_step_size_cfl(
@@ -91,19 +116,35 @@ def _step_core(
     )
     velocities = jnp.where(active[:, None], velocities, 0.0)
     if params.use_bender_boundary:
-        div_points, div_forces, div_body_id = compute_boundary_pressure_force_samples(
-            params,
-            divergence_neighbors,
-            positions,
-            divergence_pressure,
-        )
-        pressure_points, pressure_forces, pressure_body_id = compute_boundary_pressure_force_samples(params, neighbors, positions, pressure)
-        force_points = jnp.concatenate((div_points, viscosity_force_points, pressure_points), axis=0)
-        forces = jnp.concatenate((div_forces, viscosity_forces, pressure_forces), axis=0)
-        force_body_id = jnp.concatenate((div_body_id, viscosity_body_id, pressure_body_id), axis=0)
-        bender = apply_bender_rigid_body_forces(bender, force_points, forces, force_body_id, gravity, dt)
+        dynamic_pair_mask = _dynamic_bender_pair_mask(bender, neighbors)
+
+        def apply_contacting_bender(_: None):
+            div_points, div_forces, div_body_id = compute_boundary_pressure_force_samples(
+                params,
+                divergence_neighbors,
+                positions,
+                divergence_pressure,
+            )
+            pressure_points, pressure_forces, pressure_body_id = compute_boundary_pressure_force_samples(params, neighbors, positions, pressure)
+            force_points = jnp.concatenate((div_points, viscosity_force_points, pressure_points), axis=0)
+            forces = jnp.concatenate((div_forces, viscosity_forces, pressure_forces), axis=0)
+            force_body_id = jnp.concatenate((div_body_id, viscosity_body_id, pressure_body_id), axis=0)
+            updated_bender = apply_bender_rigid_body_forces(bender, force_points, forces, force_body_id, gravity, dt)
+            updated_params = params.with_bender(updated_bender)
+            updated_velocities, updated_bender = apply_bender_no_slip_constraints(
+                updated_params,
+                updated_bender,
+                neighbors,
+                positions,
+                velocities,
+            )
+            return updated_velocities, updated_bender
+
+        def apply_free_bender(_: None):
+            return velocities, _apply_bender_gravity(bender, gravity, dt)
+
+        velocities, bender = jax.lax.cond(jnp.any(dynamic_pair_mask), apply_contacting_bender, apply_free_bender, None)
         params = params.with_bender(bender)
-        velocities, bender = apply_bender_no_slip_constraints(params, bender, neighbors, positions, velocities)
         bender = integrate_bender_rigid_bodies(params, bender, dt)
     positions = jnp.where(active[:, None], positions + dt * velocities, positions)
     
@@ -194,7 +235,7 @@ def _run_steps_fn(
         ) = carry
         return _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
 
-    return jax.lax.fori_loop(0, steps, body, init, unroll=min(steps, 5))
+    return jax.lax.fori_loop(0, steps, body, init, unroll=1)
 
 
 def make_precompute_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
