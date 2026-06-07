@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from ..runtime.config import DamBreakConfig
 from .jax_utils import (
     JaxCellTable,
-    JaxPairCandidates,
+    JaxFluidPairCandidates,
     JaxSearchGrid,
     build_fluid_pair_neighbors_from_cell_stencil,
     lattice_cell_capacity,
@@ -56,7 +56,7 @@ class CompactNSearch:
         particle_cell_ids: jnp.ndarray,
         max_pairs: int,
         active_count: int | None = None,
-    ) -> JaxPairCandidates:
+    ) -> JaxFluidPairCandidates:
         return build_fluid_pair_neighbors_from_cell_stencil(
             self.grid,
             positions,

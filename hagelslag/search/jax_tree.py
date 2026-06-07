@@ -10,7 +10,7 @@ from ..runtime.config import DamBreakConfig
 from .jax_utils import (
     JaxCellOccupancy,
     JaxCellTable,
-    JaxPairCandidates,
+    JaxFluidPairCandidates,
     JaxSearchGrid,
     build_fluid_pair_neighbors_from_cell_stencil,
     ceil_positive,
@@ -125,7 +125,7 @@ class TreeNSearch:
         particle_cell_ids: jnp.ndarray,
         max_pairs: int,
         active_count: int | None = None,
-    ) -> JaxPairCandidates:
+    ) -> JaxFluidPairCandidates:
         return build_fluid_pair_neighbors_from_cell_stencil(
             self.grid,
             positions,

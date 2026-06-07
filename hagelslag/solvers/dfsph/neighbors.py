@@ -85,8 +85,8 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
     fluid_pair_i, fluid_pair_j = safe_candidate_indices(fluid_pairs)
     fluid_valid = fluid_pairs.valid
     fluid_mask = fluid_valid.astype(params.dtype)
-    fluid_displacements = positions[fluid_pair_i] - positions[fluid_pair_j]
-    fluid_dist2 = jnp.sum(fluid_displacements * fluid_displacements, axis=1)
+    fluid_displacements = fluid_pairs.displacements
+    fluid_dist2 = fluid_pairs.dist2
     fluid_gradients, fluid_kernel_values = cubic_kernel_gradient_and_value(
         fluid_displacements,
         params.support_radius,

@@ -245,6 +245,39 @@ class JaxPairCandidates:
         return cls(i=children[0], j=children[1], valid=children[2], overflow_count=children[3])
 
 
+@jax.tree_util.register_pytree_node_class
+@dataclass(frozen=True, slots=True)
+class JaxFluidPairCandidates:
+    i: jnp.ndarray
+    j: jnp.ndarray
+    valid: jnp.ndarray
+    displacements: jnp.ndarray
+    dist2: jnp.ndarray
+    overflow_count: jnp.ndarray
+
+    def tree_flatten(self) -> tuple[tuple[jax.Array, ...], None]:
+        return (
+            self.i,
+            self.j,
+            self.valid,
+            self.displacements,
+            self.dist2,
+            self.overflow_count,
+        ), None
+
+    @classmethod
+    def tree_unflatten(cls, aux_data: None, children: tuple[jax.Array, ...]) -> "JaxFluidPairCandidates":
+        del aux_data
+        return cls(
+            i=children[0],
+            j=children[1],
+            valid=children[2],
+            displacements=children[3],
+            dist2=children[4],
+            overflow_count=children[5],
+        )
+
+
 def build_neighbor_offsets(
     cell_radius: int,
     strides: tuple[int, int, int],
@@ -483,7 +516,7 @@ def _pair_candidates_from_cell_offsets(
     neighbor_cell_offsets: jnp.ndarray,
     *,
     unique_self_cell_pairs: bool,
-) -> JaxPairCandidates:
+) -> JaxFluidPairCandidates:
     owner_count = owner_cell_ids.shape[0]
     if owner_count == 0:
         empty = jnp.zeros(0, dtype=jnp.int32)
@@ -519,7 +552,7 @@ def build_fluid_pair_candidates_for_particles(
     grid: JaxSearchGrid,
     table: JaxCellTable,
     particle_cell_ids: jnp.ndarray,
-) -> JaxPairCandidates:
+) -> JaxFluidPairCandidates:
     return _pair_candidates_from_cell_offsets(
         grid,
         table,
@@ -582,10 +615,12 @@ def _build_fluid_pair_neighbors_for_owner_block(
 ) -> JaxPairCandidates:
     owner_count = owner_ids.shape[0]
     if owner_count == 0:
-        return JaxPairCandidates(
+        return JaxFluidPairCandidates(
             i=jnp.zeros(max_pairs_per_block, dtype=jnp.int32),
             j=jnp.zeros(max_pairs_per_block, dtype=jnp.int32),
             valid=jnp.zeros(max_pairs_per_block, dtype=bool),
+            displacements=jnp.zeros((max_pairs_per_block, positions.shape[-1]), dtype=positions.dtype),
+            dist2=jnp.zeros(max_pairs_per_block, dtype=positions.dtype),
             overflow_count=table.overflow_count,
         )
 
@@ -622,10 +657,14 @@ def _build_fluid_pair_neighbors_for_owner_block(
     owner_local = packed_candidate_idx // (offset_count * slot_count)
     owner = owner_ids[owner_local]
     neighbor = particles.reshape(-1)[packed_candidate_idx]
-    return JaxPairCandidates(
+    packed_displacements = displacements.reshape((-1, positions.shape[-1]))[packed_candidate_idx]
+    packed_dist2 = dist2.reshape(-1)[packed_candidate_idx]
+    return JaxFluidPairCandidates(
         i=jnp.where(valid, owner, 0).astype(jnp.int32),
         j=jnp.where(valid, neighbor, 0).astype(jnp.int32),
         valid=valid,
+        displacements=jnp.where(valid[:, None], packed_displacements, 0.0),
+        dist2=jnp.where(valid, packed_dist2, 0.0),
         overflow_count=overflow_count,
     )
 
@@ -645,10 +684,12 @@ def build_fluid_pair_neighbors_from_cell_stencil(
     particle_count = positions.shape[0]
     active_particle_count = particle_count if active_count is None else int(active_count)
     if active_particle_count == 0:
-        return JaxPairCandidates(
+        return JaxFluidPairCandidates(
             i=jnp.zeros(max_pairs, dtype=jnp.int32),
             j=jnp.zeros(max_pairs, dtype=jnp.int32),
             valid=jnp.zeros(max_pairs, dtype=bool),
+            displacements=jnp.zeros((max_pairs, positions.shape[-1]), dtype=positions.dtype),
+            dist2=jnp.zeros(max_pairs, dtype=positions.dtype),
             overflow_count=table.overflow_count,
         )
 
@@ -692,7 +733,7 @@ def build_fluid_pair_neighbors_from_cell_stencil(
 
     @jax.shard_map(
         in_specs=(P(), P(), P(), P("particle"), P("particle"), P("particle"), P()),
-        out_specs=JaxPairCandidates(P("particle"), P("particle"), P("particle"), P()),
+        out_specs=JaxFluidPairCandidates(P("particle"), P("particle"), P("particle"), P("particle", None), P("particle"), P()),
         axis_names={"particle"},
         check_vma=False,
     )
@@ -717,10 +758,12 @@ def build_fluid_pair_neighbors_from_cell_stencil(
             strict_radius=strict_radius,
         )
         local_pair_overflow = block_pairs.overflow_count - table.overflow_count
-        return JaxPairCandidates(
+        return JaxFluidPairCandidates(
             i=block_pairs.i,
             j=block_pairs.j,
             valid=block_pairs.valid,
+            displacements=block_pairs.displacements,
+            dist2=block_pairs.dist2,
             overflow_count=table.overflow_count + jax.lax.psum(local_pair_overflow, "particle"),
         )
 
@@ -733,10 +776,12 @@ def build_fluid_pair_neighbors_from_cell_stencil(
         owner_valid,
         jnp.asarray(support_radius, dtype=positions.dtype),
     )
-    return JaxPairCandidates(
+    return JaxFluidPairCandidates(
         i=sharded_pairs.i.reshape((pair_capacity,)),
         j=sharded_pairs.j.reshape((pair_capacity,)),
         valid=sharded_pairs.valid.reshape((pair_capacity,)),
+        displacements=sharded_pairs.displacements.reshape((pair_capacity, positions.shape[-1])),
+        dist2=sharded_pairs.dist2.reshape((pair_capacity,)),
         overflow_count=sharded_pairs.overflow_count,
     )
 

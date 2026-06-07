@@ -9,7 +9,7 @@ import jax.numpy as jnp
 from ..runtime.config import DamBreakConfig
 from .jax_compact import CompactNSearch
 from .jax_tree import TreeNSearch
-from .jax_utils import JaxCellTable, JaxPairCandidates, build_cell_table
+from .jax_utils import JaxCellTable, JaxFluidPairCandidates, build_cell_table
 
 NeighborSearchBackend = CompactNSearch | TreeNSearch
 
@@ -29,7 +29,7 @@ def build_fluid_neighbors(
     positions: jax.Array,
     max_pairs: int,
     active_count: int | None = None,
-) -> tuple[jax.Array, JaxPairCandidates]:
+) -> tuple[jax.Array, JaxFluidPairCandidates]:
     table = build_cell_table(
         search.grid,
         jnp.asarray(positions),
