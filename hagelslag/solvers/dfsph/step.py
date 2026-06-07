@@ -9,13 +9,16 @@ from jax.sharding import PartitionSpec as P
 from ...boundaries.bender2019 import Bender2019BoundarySet
 from ...boundaries.rigid_dynamics import (
     apply_bender_no_slip_constraints,
-    apply_bender_rigid_body_forces,
+    apply_bender_boundary_pressure_forces,
     has_dynamic_bender_body,
     integrate_bender_rigid_bodies,
 )
-from ...viscosity.standard import compute_standard_viscosity_acceleration_and_boundary_forces
+from ...viscosity.standard import (
+    compute_standard_viscosity_acceleration,
+    compute_standard_viscosity_acceleration_and_boundary_forces,
+)
 from .neighbors import NeighborState, precompute_neighbors
-from .operators import compute_boundary_pressure_force_samples, compute_densities, compute_factors, divergence_solve, pressure_solve
+from .operators import compute_densities, compute_factors, divergence_solve, pressure_solve
 from .params import DFSPHParameters
 
 
@@ -78,9 +81,8 @@ def _step_core(
     active = params.particle_active_mask()
     gravity = jnp.asarray(params.gravity, dtype=params.dtype)
     neighbors = precompute_neighbors(params, positions)
-    densities = compute_densities(params, neighbors)
+    densities = compute_densities(params, neighbors, active)
     factors = compute_factors(params, neighbors)
-    divergence_neighbors = neighbors
     velocities, _divergence_accel, divergence_pressure, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
         params,
         neighbors,
@@ -88,17 +90,22 @@ def _step_core(
         factors,
         pressure_rho2_v,
         dt,
+        active,
     )
 
     accel = jnp.broadcast_to(gravity[None, :], velocities.shape)
     accel = jnp.where(active[:, None], accel, 0.0)
-    viscosity_accel, viscosity_force_points, viscosity_forces, viscosity_body_id = compute_standard_viscosity_acceleration_and_boundary_forces(
-        params,
-        neighbors,
-        positions,
-        velocities,
-        densities,
-    )
+    if params.use_bender_boundary:
+        viscosity_accel = compute_standard_viscosity_acceleration(params, neighbors, positions, velocities, densities, active)
+    else:
+        viscosity_accel, _viscosity_force_points, _viscosity_forces, _viscosity_body_id = compute_standard_viscosity_acceleration_and_boundary_forces(
+            params,
+            neighbors,
+            positions,
+            velocities,
+            densities,
+            active,
+        )
     accel = accel + viscosity_accel
     accel = jnp.where(active[:, None], accel, 0.0)
     dt_next = update_time_step_size_cfl(params, velocities, accel, dt)
@@ -113,23 +120,23 @@ def _step_core(
         factors,
         pressure_rho2,
         dt,
+        active,
     )
     velocities = jnp.where(active[:, None], velocities, 0.0)
     if params.use_bender_boundary:
         dynamic_pair_mask = _dynamic_bender_pair_mask(bender, neighbors)
 
         def apply_contacting_bender(_: None):
-            div_points, div_forces, div_body_id = compute_boundary_pressure_force_samples(
+            updated_bender = apply_bender_boundary_pressure_forces(
                 params,
-                divergence_neighbors,
+                bender,
+                neighbors,
                 positions,
                 divergence_pressure,
+                pressure,
+                gravity,
+                dt,
             )
-            pressure_points, pressure_forces, pressure_body_id = compute_boundary_pressure_force_samples(params, neighbors, positions, pressure)
-            force_points = jnp.concatenate((div_points, viscosity_force_points, pressure_points), axis=0)
-            forces = jnp.concatenate((div_forces, viscosity_forces, pressure_forces), axis=0)
-            force_body_id = jnp.concatenate((div_body_id, viscosity_body_id, pressure_body_id), axis=0)
-            updated_bender = apply_bender_rigid_body_forces(bender, force_points, forces, force_body_id, gravity, dt)
             updated_params = params.with_bender(updated_bender)
             updated_velocities, updated_bender = apply_bender_no_slip_constraints(
                 updated_params,
@@ -196,17 +203,12 @@ def _run_steps_fn(
 ) -> tuple[jax.Array, ...]:
     zeros_scalar = jnp.asarray(0.0, dtype=params.dtype)
     zeros_int = jnp.asarray(0, dtype=jnp.int32)
-    zeros_vec = jnp.zeros_like(positions)
-    zeros_particle = jnp.zeros_like(densities)
     init = (
         positions,
         velocities,
         densities,
         pressure_rho2,
         pressure_rho2_v,
-        zeros_particle,
-        zeros_particle,
-        zeros_vec,
         dt,
         zeros_int,
         zeros_scalar,
@@ -226,14 +228,47 @@ def _run_steps_fn(
             densities,
             pressure_rho2,
             pressure_rho2_v,
-            _density_adv,
-            _factors,
-            _pressure_accel,
             dt,
             *_diagnostics,
             bender,
         ) = carry
-        return _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
+        (
+            positions,
+            velocities,
+            densities,
+            pressure_rho2,
+            pressure_rho2_v,
+            _density_adv,
+            _factors,
+            _pressure_accel,
+            dt_next,
+            pressure_iter,
+            pressure_residual,
+            pressure_actual,
+            div_iter,
+            div_residual,
+            div_actual,
+            max_velocity,
+            overflow_count,
+            bender,
+        ) = _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
+        return (
+            positions,
+            velocities,
+            densities,
+            pressure_rho2,
+            pressure_rho2_v,
+            dt_next,
+            pressure_iter,
+            pressure_residual,
+            pressure_actual,
+            div_iter,
+            div_residual,
+            div_actual,
+            max_velocity,
+            overflow_count,
+            bender,
+        )
 
     return jax.lax.fori_loop(0, steps, body, init, unroll=1)
 

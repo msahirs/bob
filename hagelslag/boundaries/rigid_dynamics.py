@@ -69,6 +69,41 @@ def apply_bender_rigid_body_forces(
     return Bender2019BoundarySet(tuple(updated_bodies))
 
 
+def apply_bender_boundary_pressure_forces(
+    params: DFSPHParameters,
+    bender,
+    pre: NeighborState,
+    positions: jax.Array,
+    divergence_pressure: jax.Array,
+    pressure: jax.Array,
+    gravity: jax.Array,
+    dt: jax.Array,
+):
+    owner = pre.boundary_owner
+    sample_positions = positions[owner] - pre.boundary_displacements
+    pressure_sum = divergence_pressure[owner] + pressure[owner]
+    pair_accel = -pressure_sum[:, None] * pre.boundary_volume_gradients
+    forces = -jnp.asarray(params.density0 * params.fluid_volume, dtype=params.dtype) * pair_accel
+    forces = jnp.where(pre.boundary_valid[:, None], forces, 0.0)
+
+    if not isinstance(bender, Bender2019BoundarySet):
+        rigid_body = bender.rigid_body.apply_forces_at(sample_positions, forces, dt)
+        rigid_body = rigid_body.add_force(rigid_body.mass * gravity, dt)
+        return bender.with_rigid_body(rigid_body)
+
+    updated_bodies = list(bender.bodies)
+    for index, body in enumerate(bender.bodies):
+        if not body.rigid_body.dynamic:
+            continue
+
+        body_forces = jnp.where((pre.boundary_body_id == index)[:, None], forces, 0.0)
+        rb = body.rigid_body.apply_forces_at(sample_positions, body_forces, dt)
+        rb = rb.add_force(rb.mass * gravity, dt)
+        updated_bodies[index] = body.with_rigid_body(rb)
+
+    return Bender2019BoundarySet(tuple(updated_bodies))
+
+
 def integrate_bender_rigid_bodies(
     params: DFSPHParameters,
     bender,

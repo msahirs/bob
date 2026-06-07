@@ -281,11 +281,13 @@ class DFSPH:
 
     def compute_density_change(self, velocities: jax.Array) -> jax.Array:
         padded_velocities = self._pad_particle_array(jnp.asarray(velocities, dtype=self.dtype), fill_value=0.0)
-        return self._trim_particles(compute_density_change(self._params, self._require_neighbors(), padded_velocities))
+        active = self._params.particle_active_mask()
+        return self._trim_particles(compute_density_change(self._params, self._require_neighbors(), padded_velocities, active))
 
     def compute_pressure_accel(self, pressure_rho2: jax.Array) -> jax.Array:
         padded_pressure = self._pad_particle_array(jnp.asarray(pressure_rho2, dtype=self.dtype), fill_value=0.0)
-        return self._trim_particles(compute_pressure_accel(self._params, self._require_neighbors(), padded_pressure))
+        active = self._params.particle_active_mask()
+        return self._trim_particles(compute_pressure_accel(self._params, self._require_neighbors(), padded_pressure, active))
 
     def compute_aij_pj(self, accel: jax.Array) -> jax.Array:
         padded_accel = self._pad_particle_array(jnp.asarray(accel, dtype=self.dtype), fill_value=0.0)
@@ -293,7 +295,8 @@ class DFSPH:
 
     def compute_pressure_accel_and_aij_pj(self, pressure_rho2: jax.Array) -> tuple[jax.Array, jax.Array]:
         padded_pressure = self._pad_particle_array(jnp.asarray(pressure_rho2, dtype=self.dtype), fill_value=0.0)
-        accel, aij = compute_pressure_accel_and_aij(self._params, self._require_neighbors(), padded_pressure)
+        active = self._params.particle_active_mask()
+        accel, aij = compute_pressure_accel_and_aij(self._params, self._require_neighbors(), padded_pressure, active)
         return self._trim_particles(accel), self._trim_particles(aij)
 
     def _divergence_solve(self) -> tuple[int, list[float], float]:
@@ -304,6 +307,7 @@ class DFSPH:
             self.simulation_data.factors,
             self.simulation_data.pressure_rho2_v,
             self.dt,
+            self._params.particle_active_mask(),
         )
         iterations_i, residual_f, actual_f = jax.device_get((iterations, residual, actual))
         return int(iterations_i), [float(residual_f)], float(actual_f)
@@ -326,6 +330,7 @@ class DFSPH:
             self.simulation_data.factors,
             self.simulation_data.pressure_rho2,
             self.dt,
+            self._params.particle_active_mask(),
         )
         iterations_i, residual_f, actual_f = jax.device_get((iterations, residual, actual))
         return int(iterations_i), [float(residual_f)], float(actual_f)
@@ -457,9 +462,6 @@ class DFSPH:
                 densities,
                 pressure_rho2,
                 pressure_rho2_v,
-                density_adv,
-                factors,
-                pressure_accel,
                 dt_next,
                 pressure_iter,
                 pressure_residual,
@@ -501,9 +503,6 @@ class DFSPH:
             self._densities = densities
             self.simulation_data.pressure_rho2 = pressure_rho2
             self.simulation_data.pressure_rho2_v = pressure_rho2_v
-            self.simulation_data.density_adv = density_adv
-            self.simulation_data.factors = factors
-            self.simulation_data.pressure_accel = pressure_accel
             self.dt = dt_next
             self._set_bender_runtime(bender)
             self._neighbor_state = None

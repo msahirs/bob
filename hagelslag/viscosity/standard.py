@@ -14,6 +14,7 @@ def compute_standard_viscosity_acceleration(
     positions: jax.Array,
     velocities: jax.Array,
     densities: jax.Array,
+    active: jax.Array | None = None,
 ) -> jax.Array:
     accel, _, _, _ = compute_standard_viscosity_acceleration_and_boundary_forces(
         params,
@@ -21,6 +22,7 @@ def compute_standard_viscosity_acceleration(
         positions,
         velocities,
         densities,
+        active,
     )
     return accel
 
@@ -31,7 +33,10 @@ def compute_standard_viscosity_acceleration_and_boundary_forces(
     positions: jax.Array,
     velocities: jax.Array,
     densities: jax.Array,
+    active: jax.Array | None = None,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    if active is None:
+        active = params.particle_active_mask()
     vel_diff = velocities[pre.fluid_pair_i] - velocities[pre.fluid_pair_j]
     vel_proj = jnp.sum(vel_diff * pre.fluid_displacements, axis=1)
     coeff_i = pre.fluid_visc_scales * vel_proj / jnp.maximum(densities[pre.fluid_pair_j], 1.0e-9)
@@ -39,7 +44,7 @@ def compute_standard_viscosity_acceleration_and_boundary_forces(
     pair_accel_i = coeff_i[:, None] * pre.fluid_volume_gradients
     pair_accel_j = -coeff_j[:, None] * pre.fluid_volume_gradients
     accel = scatter_pair_vector(params.particle_count, pre.fluid_pair_i, pre.fluid_pair_j, pair_accel_i, pair_accel_j)
-    accel = jnp.where(params.particle_active_mask()[:, None], accel, 0.0)
+    accel = jnp.where(active[:, None], accel, 0.0)
 
     if params.use_bender_boundary:
         del positions, velocities
@@ -60,4 +65,4 @@ def compute_standard_viscosity_acceleration_and_boundary_forces(
     sample_positions = positions[pre.boundary_owner] - pre.boundary_displacements
     sample_forces = -jnp.asarray(params.density0 * params.fluid_volume, dtype=params.dtype) * boundary_accel
     accel = accel.at[pre.boundary_owner].add(boundary_accel)
-    return jnp.where(params.particle_active_mask()[:, None], accel, 0.0), sample_positions, sample_forces, pre.boundary_body_id
+    return jnp.where(active[:, None], accel, 0.0), sample_positions, sample_forces, pre.boundary_body_id

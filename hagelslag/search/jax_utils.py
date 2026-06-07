@@ -398,7 +398,11 @@ def build_cell_table(
     coords, outside_grid = compute_cell_coords(grid, positions)
     cell_ids = coords @ grid.strides
     particle_active = jnp.arange(particle_count, dtype=jnp.int32) < jnp.asarray(active_particle_count, dtype=jnp.int32)
-    sortable_cell_ids = jnp.where(particle_active & ~outside_grid, cell_ids, grid.cell_count)
+    particle_valid = particle_active & ~outside_grid
+    sortable_cell_ids = jnp.where(particle_valid, cell_ids, grid.cell_count)
+    cell_counts = jnp.zeros(grid.cell_count, dtype=jnp.int32).at[
+        jnp.where(particle_valid, cell_ids, 0)
+    ].add(particle_valid.astype(jnp.int32))
     order = jnp.argsort(sortable_cell_ids, stable=True)
     sorted_cell_ids = sortable_cell_ids[order]
     sorted_active = sorted_cell_ids < grid.cell_count
@@ -417,8 +421,7 @@ def build_cell_table(
     active_starts = jnp.nonzero(new_cell, size=max_active_cells, fill_value=0)[0].astype(jnp.int32)
     active_valid = active_slot < active_count
     active_cell_ids = jnp.where(active_valid, sorted_cell_ids[active_starts], 0).astype(jnp.int32)
-    active_ends = jnp.searchsorted(sorted_cell_ids, active_cell_ids, side="right")
-    active_counts = jnp.where(active_valid, active_ends - active_starts, 0).astype(jnp.int32)
+    active_counts = jnp.where(active_valid, cell_counts[active_cell_ids], 0).astype(jnp.int32)
     overflow_count = jnp.maximum(active_counts - max_particles_per_cell, 0).sum() + jnp.sum((particle_active & outside_grid).astype(jnp.int32))
     dense_cell_rows = jnp.zeros(grid.cell_count, dtype=jnp.int32).at[active_cell_ids].add(
         jnp.where(active_valid, active_slot, 0),
@@ -427,8 +430,8 @@ def build_cell_table(
         jnp.where(active_valid, active_counts, 0),
     )
 
-    cell_start_for_particle = jnp.searchsorted(sorted_cell_ids, sorted_cell_ids, side="left")
-    local_slot = sorted_slots - cell_start_for_particle
+    group_start_for_sorted = jnp.maximum.accumulate(jnp.where(new_cell, sorted_slots, 0))
+    local_slot = sorted_slots - group_start_for_sorted
     active_row = jnp.cumsum(new_cell.astype(jnp.int32)) - 1
     keep = sorted_active & (local_slot < max_particles_per_cell)
     safe_row = jnp.minimum(active_row, max_active_cells - 1)
