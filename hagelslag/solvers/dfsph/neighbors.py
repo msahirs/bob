@@ -9,7 +9,7 @@ from ...boundaries.jax_interface import accumulate_boundary_contributions, prepa
 from ...search.jax_neighbors import build_fluid_neighbors
 from ...search.jax_utils import (
     safe_candidate_indices,
-    scatter_pair_scalar,
+    scatter_fluid_scalar_precompute_sums,
     scatter_pair_vector,
 )
 from ..kernels import cubic_kernel_gradient_and_value
@@ -101,12 +101,13 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         * (10.0 * params.viscosity * params.density0)
         / (fluid_dist2 + 0.01 * h2)
     )
-    fluid_kernel_sum = scatter_pair_scalar(
+    fluid_kernel_sum, fluid_volume_grad_sq_sum, fluid_counts_f = scatter_fluid_scalar_precompute_sums(
         params.particle_count,
         fluid_pair_i,
         fluid_pair_j,
         fluid_kernel_values,
-        fluid_kernel_values,
+        fluid_volume_grad_norm2,
+        fluid_mask,
     )
     fluid_volume_grad_sum = scatter_pair_vector(
         params.particle_count,
@@ -115,20 +116,7 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         fluid_volume_gradients,
         -fluid_volume_gradients,
     )
-    fluid_volume_grad_sq_sum = scatter_pair_scalar(
-        params.particle_count,
-        fluid_pair_i,
-        fluid_pair_j,
-        fluid_volume_grad_norm2,
-        fluid_volume_grad_norm2,
-    )
-    fluid_counts = scatter_pair_scalar(
-        params.particle_count,
-        fluid_pair_i,
-        fluid_pair_j,
-        fluid_mask,
-        fluid_mask,
-    ).astype(jnp.int32)
+    fluid_counts = fluid_counts_f.astype(jnp.int32)
 
     boundary = prepare_boundary_pairs(
         particle_count=params.particle_count,

@@ -806,3 +806,35 @@ def scatter_pair_scalar(owner_count: int, i: jax.Array, j: jax.Array, values_i: 
 @partial(jax.jit, static_argnames=("owner_count",))
 def scatter_pair_vector(owner_count: int, i: jax.Array, j: jax.Array, values_i: jax.Array, values_j: jax.Array) -> jax.Array:
     return jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros((owner_count, values_j.shape[-1]), dtype=values_j.dtype).at[j].add(values_j)
+
+
+@partial(jax.jit, static_argnames=("owner_count",))
+def scatter_fluid_scalar_precompute_sums(
+    owner_count: int,
+    i: jax.Array,
+    j: jax.Array,
+    kernel_values: jax.Array,
+    volume_grad_norm2: jax.Array,
+    mask: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    values_i = jnp.concatenate(
+        (
+            kernel_values[:, None],
+            volume_grad_norm2[:, None],
+            mask[:, None],
+        ),
+        axis=1,
+    )
+    values_j = jnp.concatenate(
+        (
+            kernel_values[:, None],
+            volume_grad_norm2[:, None],
+            mask[:, None],
+        ),
+        axis=1,
+    )
+    packed = jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros(
+        (owner_count, values_j.shape[-1]),
+        dtype=values_j.dtype,
+    ).at[j].add(values_j)
+    return packed[:, 0], packed[:, 1], packed[:, 2]
