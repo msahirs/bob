@@ -270,5 +270,7 @@ def build_adaptive_octree_leaves(search: TreeNSearch, table: JaxCellOccupancy, p
         jnp.array(0, dtype=jnp.int32),
     )
     _, _, leaf_bottom, leaf_top, leaf_valid, _, write_idx, leaf_count, overflow = jax.lax.while_loop(cond, body, init)
-    overflow = overflow + jnp.maximum(write_idx - max_nodes, 0) + jnp.maximum(leaf_count - max_nodes, 0)
+    zero_i = jnp.asarray(0, dtype=jnp.int32)
+    max_nodes_i = jnp.asarray(max_nodes, dtype=jnp.int32)
+    overflow = (overflow + jnp.maximum(write_idx - max_nodes_i, zero_i) + jnp.maximum(leaf_count - max_nodes_i, zero_i)).astype(jnp.int32)
     return JaxOctreeLeaves(bottom=leaf_bottom, top=leaf_top, valid=leaf_valid, overflow_count=overflow)

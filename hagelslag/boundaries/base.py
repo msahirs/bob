@@ -20,7 +20,7 @@ class BoundaryInteractionData:
 
 
 def _empty_boundary_interactions(particle_count: int, buffers: object) -> BoundaryInteractionData:
-    dtype = getattr(getattr(buffers, "boundary_displacements_buf", None), "dtype", jnp.float32)
+    dtype = getattr(getattr(buffers, "boundary_displacements_buf", None), "dtype", jnp.asarray(0.0).dtype)
     return BoundaryInteractionData(
         owner=jnp.empty(0, dtype=jnp.int32),
         ptr=jnp.zeros(particle_count + 1, dtype=jnp.int32),
@@ -50,11 +50,11 @@ class BoundaryModel(ABC):
 
     @property
     def sample_positions(self) -> jax.Array:
-        return jnp.empty((0, 3), dtype=jnp.float32)
+        return jnp.empty((0, 3), dtype=jnp.asarray(0.0).dtype)
 
     @property
     def sample_volumes(self) -> jax.Array:
-        return jnp.empty(0, dtype=jnp.float32)
+        return jnp.empty(0, dtype=jnp.asarray(0.0).dtype)
 
     def reset(self) -> None:
         return None

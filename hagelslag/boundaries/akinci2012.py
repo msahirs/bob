@@ -20,8 +20,8 @@ from .shell import make_boundary_shell
 class BoundaryModelAkinci2012(BoundaryModel):
     def __init__(self, config: DamBreakConfig) -> None:
         rigid_body = RigidBodyState.identity_box(
-            jnp.asarray(config.domain_min, dtype=jnp.float32),
-            jnp.asarray(config.domain_max, dtype=jnp.float32),
+            jnp.asarray(config.domain_min),
+            jnp.asarray(config.domain_max),
         )
         super().__init__(rigid_body)
         self.config = config

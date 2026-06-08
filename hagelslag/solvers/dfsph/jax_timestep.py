@@ -35,7 +35,7 @@ from .step import make_precompute_function, make_step_function, make_steps_funct
 class DFSPH:
     def __init__(self, config: DamBreakConfig):
         self.config = replace(config)
-        self.dtype = jnp.float32
+        self.dtype = jnp.asarray(self.config.dt).dtype
         configure_compilation_cache(
             self.config.jax_compilation_cache_dir,
             self.config.jax_persistent_cache_min_compile_time_secs,

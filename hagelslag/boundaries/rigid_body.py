@@ -14,8 +14,8 @@ class RigidBodyState:
     rotation: jax.Array
     velocity: jax.Array
     angular_velocity: jax.Array
-    mass: jax.Array = field(default_factory=lambda: jnp.asarray(0.0, dtype=jnp.float32))
-    body_inertia_inverse: jax.Array = field(default_factory=lambda: jnp.zeros((3, 3), dtype=jnp.float32))
+    mass: jax.Array = field(default_factory=lambda: jnp.asarray(0.0))
+    body_inertia_inverse: jax.Array = field(default_factory=lambda: jnp.zeros((3, 3), dtype=jnp.asarray(0.0).dtype))
     dynamic: bool = False
 
     def tree_flatten(self) -> tuple[tuple[jax.Array, ...], bool]:
@@ -45,13 +45,13 @@ class RigidBodyState:
 
     @classmethod
     def identity_box(cls, domain_min: jax.Array, domain_max: jax.Array) -> "RigidBodyState":
-        domain_min = jnp.asarray(domain_min, dtype=jnp.float32)
-        domain_max = jnp.asarray(domain_max, dtype=jnp.float32)
+        domain_min = jnp.asarray(domain_min)
+        domain_max = jnp.asarray(domain_max, dtype=domain_min.dtype)
         return cls(
             position=0.5 * (domain_min + domain_max),
-            rotation=jnp.eye(3, dtype=jnp.float32),
-            velocity=jnp.zeros(3, dtype=jnp.float32),
-            angular_velocity=jnp.zeros(3, dtype=jnp.float32),
+            rotation=jnp.eye(3, dtype=domain_min.dtype),
+            velocity=jnp.zeros(3, dtype=domain_min.dtype),
+            angular_velocity=jnp.zeros(3, dtype=domain_min.dtype),
         )
 
     @classmethod
@@ -64,9 +64,9 @@ class RigidBodyState:
         angular_velocity: jax.Array | None = None,
         rotation: jax.Array | None = None,
     ) -> "RigidBodyState":
-        center = jnp.asarray(center, dtype=jnp.float32)
-        size = jnp.asarray(size, dtype=jnp.float32)
-        mass = jnp.asarray(float(density), dtype=jnp.float32) * jnp.prod(size)
+        center = jnp.asarray(center)
+        size = jnp.asarray(size, dtype=center.dtype)
+        mass = jnp.asarray(float(density), dtype=center.dtype) * jnp.prod(size)
         sx, sy, sz = size
         inertia = (mass / 12.0) * jnp.asarray(
             (
@@ -74,16 +74,16 @@ class RigidBodyState:
                 sx * sx + sz * sz,
                 sx * sx + sy * sy,
             ),
-            dtype=jnp.float32,
+            dtype=center.dtype,
         )
         return cls(
             position=center,
-            rotation=jnp.eye(3, dtype=jnp.float32) if rotation is None else jnp.asarray(rotation, dtype=jnp.float32),
-            velocity=jnp.zeros(3, dtype=jnp.float32) if velocity is None else jnp.asarray(velocity, dtype=jnp.float32),
+            rotation=jnp.eye(3, dtype=center.dtype) if rotation is None else jnp.asarray(rotation, dtype=center.dtype),
+            velocity=jnp.zeros(3, dtype=center.dtype) if velocity is None else jnp.asarray(velocity, dtype=center.dtype),
             angular_velocity=(
-                jnp.zeros(3, dtype=jnp.float32)
+                jnp.zeros(3, dtype=center.dtype)
                 if angular_velocity is None
-                else jnp.asarray(angular_velocity, dtype=jnp.float32)
+                else jnp.asarray(angular_velocity, dtype=center.dtype)
             ),
             mass=mass,
             body_inertia_inverse=jnp.diag(1.0 / jnp.maximum(inertia, 1.0e-12)),

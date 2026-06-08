@@ -379,10 +379,10 @@ class CubicLagrangeDiscreteGrid:
     m_node_positions: jax.Array = field(init=False)
 
     def __post_init__(self) -> None:
-        self.m_domain_min = jnp.asarray(self.m_domain_min, dtype=jnp.float32)
-        self.m_domain_max = jnp.asarray(self.m_domain_max, dtype=jnp.float32)
+        self.m_domain_min = jnp.asarray(self.m_domain_min)
+        self.m_domain_max = jnp.asarray(self.m_domain_max, dtype=self.m_domain_min.dtype)
         self.m_resolution = jnp.asarray(self.m_resolution, dtype=jnp.int32)
-        self.m_cell_size = (self.m_domain_max - self.m_domain_min) / self.m_resolution.astype(jnp.float32)
+        self.m_cell_size = (self.m_domain_max - self.m_domain_min) / self.m_resolution.astype(self.m_domain_min.dtype)
         self.m_inv_cell_size = 1.0 / self.m_cell_size
         nx, ny, nz = (int(v) for v in self.m_resolution.tolist())
         self.m_n_cells = nx * ny * nz
@@ -404,7 +404,8 @@ class CubicLagrangeDiscreteGrid:
         temp_v = l - iz_v * ((ny + 1) * (nx + 1))
         iy_v = temp_v // (nx + 1)
         ix_v = temp_v - iy_v * (nx + 1)
-        pos_v = self.m_domain_min + jnp.stack((ix_v, iy_v, iz_v), axis=1).astype(jnp.float32) * self.m_cell_size
+        dtype = self.m_domain_min.dtype
+        pos_v = self.m_domain_min + jnp.stack((ix_v, iy_v, iz_v), axis=1).astype(dtype) * self.m_cell_size
 
         lx = l - nv
         edge_x = lx // 2
@@ -412,8 +413,8 @@ class CubicLagrangeDiscreteGrid:
         temp_x = edge_x - iz_x * ((ny + 1) * nx)
         iy_x = temp_x // nx
         ix_x = temp_x - iy_x * nx
-        pos_x = self.m_domain_min + jnp.stack((ix_x, iy_x, iz_x), axis=1).astype(jnp.float32) * self.m_cell_size
-        pos_x = pos_x.at[:, 0].add(((1.0 + (lx % 2).astype(jnp.float32)) / 3.0) * self.m_cell_size[0])
+        pos_x = self.m_domain_min + jnp.stack((ix_x, iy_x, iz_x), axis=1).astype(dtype) * self.m_cell_size
+        pos_x = pos_x.at[:, 0].add(((1.0 + (lx % 2).astype(dtype)) / 3.0) * self.m_cell_size[0])
 
         ly = l - (nv + 2 * ne_x)
         edge_y = ly // 2
@@ -421,8 +422,8 @@ class CubicLagrangeDiscreteGrid:
         temp_y = edge_y - ix_y * ((nz + 1) * ny)
         iz_y = temp_y // ny
         iy_y = temp_y - iz_y * ny
-        pos_y = self.m_domain_min + jnp.stack((ix_y, iy_y, iz_y), axis=1).astype(jnp.float32) * self.m_cell_size
-        pos_y = pos_y.at[:, 1].add(((1.0 + (ly % 2).astype(jnp.float32)) / 3.0) * self.m_cell_size[1])
+        pos_y = self.m_domain_min + jnp.stack((ix_y, iy_y, iz_y), axis=1).astype(dtype) * self.m_cell_size
+        pos_y = pos_y.at[:, 1].add(((1.0 + (ly % 2).astype(dtype)) / 3.0) * self.m_cell_size[1])
 
         lz = l - (nv + 2 * (ne_x + ne_y))
         edge_z = lz // 2
@@ -430,8 +431,8 @@ class CubicLagrangeDiscreteGrid:
         temp_z = edge_z - iy_z * ((nx + 1) * nz)
         ix_z = temp_z // nz
         iz_z = temp_z - ix_z * nz
-        pos_z = self.m_domain_min + jnp.stack((ix_z, iy_z, iz_z), axis=1).astype(jnp.float32) * self.m_cell_size
-        pos_z = pos_z.at[:, 2].add(((1.0 + (lz % 2).astype(jnp.float32)) / 3.0) * self.m_cell_size[2])
+        pos_z = self.m_domain_min + jnp.stack((ix_z, iy_z, iz_z), axis=1).astype(dtype) * self.m_cell_size
+        pos_z = pos_z.at[:, 2].add(((1.0 + (lz % 2).astype(dtype)) / 3.0) * self.m_cell_size[2])
 
         return jnp.where((l < nv)[:, None], pos_v, jnp.where((l < nv + 2 * ne_x)[:, None], pos_x, jnp.where((l < nv + 2 * (ne_x + ne_y))[:, None], pos_y, pos_z)))
 
@@ -492,8 +493,8 @@ class BoxVolumeMap:
     m_full_volume_value: float = field(init=False)
 
     def __post_init__(self) -> None:
-        self.box_min = jnp.asarray(self.box_min, dtype=jnp.float32)
-        self.box_max = jnp.asarray(self.box_max, dtype=jnp.float32)
+        self.box_min = jnp.asarray(self.box_min)
+        self.box_max = jnp.asarray(self.box_max, dtype=self.box_min.dtype)
         self.support_radius = float(self.support_radius)
         self.particle_radius = float(self.particle_radius)
         self.map_resolution = jnp.asarray(self.map_resolution, dtype=jnp.int32)
@@ -536,6 +537,7 @@ class BoxVolumeMap:
             (
                 ",".join(str(float(v)) for v in self.box_min.tolist()),
                 ",".join(str(float(v)) for v in self.box_max.tolist()),
+                str(self.box_min.dtype),
                 str(self.support_radius),
                 str(self.particle_radius),
                 ",".join(str(int(v)) for v in self.map_resolution.tolist()),
@@ -550,6 +552,7 @@ class BoxVolumeMap:
     def _write_cache(self, cache_file: Path) -> None:
         cache_file.parent.mkdir(parents=True, exist_ok=True)
         data = {
+            "dtype": str(self.box_min.dtype),
             "box_min": jax.device_get(self.box_min),
             "box_max": jax.device_get(self.box_max),
             "support_radius": self.support_radius,
@@ -584,8 +587,9 @@ class BoxVolumeMap:
     def _load_cache(self, cache_file: Path) -> None:
         with cache_file.open("rb") as fh:
             data = pickle.load(fh)
-        self.box_min = jnp.asarray(data["box_min"], dtype=jnp.float32)
-        self.box_max = jnp.asarray(data["box_max"], dtype=jnp.float32)
+        dtype = self.box_min.dtype
+        self.box_min = jnp.asarray(data["box_min"], dtype=dtype)
+        self.box_max = jnp.asarray(data["box_max"], dtype=dtype)
         self.support_radius = float(data["support_radius"])
         self.particle_radius = float(data["particle_radius"])
         self.map_resolution = jnp.asarray(data["map_resolution"], dtype=jnp.int32)
@@ -596,26 +600,26 @@ class BoxVolumeMap:
 
         grid_data = data["grid"]
         grid = object.__new__(CubicLagrangeDiscreteGrid)
-        grid.m_domain_min = jnp.asarray(grid_data["domain_min"], dtype=jnp.float32)
-        grid.m_domain_max = jnp.asarray(grid_data["domain_max"], dtype=jnp.float32)
+        grid.m_domain_min = jnp.asarray(grid_data["domain_min"], dtype=dtype)
+        grid.m_domain_max = jnp.asarray(grid_data["domain_max"], dtype=dtype)
         grid.m_resolution = jnp.asarray(grid_data["resolution"], dtype=jnp.int32)
-        grid.m_cell_size = jnp.asarray(grid_data["cell_size"], dtype=jnp.float32)
-        grid.m_inv_cell_size = jnp.asarray(grid_data["inv_cell_size"], dtype=jnp.float32)
+        grid.m_cell_size = jnp.asarray(grid_data["cell_size"], dtype=dtype)
+        grid.m_inv_cell_size = jnp.asarray(grid_data["inv_cell_size"], dtype=dtype)
         grid.m_n_cells = int(grid_data["n_cells"])
         grid.m_n_fields = int(grid_data["n_fields"])
-        grid.m_nodes = [jnp.asarray(node, dtype=jnp.float32) for node in grid_data["nodes"]]
+        grid.m_nodes = [jnp.asarray(node, dtype=dtype) for node in grid_data["nodes"]]
         grid.m_cells = jnp.asarray(grid_data["cells"], dtype=jnp.int32)
         grid.m_cell_map = [jnp.asarray(cell_map, dtype=jnp.int32) for cell_map in grid_data["cell_map"]]
-        grid.m_node_positions = jnp.asarray(grid_data["node_positions"], dtype=jnp.float32)
+        grid.m_node_positions = jnp.asarray(grid_data["node_positions"], dtype=dtype)
         self.m_map = grid
         self.m_signed_distance_field_id = int(data["signed_distance_field_id"])
         self.m_boundary_volume_field_id = int(data["boundary_volume_field_id"])
-        self.m_integration_offsets = jnp.asarray(data["integration_offsets"], dtype=jnp.float32)
-        self.m_integration_weights = jnp.asarray(data["integration_weights"], dtype=jnp.float32)
+        self.m_integration_offsets = jnp.asarray(data["integration_offsets"], dtype=dtype)
+        self.m_integration_weights = jnp.asarray(data["integration_weights"], dtype=dtype)
         self.m_full_volume_value = float(data["full_volume_value"])
 
     def _integration_rule(self) -> tuple[jax.Array, jax.Array]:
-        nodes_1d, weights_1d = _legendre_gauss(30, jnp.float32)
+        nodes_1d, weights_1d = _legendre_gauss(30, self.box_min.dtype)
         axis = self.support_radius * nodes_1d
         gx, gy, gz = jnp.meshgrid(axis, axis, axis, indexing="ij")
         offsets = jnp.stack((gx, gy, gz), axis=-1).reshape(-1, 3)
@@ -627,7 +631,7 @@ class BoxVolumeMap:
         return offsets[idx][valid], weights[idx][valid]
 
     def signed_distance(self, x: jax.Array) -> jax.Array:
-        x = jnp.asarray(x, dtype=jnp.float32)
+        x = jnp.asarray(x, dtype=self.box_min.dtype)
         if self.closed_faces == _CLOSED_BOX_FACES:
             dist = box_signed_distance(x, self.box_min, self.box_max, self.map_thickness)
         else:
@@ -641,7 +645,7 @@ class BoxVolumeMap:
         return -dist if self.solid_inside else dist
 
     def signed_distance_and_normal(self, x: jax.Array, *, return_feature_count: bool = False):
-        x = jnp.asarray(x, dtype=jnp.float32)
+        x = jnp.asarray(x, dtype=self.box_min.dtype)
         if self.closed_faces == _CLOSED_BOX_FACES:
             dist, normal = box_signed_distance_and_normal(x, self.box_min, self.box_max, self.map_thickness)
         else:
@@ -674,13 +678,13 @@ class BoxVolumeMap:
         return dist, normal
 
     def query_boundary_state(self, x: jax.Array, *, need_volume: bool):
-        x = jnp.asarray(x, dtype=jnp.float32)
+        x = jnp.asarray(x, dtype=self.box_min.dtype)
         dist, normals = self.signed_distance_and_normal(x)
         volume = self.query_boundary_volume(x) if need_volume else None
         return dist, normals, volume
 
     def query_boundary_volume(self, x: jax.Array) -> jax.Array:
-        x = jnp.asarray(x, dtype=jnp.float32)
+        x = jnp.asarray(x, dtype=self.box_min.dtype)
         grid = self.m_map
         return query_cubic_lagrange_field(
             x,

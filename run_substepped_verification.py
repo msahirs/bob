@@ -32,9 +32,10 @@ def _bender_runtime_from_cube_spec(
     spec: dict,
     support_radius: float,
     particle_radius: float,
-    dtype=jnp.float32,
+    dtype: jnp.dtype | None = None,
     cache_dir: Path | None = None,
 ) -> Bender2019RuntimeData:
+    dtype = jnp.asarray(0.0).dtype if dtype is None else dtype
     center = jnp.asarray(spec["center"], dtype=dtype)
     size = jnp.asarray(spec["size"], dtype=dtype)
     density = float(spec["density"])
@@ -248,6 +249,7 @@ def make_solver(args: argparse.Namespace):
             rigid_cube_spec,
             config.support_radius,
             config.particle_radius,
+            dtype=solver.dtype,
             cache_dir=config.boundary_cache_path,
         )
         bender_set = Bender2019BoundarySet((tank_runtime, cube_runtime))
