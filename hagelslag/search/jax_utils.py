@@ -394,10 +394,8 @@ def build_cell_occupancy(
     active_ends = jnp.searchsorted(sorted_ids, active_cell_ids, side="right")
     counts = jnp.where(active_valid, active_ends - active_starts, 0).astype(jnp.int32)
     active_cell_coords = cell_ids_to_coords(active_cell_ids, grid.dims)
-    zero_i = jnp.asarray(0, dtype=jnp.int32)
-    max_particles_i = jnp.asarray(max_particles_per_cell, dtype=jnp.int32)
     overflow_count = (
-        jnp.maximum(counts - max_particles_i, zero_i).sum()
+        jnp.sum(_overflow_excess(counts, max_particles_per_cell))
         + jnp.sum((particle_active & outside_grid).astype(jnp.int32))
     ).astype(jnp.int32)
     return JaxCellOccupancy(
@@ -460,10 +458,8 @@ def build_cell_table(
     active_valid = active_slot < active_count
     active_cell_ids = jnp.where(active_valid, sorted_cell_ids[active_starts], 0).astype(jnp.int32)
     active_counts = jnp.where(active_valid, cell_counts[active_cell_ids], 0).astype(jnp.int32)
-    zero_i = jnp.asarray(0, dtype=jnp.int32)
-    max_particles_i = jnp.asarray(max_particles_per_cell, dtype=jnp.int32)
     overflow_count = (
-        jnp.maximum(active_counts - max_particles_i, zero_i).sum()
+        jnp.sum(_overflow_excess(active_counts, max_particles_per_cell))
         + jnp.sum((particle_active & outside_grid).astype(jnp.int32))
     ).astype(jnp.int32)
     dense_cell_rows = jnp.zeros(grid.cell_count, dtype=jnp.int32).at[active_cell_ids].add(
@@ -596,11 +592,16 @@ def safe_candidate_indices(candidates: JaxPairCandidates) -> tuple[jax.Array, ja
     return i, j
 
 
+def _overflow_excess(count: jax.Array, capacity: int) -> jax.Array:
+    capacity_i = jnp.asarray(capacity, dtype=jnp.int32)
+    zero_i = jnp.asarray(0, dtype=jnp.int32)
+    return jnp.maximum(count - capacity_i, zero_i).astype(jnp.int32)
+
+
 @partial(jax.jit, static_argnames=("max_pairs",))
 def compact_pair_candidates(candidates: JaxPairCandidates, max_pairs: int) -> JaxPairCandidates:
     valid_count = jnp.sum(candidates.valid.astype(jnp.int32))
-    max_pairs_i = jnp.asarray(max_pairs, dtype=jnp.int32)
-    overflow_count = (candidates.overflow_count + jnp.maximum(valid_count - max_pairs_i, jnp.asarray(0, dtype=jnp.int32))).astype(jnp.int32)
+    overflow_count = (candidates.overflow_count + _overflow_excess(valid_count, max_pairs)).astype(jnp.int32)
     packed_candidate_idx = jnp.nonzero(candidates.valid, size=max_pairs, fill_value=0)[0].astype(jnp.int32)
     slot = jnp.arange(max_pairs, dtype=jnp.int32)
     valid = slot < valid_count
@@ -658,8 +659,7 @@ def _build_fluid_pair_neighbors_for_owner_block(
     candidate_valid = (pair_valid & radius_valid).reshape(-1)
 
     valid_count = jnp.sum(candidate_valid.astype(jnp.int32))
-    max_pairs_i = jnp.asarray(max_pairs_per_block, dtype=jnp.int32)
-    overflow_count = (table.overflow_count + jnp.maximum(valid_count - max_pairs_i, jnp.asarray(0, dtype=jnp.int32))).astype(jnp.int32)
+    overflow_count = (table.overflow_count + _overflow_excess(valid_count, max_pairs_per_block)).astype(jnp.int32)
     packed_candidate_idx = jnp.nonzero(candidate_valid, size=max_pairs_per_block, fill_value=0)[0].astype(jnp.int32)
     slot = jnp.arange(max_pairs_per_block, dtype=jnp.int32)
     valid = slot < valid_count

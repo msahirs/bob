@@ -198,9 +198,21 @@ class Bender2019RuntimeData:
         cached = _BENDER_RUNTIME_CACHE.get(key)
         if cached is not None:
             return cached
+        data = cls.from_volume_map(volume_map, model.rigid_body, dtype)
+        _BENDER_RUNTIME_CACHE[key] = data
+        return data
+
+    @classmethod
+    def from_volume_map(
+        cls,
+        volume_map: BoxVolumeMap,
+        rigid_body: RigidBodyState,
+        dtype: jnp.dtype,
+    ) -> "Bender2019RuntimeData":
+        grid = volume_map.m_map
         surface_local_points, surface_weights = volume_map_surface_samples(volume_map, dtype)
-        data = cls(
-            rigid_body=model.rigid_body,
+        return cls(
+            rigid_body=rigid_body,
             box_min=jnp.asarray(volume_map.box_min, dtype=dtype),
             box_max=jnp.asarray(volume_map.box_max, dtype=dtype),
             map_domain_min=jnp.asarray(grid.m_domain_min, dtype=dtype),
@@ -219,8 +231,6 @@ class Bender2019RuntimeData:
             solid_inside=bool(volume_map.solid_inside),
             closed_faces=tuple(bool(v) for v in volume_map.closed_faces),
         )
-        _BENDER_RUNTIME_CACHE[key] = data
-        return data
 
 
 def volume_map_surface_samples(volume_map: BoxVolumeMap, dtype: jnp.dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
@@ -369,7 +379,7 @@ class BoundaryModelBender2019(BoundaryModel):
         box_min = jnp.asarray(config.domain_min)
         box_max = jnp.asarray(config.domain_max, dtype=box_min.dtype)
         rigid_body = RigidBodyState.identity_box(box_min, box_max)
-        super().__init__(rigid_body)
+        super().__init__(rigid_body, box_min.dtype)
         self.config = config
         self.m_map = _cached_box_volume_map(
             box_min=box_min - self.rigid_body.position,
@@ -381,30 +391,29 @@ class BoundaryModelBender2019(BoundaryModel):
             solid_inside=False,
             cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
         )
-        self.m_boundaryVolume = jnp.empty(0, dtype=box_min.dtype)
-        self.m_boundaryXj = jnp.empty((0, 3), dtype=box_min.dtype)
+        self.m_boundaryVolume = jnp.empty(0, dtype=self.dtype)
+        self.m_boundaryXj = jnp.empty((0, 3), dtype=self.dtype)
         self._active_owner = jnp.empty(0, dtype=jnp.int32)
-        self._active_boundaryVolume = jnp.empty(0, dtype=box_min.dtype)
-        self._active_boundaryXj = jnp.empty((0, 3), dtype=box_min.dtype)
+        self._active_boundaryVolume = jnp.empty(0, dtype=self.dtype)
+        self._active_boundaryXj = jnp.empty((0, 3), dtype=self.dtype)
         self._active_count = 0
         self.m_maxDist = 0.0
         self.m_maxVel = 0.0
 
     @property
     def sample_positions(self) -> jax.Array:
-        return jnp.empty((0, 3), dtype=self.m_boundaryXj.dtype)
+        return jnp.empty((0, 3), dtype=self.dtype)
 
     @property
     def sample_volumes(self) -> jax.Array:
-        return jnp.empty(0, dtype=self.m_boundaryVolume.dtype)
+        return jnp.empty(0, dtype=self.dtype)
 
     def initialize_fluid_state(self, particle_count: int) -> None:
-        dtype = self.m_boundaryVolume.dtype
-        self.m_boundaryVolume = jnp.zeros(particle_count, dtype=dtype)
-        self.m_boundaryXj = jnp.zeros((particle_count, 3), dtype=dtype)
+        self.m_boundaryVolume = jnp.zeros(particle_count, dtype=self.dtype)
+        self.m_boundaryXj = jnp.zeros((particle_count, 3), dtype=self.dtype)
         self._active_owner = jnp.empty(particle_count, dtype=jnp.int32)
-        self._active_boundaryVolume = jnp.empty(particle_count, dtype=dtype)
-        self._active_boundaryXj = jnp.empty((particle_count, 3), dtype=dtype)
+        self._active_boundaryVolume = jnp.empty(particle_count, dtype=self.dtype)
+        self._active_boundaryXj = jnp.empty((particle_count, 3), dtype=self.dtype)
         self._active_count = 0
 
     def reset(self) -> None:
@@ -416,7 +425,7 @@ class BoundaryModelBender2019(BoundaryModel):
 
     def update_for_fluid(self, positions: jax.Array, velocities: jax.Array) -> None:
         del velocities
-        positions = jnp.asarray(positions, dtype=self.m_boundaryXj.dtype)
+        positions = jnp.asarray(positions, dtype=self.dtype)
         if self.m_boundaryVolume.shape[0] != positions.shape[0]:
             self.initialize_fluid_state(positions.shape[0])
         local_xi = self.rigid_body.world_to_local(positions)
@@ -452,7 +461,7 @@ class BoundaryModelBender2019(BoundaryModel):
     ) -> BoundaryInteractionData:
         del boundary_owner, boundary_neighbor
         if self._active_count == 0:
-            return _empty_boundary_interactions(particle_count, buffers)
+            return _empty_boundary_interactions(particle_count, buffers, self.dtype)
         owner = self._active_owner[: self._active_count]
         sample_positions = self._active_boundaryXj[: self._active_count]
         sample_volumes = self._active_boundaryVolume[: self._active_count]

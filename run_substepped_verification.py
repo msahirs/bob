@@ -20,7 +20,7 @@ from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.simulation import Simulation
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
-from hagelslag.boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData, volume_map_surface_samples
+from hagelslag.boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
 
 
 DEFAULT_PROFILE_DIR = Path("outputs") / "profiles"
@@ -57,29 +57,7 @@ def _bender_runtime_from_cube_spec(
         cache_dir=None if cache_dir is None else str(cache_dir),
     )
     
-    grid = vmap.m_map
-    surface_local_points, surface_weights = volume_map_surface_samples(vmap, dtype)
-    
-    return Bender2019RuntimeData(
-        rigid_body=body,
-        box_min=jnp.asarray(vmap.box_min, dtype=dtype),
-        box_max=jnp.asarray(vmap.box_max, dtype=dtype),
-        map_domain_min=jnp.asarray(grid.m_domain_min, dtype=dtype),
-        map_domain_max=jnp.asarray(grid.m_domain_max, dtype=dtype),
-        map_resolution=jnp.asarray(grid.m_resolution, dtype=jnp.int32),
-        map_cell_size=jnp.asarray(grid.m_cell_size, dtype=dtype),
-        map_inv_cell_size=jnp.asarray(grid.m_inv_cell_size, dtype=dtype),
-        map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
-        signed_distance_nodes=jnp.asarray(grid.m_nodes[vmap.m_signed_distance_field_id], dtype=dtype),
-        boundary_volume_nodes=jnp.asarray(grid.m_nodes[vmap.m_boundary_volume_field_id], dtype=dtype),
-        surface_local_points=surface_local_points,
-        surface_weights=surface_weights,
-        support_radius=float(support_radius),
-        particle_radius=float(particle_radius),
-        map_thickness=float(vmap.map_thickness),
-        solid_inside=True,
-        closed_faces=(True, True, True, True, True, True),
-    )
+    return Bender2019RuntimeData.from_volume_map(vmap, body, dtype)
 
 
 def write_stats(profile_path: Path, text_path: Path) -> None:
@@ -268,10 +246,7 @@ def advance_verification_case(solver, steps: int, save_every: int, checkpoint_ca
 
     for step in save_steps:
         advance = step - completed_steps
-        if advance == 1:
-            final_state = solver.step()
-        else:
-            final_state = solver.run_steps(advance)
+        final_state = solver.run_steps(advance)
         completed_steps = step
         if checkpoint_callback is not None:
             checkpoint_callback(step, final_state)

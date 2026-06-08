@@ -26,8 +26,8 @@ class Simulation:
             return
         raise ValueError(f"Unsupported solver_method: {self.config.solver_method}")
 
-    def step(self) -> SimulationState:
-        return self.time_step.step()
+    def step(self, *, debug: bool = False) -> SimulationState:
+        return self.time_step.step(debug=debug)
 
     def run(self, steps: int, save_every: int = 0, log_every: int = 0) -> list[SimulationState]:
         return self.time_step.run(steps=steps, save_every=save_every, log_every=log_every)

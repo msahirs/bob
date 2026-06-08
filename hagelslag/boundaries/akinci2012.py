@@ -23,7 +23,7 @@ class BoundaryModelAkinci2012(BoundaryModel):
             jnp.asarray(config.domain_min),
             jnp.asarray(config.domain_max),
         )
-        super().__init__(rigid_body)
+        super().__init__(rigid_body, rigid_body.position.dtype)
         self.config = config
         self._sample_positions = make_boundary_shell(config)
         self._sample_volumes = _compute_akinci_sample_volumes(config, self._sample_positions)

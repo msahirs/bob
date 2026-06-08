@@ -29,7 +29,7 @@ from .params import DFSPHParameters
 from .neighbors import NeighborState
 from .report import DFSPHStepReport, SolverIterationReport
 from .simulation_data import DFSPHSimulationData
-from .step import make_precompute_function, make_step_function, make_steps_function
+from .step import make_precompute_function, make_steps_function
 
 
 class DFSPH:
@@ -157,7 +157,6 @@ class DFSPH:
             pressure_rho2=self.execution.put_particles(self.simulation_data.pressure_rho2),
             pressure_rho2_v=self.execution.put_particles(self.simulation_data.pressure_rho2_v),
         )
-        self._step_fn = make_step_function(self._params)
         self._steps_fn = make_steps_function(self._params)
         self._precompute_fn = make_precompute_function(self._params)
         self._zsort_fn = jax.jit(lambda positions: compute_zsort_order_masked(self.grid, positions, self.active_particle_count))
@@ -256,11 +255,10 @@ class DFSPH:
             if next_body_count != current_body_count:
                 max_boundary_pairs = self._probe_bender_boundary_capacity(bender)
             max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, max(int(self.execution.mesh.size), 1))
-        rebuild_step = max_boundary_pairs != self._params.max_boundary_pairs
+        rebuild_steps = max_boundary_pairs != self._params.max_boundary_pairs
         self._params = replace(self._params.with_bender(bender), max_boundary_pairs=max_boundary_pairs)
         self._precompute_fn = make_precompute_function(self._params)
-        if rebuild_step:
-            self._step_fn = make_step_function(self._params)
+        if rebuild_steps:
             self._steps_fn = make_steps_function(self._params)
         if bender is not None:
             self.boundary_model.rigid_body = bender.rigid_body
@@ -338,40 +336,21 @@ class DFSPH:
     def _build_iteration_report(self, iterations: int, residual: float, actual_error: float) -> SolverIterationReport:
         return SolverIterationReport(iterations=int(iterations), history=[float(residual)], actual_error=float(actual_error))
 
-    def step(self) -> SimulationState:
-        t0 = perf_counter()
-        dt_used = self.dt
-        result = self._step_fn(
-            self._params.bender,
-            self._positions,
-            self._velocities,
-            self._densities,
-            self.simulation_data.pressure_rho2,
-            self.simulation_data.pressure_rho2_v,
-            self.dt,
-        )
-        result[0].block_until_ready()
-        elapsed = perf_counter() - t0
-        (
-            positions,
-            velocities,
-            densities,
-            pressure_rho2,
-            pressure_rho2_v,
-            density_adv,
-            factors,
-            pressure_accel,
-            dt_next,
-            pressure_iter,
-            pressure_residual,
-            pressure_actual,
-            divergence_iter,
-            divergence_residual,
-            divergence_actual,
-            max_velocity,
-            overflow_count,
-            bender,
-        ) = result
+    def _record_step_report(
+        self,
+        *,
+        elapsed_s: float,
+        dt_used: jax.Array,
+        dt_next: jax.Array,
+        max_velocity: jax.Array,
+        pressure_iter: jax.Array,
+        pressure_residual: jax.Array,
+        pressure_actual: jax.Array,
+        divergence_iter: jax.Array,
+        divergence_residual: jax.Array,
+        divergence_actual: jax.Array,
+        overflow_count: jax.Array,
+    ) -> float:
         (
             dt_used_f,
             dt_next_f,
@@ -397,23 +376,9 @@ class DFSPH:
                 overflow_count,
             )
         )
-        self._positions = positions
-        self._velocities = velocities
-        self._densities = densities
-        self.simulation_data.pressure_rho2 = pressure_rho2
-        self.simulation_data.pressure_rho2_v = pressure_rho2_v
-        self.simulation_data.density_adv = density_adv
-        self.simulation_data.factors = factors
-        self.simulation_data.pressure_accel = pressure_accel
-        self.dt = dt_next
-        self._set_bender_runtime(bender)
-        self._neighbor_state = None
-        self._step_index += 1
-        if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
-            self._apply_zsort()
         dt_used_f = float(dt_used_f)
         report = DFSPHStepReport(
-            elapsed_s=elapsed,
+            elapsed_s=float(elapsed_s),
             dt_used=dt_used_f,
             dt_next=float(dt_next_f),
             max_velocity=float(max_velocity_f),
@@ -428,9 +393,24 @@ class DFSPH:
         self.last_step_report = report
         self.last_step_stats = stats
         self.last_step_diagnostics = report.as_diagnostics()
-        return self._snapshot_state(dt_used_f)
+        return dt_used_f
 
-    def run_steps(self, steps: int) -> SimulationState:
+    def _refresh_debug_scratch(self) -> None:
+        self._neighbor_state = self._precompute_fn(self._positions)
+        active = self._params.particle_active_mask()
+        self.simulation_data.density_adv = compute_densities(self._params, self._neighbor_state, active)
+        self.simulation_data.factors = compute_factors(self._params, self._neighbor_state)
+        self.simulation_data.pressure_accel = compute_pressure_accel(
+            self._params,
+            self._neighbor_state,
+            self.simulation_data.pressure_rho2,
+            active,
+        )
+
+    def step(self, *, debug: bool = False) -> SimulationState:
+        return self.run_steps(1, debug=debug)
+
+    def run_steps(self, steps: int, *, debug: bool = False) -> SimulationState:
         if steps <= 0:
             raise ValueError("steps must be positive")
         remaining = int(steps)
@@ -473,31 +453,6 @@ class DFSPH:
                 overflow_count,
                 bender,
             ) = result
-            (
-                dt_used_f,
-                dt_next_f,
-                max_velocity_f,
-                pressure_iter_i,
-                pressure_residual_f,
-                pressure_actual_f,
-                divergence_iter_i,
-                divergence_residual_f,
-                divergence_actual_f,
-                overflow_f,
-            ) = jax.device_get(
-                (
-                    dt_used,
-                    dt_next,
-                    max_velocity,
-                    pressure_iter,
-                    pressure_residual,
-                    pressure_actual,
-                    divergence_iter,
-                    divergence_residual,
-                    divergence_actual,
-                    overflow_count,
-                )
-            )
             self._positions = positions
             self._velocities = velocities
             self._densities = densities
@@ -508,26 +463,25 @@ class DFSPH:
             self._neighbor_state = None
             self._step_index += chunk
             remaining -= chunk
-            last_dt_used = float(dt_used_f)
-            report = DFSPHStepReport(
+            last_dt_used = self._record_step_report(
                 elapsed_s=elapsed / float(chunk),
-                dt_used=last_dt_used,
-                dt_next=float(dt_next_f),
-                max_velocity=float(max_velocity_f),
-                pressure=self._build_iteration_report(int(pressure_iter_i), float(pressure_residual_f), float(pressure_actual_f)),
-                divergence=self._build_iteration_report(int(divergence_iter_i), float(divergence_residual_f), float(divergence_actual_f)),
-                pressure_eta=self.config.max_density_error_percent * 0.01 * self.config.density0,
-                divergence_eta=(self.config.max_divergence_error_percent * 0.01 * self.config.density0) / last_dt_used,
-                density0=self.config.density0,
+                dt_used=dt_used,
+                dt_next=dt_next,
+                max_velocity=max_velocity,
+                pressure_iter=pressure_iter,
+                pressure_residual=pressure_residual,
+                pressure_actual=pressure_actual,
+                divergence_iter=divergence_iter,
+                divergence_residual=divergence_residual,
+                divergence_actual=divergence_actual,
+                overflow_count=overflow_count,
             )
-            stats = report.as_stats()
-            stats["neighbor_overflow_count"] = float(overflow_f)
-            self.last_step_report = report
-            self.last_step_stats = stats
-            self.last_step_diagnostics = report.as_diagnostics()
 
             if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
                 self._apply_zsort()
+
+        if debug:
+            self._refresh_debug_scratch()
 
         return self._snapshot_state(last_dt_used, step=steps)
 

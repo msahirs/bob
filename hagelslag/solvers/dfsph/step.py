@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from functools import partial
-
 import jax
 import jax.numpy as jnp
-from jax.sharding import PartitionSpec as P
 
 from ...boundaries.bender2019 import Bender2019BoundarySet
 from ...boundaries.rigid_dynamics import (
@@ -178,18 +175,6 @@ def _step_core(
     )
 
 
-def _step_fn(
-    params: DFSPHParameters,
-    bender,
-    positions: jax.Array,
-    velocities: jax.Array,
-    densities: jax.Array,
-    pressure_rho2: jax.Array,
-    pressure_rho2_v: jax.Array,
-    dt: jax.Array,
-) -> tuple[jax.Array, ...]:
-    return _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
-
 def _run_steps_fn(
     params: DFSPHParameters,
     bender,
@@ -278,12 +263,6 @@ def make_precompute_function(params: DFSPHParameters, in_shardings=None, out_sha
     if in_shardings is not None:
         return jax.jit(lambda positions: _precompute_fn(params, positions), in_shardings=in_shardings, out_shardings=out_shardings)
     return jax.jit(lambda positions: _precompute_fn(params, positions))
-
-
-def make_step_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
-    def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt):
-        return _step_fn(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
-    return jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5), in_shardings=in_shardings, out_shardings=out_shardings) if in_shardings is not None else jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5))
 
 
 def make_steps_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):

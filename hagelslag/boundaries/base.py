@@ -19,8 +19,12 @@ class BoundaryInteractionData:
     dist2: jax.Array
 
 
-def _empty_boundary_interactions(particle_count: int, buffers: object) -> BoundaryInteractionData:
-    dtype = getattr(getattr(buffers, "boundary_displacements_buf", None), "dtype", jnp.asarray(0.0).dtype)
+def _empty_boundary_interactions(
+    particle_count: int,
+    buffers: object,
+    dtype: jnp.dtype | None = None,
+) -> BoundaryInteractionData:
+    dtype = dtype if dtype is not None else getattr(getattr(buffers, "boundary_displacements_buf", None), "dtype", jnp.asarray(0.0).dtype)
     return BoundaryInteractionData(
         owner=jnp.empty(0, dtype=jnp.int32),
         ptr=jnp.zeros(particle_count + 1, dtype=jnp.int32),
@@ -45,16 +49,17 @@ def _pack_pairs_by_owner(owner: jax.Array, neighbor: jax.Array, owner_count: int
 
 
 class BoundaryModel(ABC):
-    def __init__(self, rigid_body: object) -> None:
+    def __init__(self, rigid_body: object, dtype: jnp.dtype | None = None) -> None:
         self.rigid_body = rigid_body
+        self.dtype = dtype if dtype is not None else getattr(getattr(rigid_body, "position", None), "dtype", jnp.asarray(0.0).dtype)
 
     @property
     def sample_positions(self) -> jax.Array:
-        return jnp.empty((0, 3), dtype=jnp.asarray(0.0).dtype)
+        return jnp.empty((0, 3), dtype=self.dtype)
 
     @property
     def sample_volumes(self) -> jax.Array:
-        return jnp.empty(0, dtype=jnp.asarray(0.0).dtype)
+        return jnp.empty(0, dtype=self.dtype)
 
     def reset(self) -> None:
         return None
@@ -71,7 +76,7 @@ class BoundaryModel(ABC):
         buffers: object,
     ) -> BoundaryInteractionData:
         if boundary_owner.size == 0:
-            return _empty_boundary_interactions(particle_count, buffers)
+            return _empty_boundary_interactions(particle_count, buffers, self.dtype)
 
         owner_grouped, neighbor_grouped, ptr = _pack_pairs_by_owner(boundary_owner, boundary_neighbor, particle_count)
         sample_positions = self.sample_positions[neighbor_grouped]
