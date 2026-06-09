@@ -33,7 +33,7 @@ class DamBreakConfig:
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
     solver_method: str = "dfsph"
-    steps_per_z_sort: int = 500
+    steps_per_z_sort: int = 1000
     support_radius: float | None = None
     neighbor_cell_size_factor: float | None = None
     tree_nsearch_recursion_cap: int = 1000

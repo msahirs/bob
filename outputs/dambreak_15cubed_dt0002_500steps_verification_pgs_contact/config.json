@@ -51,7 +51,7 @@
   "jax_compilation_cache_dir": null,
   "jax_persistent_cache_min_compile_time_secs": 0.0,
   "solver_method": "dfsph",
-  "steps_per_z_sort": 0,
+  "steps_per_z_sort": 1000,
   "support_radius": 0.08125,
   "neighbor_cell_size_factor": null,
   "tree_nsearch_recursion_cap": 1000,

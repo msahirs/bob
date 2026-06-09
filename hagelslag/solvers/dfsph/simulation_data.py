@@ -27,8 +27,5 @@ class DFSPHSimulationData:
 
     def reorder(self, order: jax.Array) -> None:
         order = jnp.asarray(order, dtype=jnp.int32)
-        self.density_adv = jnp.take(self.density_adv, order, axis=0)
-        self.factors = jnp.take(self.factors, order, axis=0)
-        self.pressure_accel = jnp.take(self.pressure_accel, order, axis=0)
         self.pressure_rho2 = jnp.take(self.pressure_rho2, order, axis=0)
         self.pressure_rho2_v = jnp.take(self.pressure_rho2_v, order, axis=0)
