@@ -80,7 +80,7 @@ def _step_core(
     neighbors = precompute_neighbors(params, positions)
     densities = compute_densities(params, neighbors, active)
     factors = compute_factors(params, neighbors)
-    velocities, _divergence_accel, divergence_pressure, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
+    velocities, divergence_pressure, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
         params,
         neighbors,
         velocities,
@@ -109,7 +109,7 @@ def _step_core(
     velocities = velocities + dt * accel
     velocities = jnp.where(active[:, None], velocities, 0.0)
 
-    velocities, pressure_accel, pressure, pressure_rho2, density_adv, pressure_iter, pressure_residual, pressure_actual = pressure_solve(
+    velocities, pressure, pressure_rho2, pressure_iter, pressure_residual, pressure_actual = pressure_solve(
         params,
         neighbors,
         densities,
@@ -159,9 +159,6 @@ def _step_core(
         densities,
         pressure_rho2,
         pressure_rho2_v,
-        density_adv,
-        factors,
-        pressure_accel,
         dt_next,
         pressure_iter,
         pressure_residual,
@@ -223,9 +220,6 @@ def _run_steps_fn(
             densities,
             pressure_rho2,
             pressure_rho2_v,
-            _density_adv,
-            _factors,
-            _pressure_accel,
             dt_next,
             pressure_iter,
             pressure_residual,

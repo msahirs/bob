@@ -43,7 +43,10 @@ def _prepare_bender_pairs(
     valid, volumes, local_sample_positions, displacements = compute_bender_boundary_state(bender, positions)
     active = jnp.arange(particle_count, dtype=jnp.int32) < jnp.asarray(active_particle_count, dtype=jnp.int32)
     valid = valid & active
-    pair_velocities = bender_point_velocity_local(bender, local_sample_positions)
+    if bender.rigid_body.dynamic:
+        pair_velocities = bender_point_velocity_local(bender, local_sample_positions)
+    else:
+        pair_velocities = jnp.zeros_like(local_sample_positions)
     owner = jnp.arange(particle_count, dtype=jnp.int32)
     candidates = compact_pair_candidates(
         JaxPairCandidates(
@@ -97,7 +100,10 @@ def _prepare_bender_set_pairs(
 
         def compute_body_pairs(_: None) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
             body_valid, body_volume, body_local_sample_positions, body_displacement = compute_bender_boundary_state(body, positions)
-            body_pair_velocity = bender_point_velocity_local(body, body_local_sample_positions)
+            if body.rigid_body.dynamic:
+                body_pair_velocity = bender_point_velocity_local(body, body_local_sample_positions)
+            else:
+                body_pair_velocity = jnp.zeros_like(body_local_sample_positions)
             return body_valid, body_volume, body_displacement, body_pair_velocity
 
         def empty_body_pairs(_: None) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
