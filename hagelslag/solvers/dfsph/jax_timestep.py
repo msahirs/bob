@@ -298,7 +298,7 @@ class DFSPH:
         return self._trim_particles(accel), self._trim_particles(aij)
 
     def _divergence_solve(self) -> tuple[int, list[float], float]:
-        self._velocities, self.simulation_data.pressure_accel, _pressure, self.simulation_data.pressure_rho2_v, iterations, residual, actual = divergence_solve(
+        self._velocities, _pressure, self.simulation_data.pressure_rho2_v, iterations, residual, actual = divergence_solve(
             self._params,
             self._require_neighbors(),
             self._velocities,
@@ -313,10 +313,8 @@ class DFSPH:
     def _pressure_solve(self) -> tuple[int, list[float], float]:
         (
             self._velocities,
-            self.simulation_data.pressure_accel,
             _pressure,
             self.simulation_data.pressure_rho2,
-            self.simulation_data.density_adv,
             iterations,
             residual,
             actual,
