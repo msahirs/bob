@@ -54,10 +54,6 @@ class DFSPHParameters:
     def active_count(self) -> int:
         return self.particle_count if self.active_particle_count is None else int(self.active_particle_count)
 
-    @property
-    def has_inactive_padding(self) -> bool:
-        return self.active_count != self.particle_count
-
     def particle_active_mask(self) -> jax.Array:
         return jnp.arange(self.particle_count, dtype=jnp.int32) < jnp.asarray(self.active_count, dtype=jnp.int32)
 

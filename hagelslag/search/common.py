@@ -4,10 +4,6 @@ import jax
 import jax.numpy as jnp
 
 
-def normalize_backend_name(name: str) -> str:
-    return str(name).strip().lower().replace("_", "").replace("-", "")
-
-
 @jax.jit
 def morton3_codes(coords: jnp.ndarray) -> jnp.ndarray:
     coords = jnp.asarray(coords, dtype=jnp.uint32)

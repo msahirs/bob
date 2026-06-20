@@ -697,11 +697,6 @@ class BoxVolumeMap:
             grid.m_nodes[self.m_boundary_volume_field_id],
         )
 
-    def _boundary_volume_masks(self, dist: jax.Array) -> tuple[jax.Array, jax.Array]:
-        full = dist <= -self.support_radius
-        transition = (~full) & (dist < 2.0 * self.support_radius)
-        return full, transition
-
     def _add_boundary_volume_field(self, dist: jax.Array) -> int:
         volume = _build_boundary_volume_nodes(
             self.m_map.m_node_positions,

@@ -29,10 +29,6 @@ class DamBreakConfig:
     boundary_max_particles_per_cell: int = 16
     neighbor_max_pairs_per_particle: int = 24
     boundary_max_pairs_per_particle: int = 96
-    # Safety multiplier over the rest-density close-packing bound used to size the
-    # fixed-shape neighbor buffers. >= ~1.5 makes overflow physically impossible for
-    # incompressible flow; raise it if a violent scene ever reports overflow.
-    neighbor_compression_safety: float = 2.0
     jax_device_count: int | None = None
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
@@ -189,25 +185,6 @@ class DamBreakConfig:
         ):
             raise ValueError("boundary_sample_distance must equal particle_diameter")
         self.boundary_sample_distance = self.particle_diameter
-
-        if self.neighbor_compression_safety <= 0.0:
-            raise ValueError("neighbor_compression_safety must be > 0")
-        # The fixed-shape fluid neighbour buffers are sized authoritatively from the
-        # deterministic close-packing bound (search.jax_utils) scaled by the single
-        # neighbor_compression_safety knob. Any value carried in the scene config is
-        # ignored: capacity is a function of the physics, not user-tweakable cruft.
-        from ..search.jax_utils import (
-            deterministic_cell_capacity,
-            deterministic_pairs_per_particle,
-        )
-
-        support_radius = float(self.support_radius)
-        self.neighbor_max_particles_per_cell = deterministic_cell_capacity(
-            support_radius, self.spacing_vec, self.neighbor_compression_safety
-        )
-        self.neighbor_max_pairs_per_particle = deterministic_pairs_per_particle(
-            support_radius, self.spacing_vec, self.neighbor_compression_safety
-        )
 
     @property
     def spacing(self) -> float:

@@ -43,11 +43,10 @@
   ],
   "boundary_map_thickness": 0.0,
   "neighbor_search_backend": "compactnsearch",
-  "neighbor_max_particles_per_cell": 54,
+  "neighbor_max_particles_per_cell": 64,
   "boundary_max_particles_per_cell": 16,
-  "neighbor_max_pairs_per_particle": 56,
+  "neighbor_max_pairs_per_particle": 192,
   "boundary_max_pairs_per_particle": 96,
-  "neighbor_compression_safety": 2.0,
   "jax_device_count": null,
   "jax_compilation_cache_dir": ".cache/jax_compilation",
   "jax_persistent_cache_min_compile_time_secs": 0.0,
@@ -79,7 +78,7 @@
   "cfl_max_time_step_size": 0.002,
   "bender_constraint_tolerance": 1e-06,
   "bender_constraint_max_iterations": 20,
-  "output_dir": "outputs/_clean60c",
+  "output_dir": "outputs/_ovf",
   "rigid_cube": {
     "center": [
       1.25,

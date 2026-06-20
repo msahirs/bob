@@ -6,9 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from ...boundaries.jax_interface import accumulate_boundary_contributions, prepare_boundary_pairs
-from ...search.jax_neighbors import build_fluid_neighbors
 from ...search.jax_utils import (
-    safe_candidate_indices,
     scatter_fluid_scalar_precompute_sums,
     scatter_pair_vector,
 )
@@ -73,28 +71,6 @@ class NeighborState:
     def tree_unflatten(cls, aux_data: None, children: tuple[jax.Array, ...]) -> "NeighborState":
         del aux_data
         return cls(*children)
-
-
-def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> NeighborState:
-    """Build the NeighborState using the on-device JAX fluid search (default backend)."""
-    particle_cell_ids, fluid_pairs = build_fluid_neighbors(
-        params.neighbor_search,
-        positions,
-        params.max_fluid_pairs,
-        params.active_count,
-    )
-    fluid_pair_i, fluid_pair_j = safe_candidate_indices(fluid_pairs)
-    return assemble_neighbor_state(
-        params,
-        positions,
-        particle_cell_ids,
-        fluid_pair_i,
-        fluid_pair_j,
-        fluid_pairs.valid,
-        fluid_pairs.displacements,
-        fluid_pairs.dist2,
-        fluid_pairs.overflow_count,
-    )
 
 
 def assemble_neighbor_state(

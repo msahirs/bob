@@ -154,13 +154,6 @@ class RigidBodyState:
         )
 
     @jax.jit
-    def add_force_at(self, point: jax.Array, force: jax.Array, dt: jax.Array) -> "RigidBodyState":
-        point = jnp.asarray(point, dtype=self.position.dtype)
-        force = jnp.asarray(force, dtype=self.position.dtype)
-        torque = jnp.cross(point - self.position, force)
-        return self.add_force(force, dt).add_torque(torque, dt)
-
-    @jax.jit
     def force_and_torque_from_forces_at(self, points: jax.Array, forces: jax.Array) -> tuple[jax.Array, jax.Array]:
         points = jnp.asarray(points, dtype=self.position.dtype)
         forces = jnp.asarray(forces, dtype=self.position.dtype)

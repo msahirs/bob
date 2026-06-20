@@ -36,10 +36,6 @@ class BoundaryModelAkinci2012(BoundaryModel):
     def sample_volumes(self) -> jax.Array:
         return self._sample_volumes
 
-    def update_for_fluid(self, positions: jax.Array, velocities: jax.Array) -> None:
-        del positions, velocities
-
-
 def _compute_akinci_sample_volumes(config: DamBreakConfig, sample_positions: jax.Array) -> jax.Array:
     search = create_neighbor_search(config)
     grid = search.grid

@@ -5,7 +5,6 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
-from jax.sharding import PartitionSpec as P
 
 from ..runtime.config import DamBreakConfig
 from .common import morton3_codes
@@ -51,42 +50,24 @@ def _axis_spacing(spacing: float | tuple[float, float, float]) -> tuple[float, f
     return (s, s, s)
 
 
-def deterministic_cell_capacity(
-    cell_size: float,
-    spacing: float | tuple[float, float, float],
-    compression_safety: float,
-) -> int:
-    """Deterministic upper bound on particles in a grid cell of side ``cell_size``.
-
-    A fluid sampled at ``spacing`` packs, at rest density, at most ``ceil(cell/spacing)+1``
-    lattice planes per axis into a cell-aligned slab. ``compression_safety`` covers
-    transient local compaction during violent flow. Because incompressible SPH cannot
-    exceed close packing, this is a hard bound: fixed-shape cell tables sized to it never
-    overflow (cf. CompactNSearch, which grows std::vectors instead).
-    """
-    sx, sy, sz = _axis_spacing(spacing)
-    planes = tuple(ceil_positive(float(cell_size) / s) + 1 for s in (sx, sy, sz))
-    rest_capacity = planes[0] * planes[1] * planes[2]
-    return max(ceil_positive(compression_safety * rest_capacity), 1)
-
-
 def deterministic_pairs_per_particle(
     cell_size: float,
     spacing: float | tuple[float, float, float],
     compression_safety: float,
 ) -> int:
-    """Deterministic upper bound on stored neighbor pairs per particle.
+    """Deterministic upper bound on stored *unique* (i<j) neighbour pairs per particle.
 
-    Bounds the particle centers inside the support sphere of radius ``cell_size`` at rest
-    density (sphere volume / volume-per-particle). Using the full (undirected) count to
-    size ``active_count * pairs`` already yields ~2x headroom over the unique i<j total;
-    ``compression_safety`` adds margin for compaction so no pair is ever dropped.
+    Each unordered pair is stored once, so the count is half the full cubic-spline
+    neighbour count inside the support sphere at rest density (sphere volume /
+    volume-per-particle / 2). ``compression_safety`` adds margin for transient compaction.
+    Sizing the pair buffer to ``active_count * this`` keeps it tight (the scatters touch
+    only real pairs) while remaining a hard kernel-derived bound, so it never overflows.
     """
     sx, sy, sz = _axis_spacing(spacing)
     cell_volume = sx * sy * sz
     sphere_volume = (4.0 / 3.0) * 3.141592653589793 * float(cell_size) ** 3
-    rest_neighbors = sphere_volume / max(cell_volume, 1.0e-30)
-    return max(ceil_positive(compression_safety * rest_neighbors), 1)
+    rest_pairs = 0.5 * sphere_volume / max(cell_volume, 1.0e-30)
+    return max(ceil_positive(compression_safety * rest_pairs), 1)
 
 
 def make_grid(
@@ -198,42 +179,6 @@ class JaxSearchGrid:
 
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, slots=True)
-class JaxCellOccupancy:
-    cell_ids: jnp.ndarray
-    active_cell_ids: jnp.ndarray
-    active_cell_coords: jnp.ndarray
-    counts: jnp.ndarray
-    active_valid: jnp.ndarray
-    overflow_count: jnp.ndarray
-
-    def tree_flatten(self) -> tuple[tuple[jax.Array, ...], None]:
-        return (
-            (
-                self.cell_ids,
-                self.active_cell_ids,
-                self.active_cell_coords,
-                self.counts,
-                self.active_valid,
-                self.overflow_count,
-            ),
-            None,
-        )
-
-    @classmethod
-    def tree_unflatten(cls, aux_data: None, children: tuple[jax.Array, ...]) -> "JaxCellOccupancy":
-        del aux_data
-        return cls(
-            cell_ids=children[0],
-            active_cell_ids=children[1],
-            active_cell_coords=children[2],
-            counts=children[3],
-            active_valid=children[4],
-            overflow_count=children[5],
-        )
-
-
-@jax.tree_util.register_pytree_node_class
-@dataclass(frozen=True, slots=True)
 class JaxCellTable:
     cell_ids: jnp.ndarray
     dense_cell_rows: jnp.ndarray
@@ -290,39 +235,6 @@ class JaxPairCandidates:
         return cls(i=children[0], j=children[1], valid=children[2], overflow_count=children[3])
 
 
-@jax.tree_util.register_pytree_node_class
-@dataclass(frozen=True, slots=True)
-class JaxFluidPairCandidates:
-    i: jnp.ndarray
-    j: jnp.ndarray
-    valid: jnp.ndarray
-    displacements: jnp.ndarray
-    dist2: jnp.ndarray
-    overflow_count: jnp.ndarray
-
-    def tree_flatten(self) -> tuple[tuple[jax.Array, ...], None]:
-        return (
-            self.i,
-            self.j,
-            self.valid,
-            self.displacements,
-            self.dist2,
-            self.overflow_count,
-        ), None
-
-    @classmethod
-    def tree_unflatten(cls, aux_data: None, children: tuple[jax.Array, ...]) -> "JaxFluidPairCandidates":
-        del aux_data
-        return cls(
-            i=children[0],
-            j=children[1],
-            valid=children[2],
-            displacements=children[3],
-            dist2=children[4],
-            overflow_count=children[5],
-        )
-
-
 def build_neighbor_offsets(
     cell_radius: int,
     strides: tuple[int, int, int],
@@ -374,13 +286,6 @@ def compute_cell_ids(grid: JaxSearchGrid, positions: jnp.ndarray) -> jnp.ndarray
     return coords @ grid.strides
 
 
-@jax.jit
-def compute_zsort_order(grid: JaxSearchGrid, positions: jnp.ndarray) -> jnp.ndarray:
-    cell_ids = compute_cell_ids(grid, positions)
-    coords = grid.cell_coords_lut[cell_ids]
-    return jnp.argsort(morton3_codes(coords), stable=True).astype(jnp.int32)
-
-
 @partial(jax.jit, static_argnames=("active_count",))
 def compute_zsort_order_masked(grid: JaxSearchGrid, positions: jnp.ndarray, active_count: int) -> jnp.ndarray:
     cell_ids = compute_cell_ids(grid, positions)
@@ -389,68 +294,6 @@ def compute_zsort_order_masked(grid: JaxSearchGrid, positions: jnp.ndarray, acti
     active = jnp.arange(positions.shape[0], dtype=jnp.int32) < jnp.asarray(active_count, dtype=jnp.int32)
     keys = jnp.where(active, keys, jnp.asarray(jnp.iinfo(keys.dtype).max, dtype=keys.dtype))
     return jnp.argsort(keys, stable=True).astype(jnp.int32)
-
-
-@partial(jax.jit, static_argnames=("particle_count",))
-def compute_zsort_order_from_table(grid: JaxSearchGrid, table: JaxCellTable, particle_count: int) -> jnp.ndarray:
-    del particle_count
-    coords = grid.cell_coords_lut[table.cell_ids]
-    return jnp.argsort(morton3_codes(coords), stable=True).astype(jnp.int32)
-
-
-@partial(jax.jit, static_argnames=("max_particles_per_cell", "active_count"))
-def build_cell_occupancy(
-    grid: JaxSearchGrid,
-    positions: jnp.ndarray,
-    max_particles_per_cell: int,
-    active_count: int | None = None,
-) -> JaxCellOccupancy:
-    particle_count = positions.shape[0]
-    active_particle_count = particle_count if active_count is None else int(active_count)
-    if active_particle_count == 0:
-        return JaxCellOccupancy(
-            cell_ids=jnp.empty(0, dtype=jnp.int32),
-            active_cell_ids=jnp.zeros(1, dtype=jnp.int32),
-            active_cell_coords=jnp.zeros((1, 3), dtype=jnp.int32),
-            counts=jnp.zeros(1, dtype=jnp.int32),
-            active_valid=jnp.zeros(1, dtype=bool),
-            overflow_count=jnp.array(0, dtype=jnp.int32),
-        )
-    coords, outside_grid = compute_cell_coords(grid, positions)
-    cell_ids = coords @ grid.strides
-    particle_active = jnp.arange(particle_count, dtype=jnp.int32) < jnp.asarray(active_particle_count, dtype=jnp.int32)
-    sortable_ids = jnp.where(particle_active & ~outside_grid, cell_ids, grid.cell_count)
-    order = jnp.argsort(sortable_ids, stable=True)
-    sorted_ids = sortable_ids[order]
-    sorted_active = sorted_ids < grid.cell_count
-    new_cell = jnp.concatenate(
-        (
-            sorted_active[:1],
-            sorted_active[1:] & (sorted_ids[1:] != sorted_ids[:-1]),
-        ),
-        axis=0,
-    )
-    max_active_cells = max(min(active_particle_count, grid.cell_count), 1)
-    active_slot = jnp.arange(max_active_cells, dtype=jnp.int32)
-    active_starts = jnp.nonzero(new_cell, size=max_active_cells, fill_value=0)[0].astype(jnp.int32)
-    active_count = jnp.sum(new_cell.astype(jnp.int32))
-    active_valid = active_slot < active_count
-    active_cell_ids = jnp.where(active_valid, sorted_ids[active_starts], 0).astype(jnp.int32)
-    active_ends = jnp.searchsorted(sorted_ids, active_cell_ids, side="right")
-    counts = jnp.where(active_valid, active_ends - active_starts, 0).astype(jnp.int32)
-    active_cell_coords = cell_ids_to_coords(active_cell_ids, grid.dims)
-    overflow_count = (
-        jnp.sum(_overflow_excess(counts, max_particles_per_cell))
-        + jnp.sum((particle_active & outside_grid).astype(jnp.int32))
-    ).astype(jnp.int32)
-    return JaxCellOccupancy(
-        cell_ids=jnp.where(particle_active & ~outside_grid, cell_ids, 0).astype(jnp.int32),
-        active_cell_ids=active_cell_ids,
-        active_cell_coords=active_cell_coords,
-        counts=counts,
-        active_valid=active_valid,
-        overflow_count=overflow_count,
-    )
 
 
 @partial(jax.jit, static_argnames=("max_particles_per_cell", "active_count"))
@@ -655,191 +498,6 @@ def compact_pair_candidates(candidates: JaxPairCandidates, max_pairs: int) -> Ja
         j=jnp.where(valid, candidates.j[packed_candidate_idx], 0).astype(jnp.int32),
         valid=valid,
         overflow_count=overflow_count,
-    )
-
-
-def _build_fluid_pair_neighbors_for_owner_block(
-    grid: JaxSearchGrid,
-    positions: jnp.ndarray,
-    table: JaxCellTable,
-    owner_ids: jnp.ndarray,
-    owner_cell_ids: jnp.ndarray,
-    owner_valid: jnp.ndarray,
-    support_radius: float,
-    max_pairs_per_block: int,
-    *,
-    strict_radius: bool,
-) -> JaxFluidPairCandidates:
-    owner_count = owner_ids.shape[0]
-    if owner_count == 0:
-        return JaxFluidPairCandidates(
-            i=jnp.zeros(max_pairs_per_block, dtype=jnp.int32),
-            j=jnp.zeros(max_pairs_per_block, dtype=jnp.int32),
-            valid=jnp.zeros(max_pairs_per_block, dtype=bool),
-            displacements=jnp.zeros((max_pairs_per_block, positions.shape[-1]), dtype=positions.dtype),
-            dist2=jnp.zeros(max_pairs_per_block, dtype=positions.dtype),
-            overflow_count=table.overflow_count,
-        )
-
-    owner_coords = cell_ids_to_coords(owner_cell_ids, grid.dims)
-    query_coords = owner_coords[:, None, :] + grid.pair_neighbor_offsets[None, :, :]
-    query_valid = jnp.all((query_coords >= 0) & (query_coords < grid.dims[None, None, :]), axis=2)
-    safe_coords = jnp.minimum(jnp.maximum(query_coords, 0), grid.dims[None, None, :] - 1)
-    query_cell_ids = (safe_coords * grid.strides[None, None, :]).sum(axis=2).astype(jnp.int32)
-    particles, slot_valid, _ = gather_cell_particles(
-        table,
-        query_cell_ids,
-        query_valid,
-        table.max_particles_per_cell,
-    )
-
-    owners = owner_ids[:, None, None]
-    same_cell = grid.pair_neighbor_cell_offsets[None, :, None] == 0
-    pair_valid = owner_valid[:, None, None] & slot_valid & jnp.where(same_cell, particles > owners, particles >= 0)
-    safe_particles = jnp.where(pair_valid, particles, 0).astype(jnp.int32)
-    displacements = positions[owner_ids, None, None, :] - positions[safe_particles]
-    dist2 = jnp.sum(displacements * displacements, axis=3)
-    h2 = support_radius * support_radius
-    radius_valid = dist2 < h2 if strict_radius else dist2 <= h2
-    candidate_valid = (pair_valid & radius_valid).reshape(-1)
-
-    valid_count = jnp.sum(candidate_valid.astype(jnp.int32))
-    overflow_count = (table.overflow_count + _overflow_excess(valid_count, max_pairs_per_block)).astype(jnp.int32)
-    packed_candidate_idx = jnp.nonzero(candidate_valid, size=max_pairs_per_block, fill_value=0)[0].astype(jnp.int32)
-    slot = jnp.arange(max_pairs_per_block, dtype=jnp.int32)
-    valid = slot < valid_count
-
-    slot_count = jnp.asarray(table.max_particles_per_cell, dtype=jnp.int32)
-    offset_count = jnp.asarray(grid.pair_neighbor_offsets.shape[0], dtype=jnp.int32)
-    owner_local = packed_candidate_idx // (offset_count * slot_count)
-    owner = owner_ids[owner_local]
-    neighbor = particles.reshape(-1)[packed_candidate_idx]
-    packed_displacements = displacements.reshape((-1, positions.shape[-1]))[packed_candidate_idx]
-    packed_dist2 = dist2.reshape(-1)[packed_candidate_idx]
-    return JaxFluidPairCandidates(
-        i=jnp.where(valid, owner, 0).astype(jnp.int32),
-        j=jnp.where(valid, neighbor, 0).astype(jnp.int32),
-        valid=valid,
-        displacements=jnp.where(valid[:, None], packed_displacements, 0.0),
-        dist2=jnp.where(valid, packed_dist2, 0.0),
-        overflow_count=overflow_count,
-    )
-
-
-@partial(jax.jit, static_argnames=("max_pairs", "active_count", "strict_radius"))
-def build_fluid_pair_neighbors_from_cell_stencil(
-    grid: JaxSearchGrid,
-    positions: jnp.ndarray,
-    table: JaxCellTable,
-    particle_cell_ids: jnp.ndarray,
-    support_radius: float,
-    max_pairs: int,
-    active_count: int | None = None,
-    *,
-    strict_radius: bool,
-) -> JaxPairCandidates:
-    particle_count = positions.shape[0]
-    active_particle_count = particle_count if active_count is None else int(active_count)
-    if active_particle_count == 0:
-        return JaxFluidPairCandidates(
-            i=jnp.zeros(max_pairs, dtype=jnp.int32),
-            j=jnp.zeros(max_pairs, dtype=jnp.int32),
-            valid=jnp.zeros(max_pairs, dtype=bool),
-            displacements=jnp.zeros((max_pairs, positions.shape[-1]), dtype=positions.dtype),
-            dist2=jnp.zeros(max_pairs, dtype=positions.dtype),
-            overflow_count=table.overflow_count,
-        )
-
-    mesh = jax.sharding.get_abstract_mesh()
-    mesh_axis_sizes = dict(zip(mesh.axis_names, mesh.axis_sizes, strict=True))
-    shard_count = mesh_axis_sizes.get("particle", 1)
-    if shard_count == 1:
-        return _build_fluid_pair_neighbors_for_owner_block(
-            grid,
-            positions,
-            table,
-            jnp.arange(active_particle_count, dtype=jnp.int32),
-            particle_cell_ids[:active_particle_count],
-            jnp.ones(active_particle_count, dtype=bool),
-            support_radius,
-            max_pairs,
-            strict_radius=strict_radius,
-        )
-
-    owner_block_size = ceil_positive(active_particle_count / shard_count)
-    owner_capacity = owner_block_size * shard_count
-    local_pair_capacity = ceil_positive(max_pairs / shard_count)
-    pair_capacity = local_pair_capacity * shard_count
-    owner_ids = jnp.arange(owner_capacity, dtype=jnp.int32)
-    owner_valid = owner_ids < jnp.asarray(active_particle_count, dtype=jnp.int32)
-    safe_owner_ids = jnp.where(owner_valid, owner_ids, 0).astype(jnp.int32)
-    owner_cell_ids = particle_cell_ids[safe_owner_ids]
-    positions = jax.lax.with_sharding_constraint(positions, P("particle", None))
-    particle_cell_ids = jax.lax.with_sharding_constraint(particle_cell_ids, P("particle"))
-    owner_ids = jax.lax.with_sharding_constraint(safe_owner_ids, P("particle"))
-    owner_cell_ids = jax.lax.with_sharding_constraint(owner_cell_ids, P("particle"))
-    owner_valid = jax.lax.with_sharding_constraint(owner_valid, P("particle"))
-    table = JaxCellTable(
-        cell_ids=jax.lax.with_sharding_constraint(table.cell_ids, P("particle")),
-        dense_cell_rows=jax.lax.with_sharding_constraint(table.dense_cell_rows, P()),
-        dense_cell_counts=jax.lax.with_sharding_constraint(table.dense_cell_counts, P()),
-        particle_ids=jax.lax.with_sharding_constraint(table.particle_ids, P()),
-        overflow_count=table.overflow_count,
-        max_particles_per_cell=table.max_particles_per_cell,
-    )
-
-    @jax.shard_map(
-        in_specs=(P(), P(), P(), P("particle"), P("particle"), P("particle"), P()),
-        out_specs=JaxFluidPairCandidates(P("particle"), P("particle"), P("particle"), P("particle", None), P("particle"), P()),
-        axis_names={"particle"},
-        check_vma=False,
-    )
-    def build_block_pairs(
-        grid: JaxSearchGrid,
-        positions: jnp.ndarray,
-        table: JaxCellTable,
-        owner_ids: jnp.ndarray,
-        owner_cell_ids: jnp.ndarray,
-        owner_valid: jnp.ndarray,
-        support_radius: jnp.ndarray,
-    ) -> JaxFluidPairCandidates:
-        block_pairs = _build_fluid_pair_neighbors_for_owner_block(
-            grid,
-            positions,
-            table,
-            owner_ids,
-            owner_cell_ids,
-            owner_valid,
-            support_radius,
-            local_pair_capacity,
-            strict_radius=strict_radius,
-        )
-        local_pair_overflow = block_pairs.overflow_count - table.overflow_count
-        return JaxFluidPairCandidates(
-            i=block_pairs.i,
-            j=block_pairs.j,
-            valid=block_pairs.valid,
-            displacements=block_pairs.displacements,
-            dist2=block_pairs.dist2,
-            overflow_count=(table.overflow_count + jax.lax.psum(local_pair_overflow, "particle")).astype(jnp.int32),
-        )
-
-    sharded_pairs = build_block_pairs(
-        grid,
-        positions,
-        table,
-        owner_ids,
-        owner_cell_ids,
-        owner_valid,
-        jnp.asarray(support_radius, dtype=positions.dtype),
-    )
-    return JaxFluidPairCandidates(
-        i=sharded_pairs.i.reshape((pair_capacity,)),
-        j=sharded_pairs.j.reshape((pair_capacity,)),
-        valid=sharded_pairs.valid.reshape((pair_capacity,)),
-        displacements=sharded_pairs.displacements.reshape((pair_capacity, positions.shape[-1])),
-        dist2=sharded_pairs.dist2.reshape((pair_capacity,)),
-        overflow_count=sharded_pairs.overflow_count,
     )
 
 

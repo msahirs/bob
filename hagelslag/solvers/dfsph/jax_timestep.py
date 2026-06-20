@@ -146,11 +146,11 @@ class DFSPH:
         )
         # One neighbour search: CompactNSearch on the host (cell size = h, OpenMP, dynamic
         # arrays so it can never overflow). The fluid pair buffer is sized ONCE from the
-        # kernel -- room for every particle's full cubic-spline neighbour list -- so the
-        # jitted solve compiles a single time and never recompiles. CompactNSearch reports
-        # the exact pair count each step and we assert it fits the buffer.
+        # kernel (unique-pair count x a compression margin) so the jitted solve compiles a
+        # single time and never recompiles, and the scatters stay tight. CompactNSearch
+        # reports the exact pair count each step and we assert it fits the buffer.
         self.max_pairs_per_particle = deterministic_pairs_per_particle(
-            float(support_radius), self.config.spacing_vec, 1.0
+            float(support_radius), self.config.spacing_vec, 1.1
         )
         self.max_fluid_pairs = max(1, self.active_particle_count * self.max_pairs_per_particle)
         self._search = HostNeighborSearch(float(support_radius), self.max_fluid_pairs)
@@ -271,12 +271,6 @@ class DFSPH:
         padded_accel = self._pad_particle_array(jnp.asarray(accel, dtype=self.dtype), fill_value=0.0)
         return self._trim_particles(compute_aij_pj(self._params, self._require_neighbors(), padded_accel))
 
-    def compute_pressure_accel_and_aij_pj(self, pressure_rho2: jax.Array) -> tuple[jax.Array, jax.Array]:
-        padded_pressure = self._pad_particle_array(jnp.asarray(pressure_rho2, dtype=self.dtype), fill_value=0.0)
-        active = self._params.particle_active_mask()
-        accel, aij = compute_pressure_accel_and_aij(self._params, self._require_neighbors(), padded_pressure, active)
-        return self._trim_particles(accel), self._trim_particles(aij)
-
     def _divergence_solve(self) -> tuple[int, list[float], float]:
         self._velocities, _pressure, self.simulation_data.pressure_rho2_v, iterations, residual, actual = divergence_solve(
             self._params,
@@ -284,27 +278,6 @@ class DFSPH:
             self._velocities,
             self.simulation_data.factors,
             self.simulation_data.pressure_rho2_v,
-            self.dt,
-            self._params.particle_active_mask(),
-        )
-        iterations_i, residual_f, actual_f = jax.device_get((iterations, residual, actual))
-        return int(iterations_i), [float(residual_f)], float(actual_f)
-
-    def _pressure_solve(self) -> tuple[int, list[float], float]:
-        (
-            self._velocities,
-            _pressure,
-            self.simulation_data.pressure_rho2,
-            iterations,
-            residual,
-            actual,
-        ) = pressure_solve(
-            self._params,
-            self._require_neighbors(),
-            self._densities,
-            self._velocities,
-            self.simulation_data.factors,
-            self.simulation_data.pressure_rho2,
             self.dt,
             self._params.particle_active_mask(),
         )

@@ -6,7 +6,7 @@ import jax
 import jax.numpy as jnp
 
 from ..runtime.config import DamBreakConfig
-from .base import BoundaryInteractionData, BoundaryModel, _empty_boundary_interactions
+from .base import BoundaryModel
 from .rigid_body import RigidBodyState
 from .volume_map import (
     BoxVolumeMap,
@@ -144,14 +144,6 @@ class Bender2019RuntimeData:
     def rigid_position(self) -> jnp.ndarray:
         return self.rigid_body.position
 
-    @property
-    def rigid_velocity(self) -> jnp.ndarray:
-        return self.rigid_body.velocity
-
-    @property
-    def rigid_angular_velocity(self) -> jnp.ndarray:
-        return self.rigid_body.angular_velocity
-
     def with_rigid_body(self, rigid_body: RigidBodyState) -> "Bender2019RuntimeData":
         return Bender2019RuntimeData(
             rigid_body=rigid_body,
@@ -259,11 +251,6 @@ class Bender2019BoundarySet:
         del aux_data
         return cls(tuple(children))
 
-    def with_body(self, index: int, body: Bender2019RuntimeData) -> "Bender2019BoundarySet":
-        bodies = list(self.bodies)
-        bodies[index] = body
-        return Bender2019BoundarySet(tuple(bodies))
-
     @property
     def rigid_body(self) -> RigidBodyState:
         if not self.bodies:
@@ -283,26 +270,6 @@ def query_bender_boundary_volume(data: Bender2019RuntimeData, local_x: jnp.ndarr
         data.map_cells,
         data.boundary_volume_nodes,
     )
-
-
-@jax.jit
-def query_bender_signed_distance_and_normal(
-    data: Bender2019RuntimeData,
-    local_x: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    dist, gradient = query_cubic_lagrange_field_and_gradient(
-        local_x,
-        data.map_domain_min,
-        data.map_domain_max,
-        data.map_resolution,
-        data.map_cell_size,
-        data.map_inv_cell_size,
-        data.map_cells,
-        data.signed_distance_nodes,
-    )
-    normal_length = jnp.linalg.norm(gradient, axis=1, keepdims=True)
-    normal = gradient / jnp.maximum(normal_length, 1.0e-12)
-    return dist, normal
 
 
 @jax.jit
@@ -360,20 +327,6 @@ def bender_point_velocity_local(data: Bender2019RuntimeData, local_points: jnp.n
     return data.rigid_body.point_velocity(world_points)
 
 
-def bender_point_velocity_by_body(
-    data: Bender2019RuntimeData | Bender2019BoundarySet,
-    body_id: jnp.ndarray,
-    points: jnp.ndarray,
-) -> jnp.ndarray:
-    if isinstance(data, Bender2019BoundarySet):
-        velocity = jnp.zeros_like(points)
-        for index, body in enumerate(data.bodies):
-            body_velocity = bender_point_velocity(body, points)
-            velocity = velocity + jnp.where((body_id == index)[:, None], body_velocity, 0.0)
-        return velocity
-    return bender_point_velocity(data, points)
-
-
 class BoundaryModelBender2019(BoundaryModel):
     def __init__(self, config: DamBreakConfig) -> None:
         box_min = jnp.asarray(config.domain_min)
@@ -415,67 +368,3 @@ class BoundaryModelBender2019(BoundaryModel):
         self._active_boundaryVolume = jnp.empty(particle_count, dtype=self.dtype)
         self._active_boundaryXj = jnp.empty((particle_count, 3), dtype=self.dtype)
         self._active_count = 0
-
-    def reset(self) -> None:
-        self.m_maxDist = 0.0
-        self.m_maxVel = 0.0
-        self.m_boundaryVolume = jnp.zeros_like(self.m_boundaryVolume)
-        self.m_boundaryXj = jnp.zeros_like(self.m_boundaryXj)
-        self._active_count = 0
-
-    def update_for_fluid(self, positions: jax.Array, velocities: jax.Array) -> None:
-        del velocities
-        positions = jnp.asarray(positions, dtype=self.dtype)
-        if self.m_boundaryVolume.shape[0] != positions.shape[0]:
-            self.initialize_fluid_state(positions.shape[0])
-        local_xi = self.rigid_body.world_to_local(positions)
-        dist, normal_local, boundary_volume = self.m_map.query_boundary_state(local_xi, need_volume=True)
-        normal_length = jnp.linalg.norm(normal_local, axis=1)
-        valid = (
-            (dist > 0.0)
-            & (dist < self.config.support_radius)
-            & jnp.isfinite(boundary_volume)
-            & (boundary_volume > 0.0)
-            & (normal_length > 1.0e-9)
-        )
-        owner = jnp.nonzero(valid, size=positions.shape[0], fill_value=0)[0].astype(jnp.int32)
-        active_count = int(jnp.sum(valid.astype(jnp.int32)))
-        d = jnp.maximum(dist + 0.5 * self.config.particle_radius, 2.0 * self.config.particle_radius)
-        local_xj = local_xi - d[:, None] * normal_local
-        active_xj = self.rigid_body.local_to_world(local_xj)
-        active_volume = jnp.where(valid, boundary_volume, 0.0)
-        self.m_boundaryVolume = active_volume
-        self.m_boundaryXj = jnp.where(valid[:, None], active_xj, 0.0)
-        self._active_owner = owner
-        self._active_boundaryVolume = active_volume[owner]
-        self._active_boundaryXj = active_xj[owner]
-        self._active_count = active_count
-
-    def prepare_boundary_interactions(
-        self,
-        fluid_positions: jax.Array,
-        boundary_owner: jax.Array,
-        boundary_neighbor: jax.Array,
-        particle_count: int,
-        buffers: object,
-    ) -> BoundaryInteractionData:
-        del boundary_owner, boundary_neighbor
-        if self._active_count == 0:
-            return _empty_boundary_interactions(particle_count, buffers, self.dtype)
-        owner = self._active_owner[: self._active_count]
-        sample_positions = self._active_boundaryXj[: self._active_count]
-        sample_volumes = self._active_boundaryVolume[: self._active_count]
-        displacements = jnp.asarray(fluid_positions, dtype=sample_positions.dtype)[owner] - sample_positions
-        pair_velocities = self.rigid_body.point_velocity(sample_positions)
-        dist2 = jnp.einsum("ij,ij->i", displacements, displacements)
-        counts = jnp.bincount(owner, length=particle_count)
-        ptr = jnp.concatenate((jnp.zeros(1, dtype=jnp.int32), jnp.cumsum(counts).astype(jnp.int32)))
-        return BoundaryInteractionData(
-            owner=owner,
-            ptr=ptr,
-            sample_positions=sample_positions,
-            sample_volumes=sample_volumes,
-            pair_velocities=pair_velocities,
-            displacements=displacements,
-            dist2=dist2,
-        )

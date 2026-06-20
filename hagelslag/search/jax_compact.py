@@ -3,23 +3,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import jax
-import jax.numpy as jnp
 
 from ..runtime.config import DamBreakConfig
-from .jax_utils import (
-    JaxCellTable,
-    JaxFluidPairCandidates,
-    JaxSearchGrid,
-    build_fluid_pair_neighbors_from_cell_stencil,
-    lattice_cell_capacity,
-    make_grid,
-)
+from .jax_utils import JaxSearchGrid, lattice_cell_capacity, make_grid
 
 
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, slots=True)
 class CompactNSearch:
-    """Fixed-radius compact cell search with CompactNSearch cell-size semantics."""
+    """CompactNSearch cell-size semantics. Provides the uniform grid (cell size = support
+    radius, z-sort) shared by the solver and boundaries; the fluid pair query itself is
+    performed by the host CompactNSearch (search.cns)."""
 
     grid: JaxSearchGrid
     support_radius: float
@@ -47,23 +41,4 @@ class CompactNSearch:
                 cell_radius=1,
             ),
             support_radius=support_radius,
-        )
-
-    def build_pair_neighbors(
-        self,
-        positions: jnp.ndarray,
-        table: JaxCellTable,
-        particle_cell_ids: jnp.ndarray,
-        max_pairs: int,
-        active_count: int | None = None,
-    ) -> JaxFluidPairCandidates:
-        return build_fluid_pair_neighbors_from_cell_stencil(
-            self.grid,
-            positions,
-            table,
-            particle_cell_ids,
-            self.support_radius,
-            max_pairs,
-            active_count,
-            strict_radius=True,
         )
