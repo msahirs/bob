@@ -1,9 +1,10 @@
 import argparse
 import math
 import os
+import sys
 import time
-from statistics import median
 from functools import partial
+from statistics import median
 
 os.environ.setdefault("JAX_PLATFORMS", "cpu")
 os.environ.setdefault("MPI4JAX_NO_WARN_JAX_VERSION", "1")
@@ -34,7 +35,25 @@ def factor_grid(size):
     return px, size // px
 
 
-nproc_x, nproc_y = factor_grid(mpi_size)
+def parse_proc_grid(value):
+    try:
+        px_s, py_s = value.lower().split("x", 1)
+        px, py = int(px_s), int(py_s)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("process grid must be formatted as PXxPY") from exc
+    if px <= 0 or py <= 0:
+        raise argparse.ArgumentTypeError("process grid dimensions must be positive")
+    if px * py != mpi_size:
+        raise argparse.ArgumentTypeError(f"process grid {px}x{py} does not match {mpi_size} MPI ranks")
+    return px, py
+
+
+_early_parser = argparse.ArgumentParser(add_help=False)
+_early_parser.add_argument("--proc-grid", type=parse_proc_grid, default=None)
+_early_args, _remaining_argv = _early_parser.parse_known_args()
+sys.argv = [sys.argv[0], *_remaining_argv]
+
+nproc_x, nproc_y = _early_args.proc_grid or factor_grid(mpi_size)
 proc_idx = (mpi_rank // nproc_y, mpi_rank % nproc_y)
 
 
@@ -49,36 +68,61 @@ neighbors = {
     "south": rank_of(proc_idx[0] + 1, proc_idx[1]),
     "west": rank_of(proc_idx[0], proc_idx[1] - 1),
     "east": rank_of(proc_idx[0], proc_idx[1] + 1),
-    "northwest": rank_of(proc_idx[0] - 1, proc_idx[1] - 1),
-    "northeast": rank_of(proc_idx[0] - 1, proc_idx[1] + 1),
-    "southwest": rank_of(proc_idx[0] + 1, proc_idx[1] - 1),
-    "southeast": rank_of(proc_idx[0] + 1, proc_idx[1] + 1),
 }
+
+TAG_NORTH = 101
+TAG_SOUTH = 102
+TAG_WEST = 103
+TAG_EAST = 104
 
 
 def exact_solution(x, y):
     return jnp.sin(jnp.pi * x) * jnp.cos(jnp.pi * (y - 0.5))
 
 
-def q1_fe_stiffness_apply_ghosted(u):
-    """Apply assembled Q1 finite-element stiffness on a structured quad mesh."""
-    center = u[1:-1, 1:-1]
-    neighbor_sum = (
-        u[:-2, :-2]
-        + u[:-2, 1:-1]
-        + u[:-2, 2:]
-        + u[1:-1, :-2]
-        + u[1:-1, 2:]
-        + u[2:, :-2]
-        + u[2:, 1:-1]
-        + u[2:, 2:]
+def build_q1_sparse_operator(local_nx, local_ny, hx, hy):
+    """Build a fixed-width sparse Q1 stiffness matrix over the ghosted vector.
+
+    The storage is ELLPACK-like: each owned row stores its nine nonzero column
+    indices into the flattened ghosted field plus the corresponding values.
+    Physical Dirichlet boundaries are represented by zero-valued ghost nodes.
+    """
+    ax = hy / hx
+    ay = hx / hy
+    diagonal = -((ax + ay) / 6.0)
+    x_axis = (ay - 2.0 * ax) / 3.0
+    y_axis = (ax - 2.0 * ay) / 3.0
+    center = (4.0 / 3.0) * (ax + ay)
+    row_values = jnp.asarray(
+        [
+            diagonal,
+            x_axis,
+            diagonal,
+            y_axis,
+            center,
+            y_axis,
+            diagonal,
+            x_axis,
+            diagonal,
+        ],
+        dtype=hx.dtype,
     )
-    return (8.0 / 3.0) * center - (1.0 / 3.0) * neighbor_sum
+
+    offsets_i = jnp.asarray([-1, -1, -1, 0, 0, 0, 1, 1, 1], dtype=jnp.int32)
+    offsets_j = jnp.asarray([-1, 0, 1, -1, 0, 1, -1, 0, 1], dtype=jnp.int32)
+    row_i = jnp.arange(1, local_nx + 1, dtype=jnp.int32)[:, None, None]
+    row_j = jnp.arange(1, local_ny + 1, dtype=jnp.int32)[None, :, None]
+    ghosted_ny = jnp.asarray(local_ny + 2, dtype=jnp.int32)
+    cols = (row_i + offsets_i) * ghosted_ny + (row_j + offsets_j)
+    vals = jnp.broadcast_to(row_values, cols.shape)
+    return cols, vals
 
 
-def q1_fe_stiffness_apply_local_dirichlet(u):
-    """Apply the rank-local FE block with zero values outside this rank."""
-    return q1_fe_stiffness_apply_ghosted(jnp.pad(u, ((1, 1), (1, 1))))
+@jax.jit
+def sparse_matvec_ghosted(ghosted, cols, vals):
+    """Apply the explicit sparse operator to a ghosted local vector."""
+    flat = jnp.ravel(ghosted)
+    return jnp.sum(vals * flat[cols], axis=-1)
 
 
 def local_shape_and_offset(nx, ny):
@@ -93,66 +137,76 @@ def local_shape_and_offset(nx, ny):
 def build_local_fields(nx, ny):
     local_nx, local_ny, start_x, start_y = local_shape_and_offset(nx, ny)
     dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
-    h = jnp.asarray(1.0 / (nx + 1), dtype=dtype)
+    hx = jnp.asarray(1.0 / (nx + 1), dtype=dtype)
+    hy = jnp.asarray(1.0 / (ny + 1), dtype=dtype)
     ix = jnp.arange(start_x, start_x + local_nx + 2, dtype=dtype)
     iy = jnp.arange(start_y, start_y + local_ny + 2, dtype=dtype)
-    x = ix[:, None] * h
-    y = iy[None, :] * h
+    x = ix[:, None] * hx
+    y = iy[None, :] * hy
     exact_ghosted = exact_solution(x, y)
-    return q1_fe_stiffness_apply_ghosted(exact_ghosted), exact_ghosted[1:-1, 1:-1]
+    sparse_cols, sparse_vals = build_q1_sparse_operator(local_nx, local_ny, hx, hy)
+    load = sparse_matvec_ghosted(exact_ghosted, sparse_cols, sparse_vals)
+    return load, exact_ghosted[1:-1, 1:-1], hx, hy, sparse_cols, sparse_vals
 
 
-def build_domain_masks(local_nx, local_ny):
-    """Return masks for MPI-coupled interface nodes and private local nodes."""
-    interface = [[False for _ in range(local_ny)] for _ in range(local_nx)]
-
-    if neighbors["north"] != MPI.PROC_NULL:
-        interface[0] = [True for _ in range(local_ny)]
-    if neighbors["south"] != MPI.PROC_NULL:
-        interface[-1] = [True for _ in range(local_ny)]
-    if neighbors["west"] != MPI.PROC_NULL:
-        for row in interface:
-            row[0] = True
-    if neighbors["east"] != MPI.PROC_NULL:
-        for row in interface:
-            row[-1] = True
-
-    interface = jnp.asarray(interface)
-    return interface, jnp.logical_not(interface)
-
-
-def _sendrecv_or_zero(send_arr, recv_arr, peer):
+def _sendrecv_or_zero(send_arr, recv_arr, peer, *, sendtag, recvtag):
     if peer == MPI.PROC_NULL:
         return jnp.zeros_like(recv_arr)
-    return mpi4jax.sendrecv(send_arr, recv_arr, source=peer, dest=peer, comm=mpi_comm)
+    return mpi4jax.sendrecv(
+        send_arr,
+        recv_arr,
+        source=peer,
+        dest=peer,
+        sendtag=sendtag,
+        recvtag=recvtag,
+        comm=mpi_comm,
+    )
 
 
 @jax.jit
 def exchange_ghosts(interior):
-    """Return local array with a one-node ghost layer around interior."""
+    """Return a local FE vector with the one-layer MPI halo filled."""
     out = jnp.pad(interior, ((1, 1), (1, 1)))
-    top = _sendrecv_or_zero(interior[0, :], jnp.empty_like(interior[0, :]), neighbors["north"])
-    bottom = _sendrecv_or_zero(interior[-1, :], jnp.empty_like(interior[-1, :]), neighbors["south"])
-    left = _sendrecv_or_zero(interior[:, 0], jnp.empty_like(interior[:, 0]), neighbors["west"])
-    right = _sendrecv_or_zero(interior[:, -1], jnp.empty_like(interior[:, -1]), neighbors["east"])
-    nw = _sendrecv_or_zero(interior[0, 0], jnp.empty_like(interior[0, 0]), neighbors["northwest"])
-    ne = _sendrecv_or_zero(interior[0, -1], jnp.empty_like(interior[0, -1]), neighbors["northeast"])
-    sw = _sendrecv_or_zero(interior[-1, 0], jnp.empty_like(interior[-1, 0]), neighbors["southwest"])
-    se = _sendrecv_or_zero(interior[-1, -1], jnp.empty_like(interior[-1, -1]), neighbors["southeast"])
+
+    top = _sendrecv_or_zero(
+        interior[0, :],
+        jnp.empty_like(interior[0, :]),
+        neighbors["north"],
+        sendtag=TAG_NORTH,
+        recvtag=TAG_SOUTH,
+    )
+    bottom = _sendrecv_or_zero(
+        interior[-1, :],
+        jnp.empty_like(interior[-1, :]),
+        neighbors["south"],
+        sendtag=TAG_SOUTH,
+        recvtag=TAG_NORTH,
+    )
     out = out.at[0, 1:-1].set(top)
     out = out.at[-1, 1:-1].set(bottom)
-    out = out.at[1:-1, 0].set(left)
-    out = out.at[1:-1, -1].set(right)
-    out = out.at[0, 0].set(nw)
-    out = out.at[0, -1].set(ne)
-    out = out.at[-1, 0].set(sw)
-    out = out.at[-1, -1].set(se)
+
+    left = _sendrecv_or_zero(
+        out[:, 1],
+        jnp.empty_like(out[:, 1]),
+        neighbors["west"],
+        sendtag=TAG_WEST,
+        recvtag=TAG_EAST,
+    )
+    right = _sendrecv_or_zero(
+        out[:, -2],
+        jnp.empty_like(out[:, -2]),
+        neighbors["east"],
+        sendtag=TAG_EAST,
+        recvtag=TAG_WEST,
+    )
+    out = out.at[:, 0].set(left)
+    out = out.at[:, -1].set(right)
     return out
 
 
 @jax.jit
-def distributed_fe_apply(interior):
-    return q1_fe_stiffness_apply_ghosted(exchange_ghosts(interior))
+def distributed_fe_apply(interior, sparse_cols, sparse_vals):
+    return sparse_matvec_ghosted(exchange_ghosts(interior), sparse_cols, sparse_vals)
 
 
 @jax.jit
@@ -161,116 +215,24 @@ def global_dot(a, b):
     return mpi4jax.allreduce(local, op=MPI.SUM, comm=mpi_comm)
 
 
-@jax.jit
-def global_masked_dot(a, b, mask):
-    local = jnp.sum(jnp.where(mask, a * b, 0.0))
-    return mpi4jax.allreduce(local, op=MPI.SUM, comm=mpi_comm)
-
-
-@partial(jax.jit, static_argnums=(2,))
-def local_fe_cg(rhs, active_mask, iters):
-    """Solve a rank-local FE block approximately, with no MPI communication."""
-    rhs = jnp.where(active_mask, rhs, 0.0)
-    x = jnp.zeros_like(rhs)
-    r = rhs
-    p = r
-    rs = jnp.sum(r * r)
-
-    def body(_, state):
-        x, r, p, rs = state
-        ap = jnp.where(active_mask, q1_fe_stiffness_apply_local_dirichlet(p), 0.0)
-        denom = jnp.sum(p * ap)
-        active = (rs > 0.0) & (denom != 0.0)
-        alpha = jnp.where(active, rs / denom, 0.0)
-        x = x + alpha * p
-        r = r - alpha * ap
-        rs_new = jnp.sum(r * r)
-        beta = jnp.where((rs > 0.0) & active, rs_new / rs, 0.0)
-        p = r + beta * p
-        return x, r, p, rs_new
-
-    x, _r, _p, _rs = jax.lax.fori_loop(0, iters, body, (x, r, p, rs))
-    return jnp.where(active_mask, x, 0.0)
-
-
 @partial(jax.jit, static_argnums=(3,))
-def schur_rhs(load, interface_mask, interior_mask, local_iters):
-    """Build b_B - A_BI A_II^-1 b_I for interface-only CG."""
-    interior = local_fe_cg(jnp.where(interior_mask, load, 0.0), interior_mask, local_iters)
-    residual = load - distributed_fe_apply(interior)
-    return jnp.where(interface_mask, residual, 0.0)
-
-
-@partial(jax.jit, static_argnums=(3,))
-def schur_apply(interface_values, interface_mask, interior_mask, local_iters):
-    """Apply the interface Schur complement with local interior elimination."""
-    interface_values = jnp.where(interface_mask, interface_values, 0.0)
-    interior_rhs = -jnp.where(
-        interior_mask,
-        q1_fe_stiffness_apply_local_dirichlet(interface_values),
-        0.0,
-    )
-    interior = local_fe_cg(interior_rhs, interior_mask, local_iters)
-    full_field = interface_values + interior
-    return jnp.where(interface_mask, distributed_fe_apply(full_field), 0.0)
-
-
-@partial(jax.jit, static_argnums=(3, 4))
-def distributed_schur_cg(
-    load,
-    interface_mask,
-    interior_mask,
-    interface_iters,
-    local_iters,
-):
-    """Solve by keeping MPI CG on the smaller subdomain-interface problem."""
-    rhs = schur_rhs(load, interface_mask, interior_mask, local_iters)
+def distributed_cg(load, sparse_cols, sparse_vals, iters):
+    """Sparse distributed FE CG: one halo exchange and two reductions per iteration."""
     x = jnp.zeros_like(load)
-    r = rhs
-    p = r
-    rs = global_masked_dot(r, r, interface_mask)
-
-    def body(_, state):
-        x, r, p, rs = state
-        ap = schur_apply(p, interface_mask, interior_mask, local_iters)
-        denom = global_masked_dot(p, ap, interface_mask)
-        active = (rs > 0.0) & (denom != 0.0)
-        alpha = jnp.where(active, rs / denom, 0.0)
-        x = x + alpha * p
-        r = r - alpha * ap
-        rs_new = global_masked_dot(r, r, interface_mask)
-        beta = jnp.where((rs > 0.0) & active, rs_new / rs, 0.0)
-        p = r + beta * p
-        return x, r, p, rs_new
-
-    interface, _r, _p, _rs = jax.lax.fori_loop(0, interface_iters, body, (x, r, p, rs))
-
-    interior_rhs = jnp.where(
-        interior_mask,
-        load - q1_fe_stiffness_apply_local_dirichlet(interface),
-        0.0,
-    )
-    interior = local_fe_cg(interior_rhs, interior_mask, local_iters)
-    solution = jnp.where(interface_mask, interface, interior)
-    residual = load - distributed_fe_apply(solution)
-    return solution, jnp.sqrt(global_dot(residual, residual))
-
-
-@partial(jax.jit, static_argnums=(1,))
-def distributed_cg(load, iters):
-    x = jnp.zeros_like(load)
-    r = load - distributed_fe_apply(x)
+    r = load
     p = r
     rs = global_dot(r, r)
 
     def body(_, state):
         x, r, p, rs = state
-        ap = distributed_fe_apply(p)
-        alpha = rs / global_dot(p, ap)
+        ap = distributed_fe_apply(p, sparse_cols, sparse_vals)
+        denom = global_dot(p, ap)
+        active = (rs > 0.0) & (denom != 0.0)
+        alpha = jnp.where(active, rs / denom, 0.0)
         x = x + alpha * p
         r = r - alpha * ap
         rs_new = global_dot(r, r)
-        beta = rs_new / rs
+        beta = jnp.where((rs > 0.0) & active, rs_new / rs, 0.0)
         p = r + beta * p
         return x, r, p, rs_new
 
@@ -278,26 +240,45 @@ def distributed_cg(load, iters):
     return x, jnp.sqrt(rs)
 
 
-def run(nx, ny, method, iters, interface_iters, local_iters, repeats):
-    load, exact = build_local_fields(nx, ny)
-    h = 1.0 / (nx + 1)
+@partial(jax.jit, static_argnums=(3,))
+def repeated_sparse_apply(x, sparse_cols, sparse_vals, iters):
+    """Sparse FE apply benchmark: halo exchanges only, no per-iteration reductions."""
+    def body(_, v):
+        return v - 0.1 * distributed_fe_apply(v, sparse_cols, sparse_vals)
+
+    return jax.lax.fori_loop(0, iters, body, x)
+
+
+def interface_unknowns(local_nx, local_ny):
+    row_halos = int(neighbors["north"] != MPI.PROC_NULL) + int(neighbors["south"] != MPI.PROC_NULL)
+    col_halos = int(neighbors["west"] != MPI.PROC_NULL) + int(neighbors["east"] != MPI.PROC_NULL)
+    corner_duplicates = row_halos * col_halos
+    return row_halos * local_ny + col_halos * local_nx - corner_duplicates
+
+
+def resolve_global_shape(args):
+    if (args.local_nx is None) != (args.local_ny is None):
+        raise ValueError("--local-nx and --local-ny must be provided together")
+    if args.local_nx is not None:
+        if args.local_nx <= 0 or args.local_ny <= 0:
+            raise ValueError("local grid dimensions must be positive")
+        return args.local_nx * nproc_x, args.local_ny * nproc_y
+    return args.nx, args.ny
+
+
+def run(nx, ny, iters, repeats, mode):
+    load, exact, hx, hy, sparse_cols, sparse_vals = build_local_fields(nx, ny)
+    cell_area = hx * hy
     local_nx, local_ny, _start_x, _start_y = local_shape_and_offset(nx, ny)
-    interface_mask, interior_mask = build_domain_masks(local_nx, local_ny)
 
-    if method == "cg":
-        solve = lambda: distributed_cg(load, iters)
-    elif method == "schur":
-        solve = lambda: distributed_schur_cg(
-            load,
-            interface_mask,
-            interior_mask,
-            interface_iters,
-            local_iters,
-        )
+    if mode == "solve":
+        run_kernel = lambda: distributed_cg(load, sparse_cols, sparse_vals, iters)
+    elif mode == "apply":
+        run_kernel = lambda: (repeated_sparse_apply(exact, sparse_cols, sparse_vals, iters), jnp.asarray(0.0, dtype=exact.dtype))
     else:
-        raise ValueError(f"unknown method: {method}")
+        raise ValueError(f"unknown mode: {mode}")
 
-    u, res = solve()
+    u, res = run_kernel()
     u.block_until_ready()
     mpi_comm.Barrier()
 
@@ -305,63 +286,70 @@ def run(nx, ny, method, iters, interface_iters, local_iters, repeats):
     for _ in range(repeats):
         mpi_comm.Barrier()
         t0 = time.perf_counter()
-        u, res = solve()
+        u, res = run_kernel()
         u.block_until_ready()
         mpi_comm.Barrier()
         times.append(time.perf_counter() - t0)
 
-    err2 = h * h * global_dot(u - exact, u - exact)
-    err_l2 = jnp.sqrt(err2)
-    err_l2.block_until_ready()
-    interface_unknowns = int(interface_mask.sum())
-    interior_unknowns = int(interior_mask.sum())
+    apply_residual = distributed_fe_apply(exact, sparse_cols, sparse_vals) - load
+    apply_err_l2 = jnp.sqrt(cell_area * global_dot(apply_residual, apply_residual))
+    if mode == "solve":
+        result_norm_l2 = jnp.sqrt(cell_area * global_dot(u - exact, u - exact))
+    else:
+        result_norm_l2 = jnp.sqrt(cell_area * global_dot(u, u))
+    apply_err_l2.block_until_ready()
+    result_norm_l2.block_until_ready()
+
+    interface_count = interface_unknowns(local_nx, local_ny)
     return (
         local_nx,
         local_ny,
-        interface_unknowns,
-        interior_unknowns,
+        interface_count,
+        local_nx * local_ny - interface_count,
         min(times),
         float(median(times)),
         float(res),
-        float(err_l2),
+        float(result_norm_l2),
+        float(apply_err_l2),
     )
 
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--proc-grid", type=parse_proc_grid, default=(nproc_x, nproc_y))
     parser.add_argument("--nx", type=int, default=128)
     parser.add_argument("--ny", type=int, default=128)
-    parser.add_argument("--method", choices=("schur", "cg"), default="schur")
+    parser.add_argument("--local-nx", type=int, default=None)
+    parser.add_argument("--local-ny", type=int, default=None)
     parser.add_argument("--iters", type=int, default=200)
-    parser.add_argument("--interface-iters", type=int, default=80)
-    parser.add_argument("--local-iters", type=int, default=80)
     parser.add_argument("--repeats", type=int, default=5)
+    parser.add_argument("--mode", choices=("solve", "apply"), default="solve")
     args = parser.parse_args()
 
-    local_nx, local_ny, n_interface, n_interior, best, med, res, err = run(
-        args.nx,
-        args.ny,
-        args.method,
+    nx, ny = resolve_global_shape(args)
+    local_nx, local_ny, n_interface, n_interior, best, med, res, norm, apply_err = run(
+        nx,
+        ny,
         args.iters,
-        args.interface_iters,
-        args.local_iters,
         args.repeats,
+        args.mode,
     )
     if mpi_rank == 0:
-        solver = (
-            f"CG {args.iters} iterations"
-            if args.method == "cg"
-            else f"Schur interface CG {args.interface_iters} iterations, local FE CG {args.local_iters} iterations"
+        kernel = (
+            f"distributed sparse FE CG {args.iters} iterations"
+            if args.mode == "solve"
+            else f"distributed sparse FE apply {args.iters} iterations"
         )
         print(
             f"{nproc_x}x{nproc_y} MPI grid | "
             f"{local_nx}x{local_ny} local unknowns/rank | "
-            f"{n_interface} interface + {n_interior} local unknowns/rank | "
-            f"{solver} | "
+            f"{n_interface} interface + {n_interior} private unknowns/rank | "
+            f"{kernel} | "
             f"best {best:.6f}s | "
             f"median {med:.6f}s | "
             f"res {res:.3e} | "
-            f"L2 err {err:.3e}"
+            f"{'L2 err' if args.mode == 'solve' else 'L2 norm'} {norm:.3e} | "
+            f"apply err {apply_err:.3e}"
         )
 
 

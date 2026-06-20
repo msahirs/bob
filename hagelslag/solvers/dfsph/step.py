@@ -14,7 +14,7 @@ from ...viscosity.standard import (
     compute_standard_viscosity_acceleration,
     compute_standard_viscosity_acceleration_and_boundary_forces,
 )
-from .neighbors import NeighborState, precompute_neighbors
+from .neighbors import NeighborState, assemble_neighbor_state
 from .operators import compute_densities, compute_factors, divergence_solve, pressure_solve
 from .params import DFSPHParameters
 
@@ -22,7 +22,6 @@ from .params import DFSPHParameters
 def _dynamic_bender_pair_mask(bender, neighbors: NeighborState) -> jax.Array:
     if not isinstance(bender, Bender2019BoundarySet):
         return neighbors.boundary_valid
-
     mask = jnp.zeros_like(neighbors.boundary_valid)
     for body_index, body in enumerate(bender.bodies):
         if body.rigid_body.dynamic:
@@ -34,7 +33,6 @@ def _apply_bender_gravity(bender, gravity: jax.Array, dt: jax.Array):
     if not isinstance(bender, Bender2019BoundarySet):
         rb = bender.rigid_body.add_force(bender.rigid_body.mass * gravity, dt)
         return bender.with_rigid_body(rb)
-
     updated_bodies = list(bender.bodies)
     for body_index, body in enumerate(bender.bodies):
         if body.rigid_body.dynamic:
@@ -58,12 +56,29 @@ def update_time_step_size_cfl(
     return jnp.maximum(h, params.cfl_min_time_step_size)
 
 
-@jax.jit
-def _precompute_fn(params: DFSPHParameters, positions: jax.Array) -> NeighborState:
-    return precompute_neighbors(params, positions)
+def build_neighbors_from_pairs(
+    params: DFSPHParameters,
+    positions: jax.Array,
+    fluid_pair_i: jax.Array,
+    fluid_pair_j: jax.Array,
+    fluid_valid: jax.Array,
+) -> NeighborState:
+    """Assemble the NeighborState from the neighbour search's fluid pair list.
+
+    Displacements/dist2 are computed here in the solver precision; the analytic bender
+    boundary is built in JAX. This is the single bridge between any NeighborSearch (today
+    CompactNSearch on the host, a CUDA search later) and the physics.
+    """
+    displacements = positions[fluid_pair_i] - positions[fluid_pair_j]
+    dist2 = jnp.sum(displacements * displacements, axis=1)
+    cell_ids = jnp.zeros(params.particle_count, dtype=jnp.int32)  # bender boundary is analytic
+    return assemble_neighbor_state(
+        params, positions, cell_ids, fluid_pair_i, fluid_pair_j, fluid_valid,
+        displacements, dist2, jnp.asarray(0, dtype=jnp.int32),
+    )
 
 
-def _step_core(
+def step(
     params: DFSPHParameters,
     bender,
     positions: jax.Array,
@@ -72,22 +87,22 @@ def _step_core(
     pressure_rho2: jax.Array,
     pressure_rho2_v: jax.Array,
     dt: jax.Array,
+    fluid_pair_i: jax.Array,
+    fluid_pair_j: jax.Array,
+    fluid_valid: jax.Array,
 ) -> tuple[jax.Array, ...]:
+    """One DFSPH step (SPlisHSPlasH TimeStepDFSPH::step): density, divergence-free solve,
+    non-pressure forces, constant-density pressure solve, rigid-body coupling, integrate."""
     if params.use_bender_boundary and has_dynamic_bender_body(bender):
         params = params.with_bender(bender)
+    neighbors = build_neighbors_from_pairs(params, positions, fluid_pair_i, fluid_pair_j, fluid_valid)
+
     active = params.particle_active_mask()
     gravity = jnp.asarray(params.gravity, dtype=params.dtype)
-    neighbors = precompute_neighbors(params, positions)
     densities = compute_densities(params, neighbors, active)
     factors = compute_factors(params, neighbors)
     velocities, divergence_pressure, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
-        params,
-        neighbors,
-        velocities,
-        factors,
-        pressure_rho2_v,
-        dt,
-        active,
+        params, neighbors, velocities, factors, pressure_rho2_v, dt, active,
     )
 
     accel = jnp.broadcast_to(gravity[None, :], velocities.shape)
@@ -95,52 +110,27 @@ def _step_core(
     if params.use_bender_boundary:
         viscosity_accel = compute_standard_viscosity_acceleration(params, neighbors, positions, velocities, densities, active)
     else:
-        viscosity_accel, _viscosity_force_points, _viscosity_forces, _viscosity_body_id = compute_standard_viscosity_acceleration_and_boundary_forces(
-            params,
-            neighbors,
-            positions,
-            velocities,
-            densities,
-            active,
+        viscosity_accel, _fp, _ff, _fb = compute_standard_viscosity_acceleration_and_boundary_forces(
+            params, neighbors, positions, velocities, densities, active,
         )
-    accel = accel + viscosity_accel
-    accel = jnp.where(active[:, None], accel, 0.0)
+    accel = jnp.where(active[:, None], accel + viscosity_accel, 0.0)
     dt_next = update_time_step_size_cfl(params, velocities, accel, dt)
-    velocities = velocities + dt * accel
-    velocities = jnp.where(active[:, None], velocities, 0.0)
+    velocities = jnp.where(active[:, None], velocities + dt * accel, 0.0)
 
     velocities, pressure, pressure_rho2, pressure_iter, pressure_residual, pressure_actual = pressure_solve(
-        params,
-        neighbors,
-        densities,
-        velocities,
-        factors,
-        pressure_rho2,
-        dt,
-        active,
+        params, neighbors, densities, velocities, factors, pressure_rho2, dt, active,
     )
     velocities = jnp.where(active[:, None], velocities, 0.0)
+
     if params.use_bender_boundary:
         dynamic_pair_mask = _dynamic_bender_pair_mask(bender, neighbors)
 
         def apply_contacting_bender(_: None):
             updated_bender = apply_bender_boundary_pressure_forces(
-                params,
-                bender,
-                neighbors,
-                positions,
-                divergence_pressure,
-                pressure,
-                gravity,
-                dt,
+                params, bender, neighbors, positions, divergence_pressure, pressure, gravity, dt,
             )
-            updated_params = params.with_bender(updated_bender)
             updated_velocities, updated_bender = apply_bender_no_slip_constraints(
-                updated_params,
-                updated_bender,
-                neighbors,
-                positions,
-                velocities,
+                params.with_bender(updated_bender), updated_bender, neighbors, positions, velocities,
             )
             return updated_velocities, updated_bender
 
@@ -148,122 +138,29 @@ def _step_core(
             return velocities, _apply_bender_gravity(bender, gravity, dt)
 
         velocities, bender = jax.lax.cond(jnp.any(dynamic_pair_mask), apply_contacting_bender, apply_free_bender, None)
-        params = params.with_bender(bender)
-        bender = integrate_bender_rigid_bodies(params, bender, dt)
+        bender = integrate_bender_rigid_bodies(params.with_bender(bender), bender, dt)
+
     positions = jnp.where(active[:, None], positions + dt * velocities, positions)
-    
     max_velocity = jnp.sqrt(jnp.max(jnp.sum(velocities * velocities, axis=1)))
     return (
-        positions,
-        velocities,
-        densities,
-        pressure_rho2,
-        pressure_rho2_v,
-        dt_next,
-        pressure_iter,
-        pressure_residual,
-        pressure_actual,
-        div_iter,
-        div_residual,
-        div_actual,
-        max_velocity,
-        neighbors.overflow_count,
-        bender,
+        positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt_next,
+        pressure_iter, pressure_residual, pressure_actual,
+        div_iter, div_residual, div_actual,
+        max_velocity, neighbors.overflow_count, bender,
     )
 
 
-def _run_steps_fn(
-    params: DFSPHParameters,
-    bender,
-    positions: jax.Array,
-    velocities: jax.Array,
-    densities: jax.Array,
-    pressure_rho2: jax.Array,
-    pressure_rho2_v: jax.Array,
-    dt: jax.Array,
-    steps: int,
-) -> tuple[jax.Array, ...]:
-    zeros_scalar = jnp.asarray(0.0, dtype=params.dtype)
-    zeros_int = jnp.asarray(0, dtype=jnp.int32)
-    init = (
-        positions,
-        velocities,
-        densities,
-        pressure_rho2,
-        pressure_rho2_v,
-        dt,
-        zeros_int,
-        zeros_scalar,
-        zeros_scalar,
-        zeros_int,
-        zeros_scalar,
-        zeros_scalar,
-        zeros_scalar,
-        zeros_int,
-        bender,
-    )
+def make_step_function(params: DFSPHParameters):
+    """The one jitted DFSPH step, compiled once against the fixed pair-buffer shape."""
+    def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, fluid_pair_i, fluid_pair_j, fluid_valid):
+        return step(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, fluid_pair_i, fluid_pair_j, fluid_valid)
 
-    def body(_: int, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
-        (
-            positions,
-            velocities,
-            densities,
-            pressure_rho2,
-            pressure_rho2_v,
-            dt,
-            *_diagnostics,
-            prev_overflow_count,
-            bender,
-        ) = carry
-        (
-            positions,
-            velocities,
-            densities,
-            pressure_rho2,
-            pressure_rho2_v,
-            dt_next,
-            pressure_iter,
-            pressure_residual,
-            pressure_actual,
-            div_iter,
-            div_residual,
-            div_actual,
-            max_velocity,
-            overflow_count,
-            bender,
-        ) = _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
-        # Carry the worst overflow seen across the chunk so a mid-chunk spike on a
-        # non-final step is still reported (the deterministic sizing targets zero).
-        overflow_count = jnp.maximum(prev_overflow_count, overflow_count)
-        return (
-            positions,
-            velocities,
-            densities,
-            pressure_rho2,
-            pressure_rho2_v,
-            dt_next,
-            pressure_iter,
-            pressure_residual,
-            pressure_actual,
-            div_iter,
-            div_residual,
-            div_actual,
-            max_velocity,
-            overflow_count,
-            bender,
-        )
-
-    return jax.lax.fori_loop(0, steps, body, init, unroll=1)
+    return jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5))
 
 
-def make_precompute_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
-    # Always jit the precompute function for performance. Sharding is optional.
-    if in_shardings is not None:
-        return jax.jit(lambda positions: _precompute_fn(params, positions), in_shardings=in_shardings, out_shardings=out_shardings)
-    return jax.jit(lambda positions: _precompute_fn(params, positions))
+def make_neighbors_function(params: DFSPHParameters):
+    """Jitted NeighborState builder for inspection (compute_densities, tests)."""
+    def fn(positions, fluid_pair_i, fluid_pair_j, fluid_valid):
+        return build_neighbors_from_pairs(params, positions, fluid_pair_i, fluid_pair_j, fluid_valid)
 
-
-def make_steps_function(params: DFSPHParameters, in_shardings=None, out_shardings=None):
-    def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, steps):
-        return _run_steps_fn(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, steps)
-    return jax.jit(fn, static_argnames=("steps",), donate_argnums=(1, 2, 3, 4, 5), in_shardings=in_shardings, out_shardings=out_shardings) if in_shardings is not None else jax.jit(fn, static_argnames=("steps",), donate_argnums=(1, 2, 3, 4, 5))
+    return jax.jit(fn)

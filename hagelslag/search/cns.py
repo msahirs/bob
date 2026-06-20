@@ -15,6 +15,7 @@ import ctypes
 import subprocess
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 
 _SEARCH_DIR = Path(__file__).resolve().parent
@@ -73,13 +74,36 @@ class CompactNSearch:
     only); the JAX solve recomputes displacements/dist2 in its own precision.
     """
 
-    def __init__(self, support_radius: float) -> None:
+    def __init__(self, support_radius: float, capacity: int) -> None:
         self._lib = _load()
         self._radius = float(support_radius)
         self._handle = self._lib.cns_create(ctypes.c_float(self._radius))
         self._n: int | None = None
+        self.capacity = int(capacity)
         if not self._handle:
             raise RuntimeError("CompactNSearch handle allocation failed")
+
+    def find_pairs(self, positions) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Fixed-size fluid pair list ``(i, j, valid)`` as JAX arrays.
+
+        This is the one boundary between the host C++ search and JAX: the device->host
+        copy, the ctypes call, and padding into the fixed capacity buffer all live here,
+        so the solver stays free of numpy. A CUDA search would implement the same method
+        on-device with no host transfer.
+        """
+        i, j = self.query(positions)
+        n = int(i.shape[0])
+        if n > self.capacity:
+            raise RuntimeError(
+                f"Fluid pair buffer too small: {n} pairs > capacity {self.capacity}. "
+                "Raise max_pairs_per_particle for this scene."
+            )
+        fluid_i = np.zeros(self.capacity, dtype=np.int32)
+        fluid_j = np.zeros(self.capacity, dtype=np.int32)
+        fluid_i[:n] = i
+        fluid_j[:n] = j
+        valid = np.arange(self.capacity, dtype=np.int32) < n
+        return jnp.asarray(fluid_i), jnp.asarray(fluid_j), jnp.asarray(valid)
 
     def query(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         pos = np.ascontiguousarray(positions, dtype=np.float32)

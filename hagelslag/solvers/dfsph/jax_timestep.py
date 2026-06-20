@@ -29,7 +29,9 @@ from .params import DFSPHParameters
 from .neighbors import NeighborState
 from .report import DFSPHStepReport, SolverIterationReport
 from .simulation_data import DFSPHSimulationData
-from .step import make_precompute_function, make_steps_function
+from ...search.cns import CompactNSearch as HostNeighborSearch
+from ...search.jax_utils import deterministic_pairs_per_particle
+from .step import make_neighbors_function, make_step_function
 
 
 class DFSPH:
@@ -142,8 +144,20 @@ class DFSPH:
             pressure_rho2=self.execution.put_particles(self.simulation_data.pressure_rho2),
             pressure_rho2_v=self.execution.put_particles(self.simulation_data.pressure_rho2_v),
         )
-        self._steps_fn = make_steps_function(self._params)
-        self._precompute_fn = make_precompute_function(self._params)
+        # One neighbour search: CompactNSearch on the host (cell size = h, OpenMP, dynamic
+        # arrays so it can never overflow). The fluid pair buffer is sized ONCE from the
+        # kernel -- room for every particle's full cubic-spline neighbour list -- so the
+        # jitted solve compiles a single time and never recompiles. CompactNSearch reports
+        # the exact pair count each step and we assert it fits the buffer.
+        self.max_pairs_per_particle = deterministic_pairs_per_particle(
+            float(support_radius), self.config.spacing_vec, 1.0
+        )
+        self.max_fluid_pairs = max(1, self.active_particle_count * self.max_pairs_per_particle)
+        self._search = HostNeighborSearch(float(support_radius), self.max_fluid_pairs)
+        # Compiled lazily on first use, once the scene (boundaries included) is final, so
+        # the one step compiles exactly once.
+        self._step_fn = None
+        self._neighbors_fn = None
         self._zsort_fn = jax.jit(lambda positions: compute_zsort_order_masked(self.grid, positions, self.active_particle_count))
         self._neighbor_state: NeighborState | None = None
         self.last_step_report: DFSPHStepReport | None = None
@@ -211,20 +225,30 @@ class DFSPH:
                 # Exact bound: at most one boundary sample per particle per body.
                 max_boundary_pairs = max(1, self.active_particle_count * next_body_count)
             max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, max(int(self.execution.mesh.size), 1))
-        rebuild_steps = max_boundary_pairs != self._params.max_boundary_pairs
+        rebuild = max_boundary_pairs != self._params.max_boundary_pairs
         self._params = replace(self._params.with_bender(bender), max_boundary_pairs=max_boundary_pairs)
-        self._precompute_fn = make_precompute_function(self._params)
-        if rebuild_steps:
-            self._steps_fn = make_steps_function(self._params)
+        if rebuild:
+            self._step_fn = None
+            self._neighbors_fn = None
         if bender is not None:
             self.boundary_model.rigid_body = bender.rigid_body
 
+    def _ensure_compiled(self) -> None:
+        if self._step_fn is None:
+            self._step_fn = make_step_function(self._params)
+            self._neighbors_fn = make_neighbors_function(self._params)
+
+    def _find_pairs(self) -> tuple[jax.Array, jax.Array, jax.Array]:
+        return self._search.find_pairs(self._positions[: self.active_particle_count])
+
     def _find_neighbors(self) -> None:
-        self._neighbor_state = self._precompute_fn(self._positions)
+        self._ensure_compiled()
+        fluid_i, fluid_j, valid = self._find_pairs()
+        self._neighbor_state = self._neighbors_fn(self._positions, fluid_i, fluid_j, valid)
 
     def _require_neighbors(self) -> NeighborState:
         if self._neighbor_state is None:
-            self._neighbor_state = self._precompute_fn(self._positions)
+            self._find_neighbors()
         return self._neighbor_state
 
     def compute_densities(self) -> jax.Array:
@@ -350,7 +374,7 @@ class DFSPH:
         return dt_used_f
 
     def _refresh_debug_scratch(self) -> None:
-        self._neighbor_state = self._precompute_fn(self._positions)
+        self._find_neighbors()
         active = self._params.particle_active_mask()
         self.simulation_data.density_adv = compute_densities(self._params, self._neighbor_state, active)
         self.simulation_data.factors = compute_factors(self._params, self._neighbor_state)
@@ -365,37 +389,22 @@ class DFSPH:
         return self.run_steps(1, debug=debug)
 
     def run_steps(self, steps: int, *, debug: bool = False) -> SimulationState:
+        """Advance `steps` DFSPH steps: CompactNSearch feeds the one jitted step, per step."""
         if steps <= 0:
             raise ValueError("steps must be positive")
-        remaining = int(steps)
+        self._ensure_compiled()
         last_dt_used = float(jax.device_get(self.dt))
-        while remaining > 0:
-            if self.config.steps_per_z_sort > 0:
-                steps_until_sort = self.config.steps_per_z_sort - (self._step_index % self.config.steps_per_z_sort)
-                chunk = min(remaining, steps_until_sort)
-            else:
-                chunk = remaining
+        for _ in range(int(steps)):
+            fluid_i, fluid_j, valid = self._find_pairs()
 
             t0 = perf_counter()
             dt_used = self.dt
-            result = self._steps_fn(
-                self._params.bender,
+            (
                 self._positions,
                 self._velocities,
                 self._densities,
                 self.simulation_data.pressure_rho2,
                 self.simulation_data.pressure_rho2_v,
-                self.dt,
-                chunk,
-            )
-            result[0].block_until_ready()
-            elapsed = perf_counter() - t0
-            (
-                positions,
-                velocities,
-                densities,
-                pressure_rho2,
-                pressure_rho2_v,
                 dt_next,
                 pressure_iter,
                 pressure_residual,
@@ -406,19 +415,27 @@ class DFSPH:
                 max_velocity,
                 overflow_count,
                 bender,
-            ) = result
-            self._positions = positions
-            self._velocities = velocities
-            self._densities = densities
-            self.simulation_data.pressure_rho2 = pressure_rho2
-            self.simulation_data.pressure_rho2_v = pressure_rho2_v
+            ) = self._step_fn(
+                self._params.bender,
+                self._positions,
+                self._velocities,
+                self._densities,
+                self.simulation_data.pressure_rho2,
+                self.simulation_data.pressure_rho2_v,
+                self.dt,
+                fluid_i,
+                fluid_j,
+                valid,
+            )
+            self._positions.block_until_ready()
+            elapsed = perf_counter() - t0
+
             self.dt = dt_next
-            self._set_bender_runtime(bender)
+            self._params = self._params.with_bender(bender)
             self._neighbor_state = None
-            self._step_index += chunk
-            remaining -= chunk
+            self._step_index += 1
             last_dt_used = self._record_step_report(
-                elapsed_s=elapsed / float(chunk),
+                elapsed_s=elapsed,
                 dt_used=dt_used,
                 dt_next=dt_next,
                 max_velocity=max_velocity,
@@ -430,16 +447,6 @@ class DFSPH:
                 divergence_actual=divergence_actual,
                 overflow_count=overflow_count,
             )
-
-            overflow = self.last_step_stats.get("neighbor_overflow_count", 0.0)
-            if overflow > 0:
-                raise RuntimeError(
-                    f"Neighbour buffer overflow: {int(overflow)} pair(s) dropped within the "
-                    f"chunk ending at step {self._step_index}. The deterministic close-packing "
-                    f"bound was exceeded; raise neighbor_compression_safety (currently "
-                    f"{self.config.neighbor_compression_safety})."
-                )
-
             if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
                 self._apply_zsort()
 
