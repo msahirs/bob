@@ -8,12 +8,12 @@ import jax.numpy as jnp
 
 from ...boundaries.factory import create_boundary_model
 from ...boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
-from ...boundaries.jax_interface import BoundaryParticleData, prepare_boundary_pairs
+from ...boundaries.jax_interface import BoundaryParticleData
 from ...geometry.fluid_block import make_fluid_block
 from ...runtime.config import DamBreakConfig
 from ...runtime.jax_execution import JaxExecution, configure_compilation_cache
 from ...runtime.state import SimulationState
-from ...search.jax_neighbors import build_fluid_neighbors, create_neighbor_search
+from ...search.jax_neighbors import create_neighbor_search
 from ...search.jax_utils import build_cell_table, compute_zsort_order_masked, lattice_cell_capacity
 from .operators import (
     compute_aij_pj,
@@ -75,33 +75,18 @@ class DFSPH:
                 boundary_max_particles_per_cell,
             )
         )
+        # Fixed-shape fluid-pair buffer sized from the deterministic close-packing bound
+        # (config.neighbor_max_pairs_per_particle, derived in DamBreakConfig). No runtime
+        # probe: incompressible flow cannot exceed active_count * pairs-per-particle.
         directed_neighbors_per_particle = int(self.config.neighbor_max_pairs_per_particle)
-        tentative_max_fluid_pairs = max(
-            1,
-            self.active_particle_count * directed_neighbors_per_particle,
+        max_fluid_pairs = self._round_up_to_multiple(
+            max(1, self.active_particle_count * directed_neighbors_per_particle),
+            max(int(self.execution.mesh.size), 1),
         )
-        _, pair_probe = build_fluid_neighbors(
-            self.neighbor_search,
-            self._positions,
-            tentative_max_fluid_pairs,
-            self.active_particle_count,
-        )
-        probe_valid_count, probe_overflow = jax.device_get(
-            (
-                jnp.sum(pair_probe.valid.astype(jnp.int32)),
-                pair_probe.overflow_count,
-            )
-        )
-        probed_pairs = max(1, int(probe_valid_count) + int(probe_overflow))
-        if int(probe_overflow) == 0:
-            safety_margin = max(8192, probed_pairs // 64)
-            max_fluid_pairs = probed_pairs + safety_margin
-        else:
-            safety_margin = max(8192, tentative_max_fluid_pairs // 16, probed_pairs // 16)
-            max_fluid_pairs = max(tentative_max_fluid_pairs, probed_pairs) + safety_margin
-        max_fluid_pairs = self._round_up_to_multiple(max_fluid_pairs, max(int(self.execution.mesh.size), 1))
+        # Each particle contributes at most one boundary sample per bender body, so the
+        # exact boundary-pair bound is active_count * body_count (no probe needed).
         max_boundary_pairs = (
-            self._probe_bender_boundary_capacity(bender)
+            max(1, self.active_particle_count * self._bender_body_count(bender))
             if use_bender
             else max(1, self.active_particle_count * int(self.config.boundary_max_pairs_per_particle))
         )
@@ -217,43 +202,14 @@ class DFSPH:
     def _bender_body_count(bender: object) -> int:
         return len(getattr(bender, "bodies", (bender,))) if bender is not None else 0
 
-    def _probe_bender_boundary_capacity(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> int:
-        if bender is None:
-            return 1
-        full_capacity = max(1, self.active_particle_count * self._bender_body_count(bender))
-        boundary = prepare_boundary_pairs(
-            particle_count=self.particle_capacity,
-            active_particle_count=self.active_particle_count,
-            grid=self.grid,
-            bender=bender,
-            boundary_particles=self._params.boundary_particles if hasattr(self, "_params") else BoundaryParticleData(
-                positions=self.boundary_positions,
-                volumes=self.boundary_volumes,
-                table=None,
-                has_particles=False,
-            ),
-            particle_cell_ids=jnp.zeros(self.particle_capacity, dtype=jnp.int32),
-            positions=self._positions,
-            support_radius=float(self.config.support_radius),
-            max_boundary_pairs=full_capacity,
-        )
-        valid_count, overflow_count = jax.device_get(
-            (
-                jnp.sum(boundary[2].astype(jnp.int32)),
-                boundary[6],
-            )
-        )
-        used = max(1, int(valid_count) + int(overflow_count))
-        margin = max(8192, used // 4)
-        return min(full_capacity, used + margin)
-
     def _set_bender_runtime(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> None:
         max_boundary_pairs = self._params.max_boundary_pairs
         if self._params.use_bender_boundary:
             current_body_count = self._bender_body_count(self._params.bender)
             next_body_count = self._bender_body_count(bender)
             if next_body_count != current_body_count:
-                max_boundary_pairs = self._probe_bender_boundary_capacity(bender)
+                # Exact bound: at most one boundary sample per particle per body.
+                max_boundary_pairs = max(1, self.active_particle_count * next_body_count)
             max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, max(int(self.execution.mesh.size), 1))
         rebuild_steps = max_boundary_pairs != self._params.max_boundary_pairs
         self._params = replace(self._params.with_bender(bender), max_boundary_pairs=max_boundary_pairs)
@@ -474,6 +430,15 @@ class DFSPH:
                 divergence_actual=divergence_actual,
                 overflow_count=overflow_count,
             )
+
+            overflow = self.last_step_stats.get("neighbor_overflow_count", 0.0)
+            if overflow > 0:
+                raise RuntimeError(
+                    f"Neighbour buffer overflow: {int(overflow)} pair(s) dropped within the "
+                    f"chunk ending at step {self._step_index}. The deterministic close-packing "
+                    f"bound was exceeded; raise neighbor_compression_safety (currently "
+                    f"{self.config.neighbor_compression_safety})."
+                )
 
             if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
                 self._apply_zsort()

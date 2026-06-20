@@ -76,6 +76,7 @@ class NeighborState:
 
 
 def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> NeighborState:
+    """Build the NeighborState using the on-device JAX fluid search (default backend)."""
     particle_cell_ids, fluid_pairs = build_fluid_neighbors(
         params.neighbor_search,
         positions,
@@ -83,10 +84,38 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         params.active_count,
     )
     fluid_pair_i, fluid_pair_j = safe_candidate_indices(fluid_pairs)
-    fluid_valid = fluid_pairs.valid
+    return assemble_neighbor_state(
+        params,
+        positions,
+        particle_cell_ids,
+        fluid_pair_i,
+        fluid_pair_j,
+        fluid_pairs.valid,
+        fluid_pairs.displacements,
+        fluid_pairs.dist2,
+        fluid_pairs.overflow_count,
+    )
+
+
+def assemble_neighbor_state(
+    params: DFSPHParameters,
+    positions: jax.Array,
+    particle_cell_ids: jax.Array,
+    fluid_pair_i: jax.Array,
+    fluid_pair_j: jax.Array,
+    fluid_valid: jax.Array,
+    fluid_displacements: jax.Array,
+    fluid_dist2: jax.Array,
+    fluid_overflow: jax.Array,
+) -> NeighborState:
+    """Build the NeighborState from an already-found fluid pair list.
+
+    Shared by the JAX search and the CompactNSearch (host) path. ``fluid_pair_i/j`` are
+    (padded) particle indices, ``fluid_valid`` masks the real pairs, and displacements /
+    dist2 are in the solver's precision. Everything downstream (kernels, scatters, the
+    analytic bender boundary) is identical regardless of where the pairs came from.
+    """
     fluid_mask = fluid_valid.astype(params.dtype)
-    fluid_displacements = fluid_pairs.displacements
-    fluid_dist2 = fluid_pairs.dist2
     fluid_gradients, fluid_kernel_values = cubic_kernel_gradient_and_value(
         fluid_displacements,
         params.support_radius,
@@ -186,5 +215,5 @@ def precompute_neighbors(params: DFSPHParameters, positions: jax.Array) -> Neigh
         boundary_kernel_weighted_sum=boundary_kernel_weighted_sum,
         boundary_velocity_grad_sum=boundary_velocity_grad_sum,
         total_neighbor_counts=fluid_counts + boundary_counts,
-        overflow_count=fluid_pairs.overflow_count + boundary_overflow,
+        overflow_count=fluid_overflow + boundary_overflow,
     )

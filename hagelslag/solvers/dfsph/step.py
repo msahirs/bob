@@ -212,6 +212,7 @@ def _run_steps_fn(
             pressure_rho2_v,
             dt,
             *_diagnostics,
+            prev_overflow_count,
             bender,
         ) = carry
         (
@@ -231,6 +232,9 @@ def _run_steps_fn(
             overflow_count,
             bender,
         ) = _step_core(params, bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt)
+        # Carry the worst overflow seen across the chunk so a mid-chunk spike on a
+        # non-final step is still reported (the deterministic sizing targets zero).
+        overflow_count = jnp.maximum(prev_overflow_count, overflow_count)
         return (
             positions,
             velocities,

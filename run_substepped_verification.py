@@ -202,8 +202,8 @@ def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
     config_dict["fluid_counts"] = (args.fluid_count, args.fluid_count, args.fluid_count)
     config_dict["neighbor_search_backend"] = "compactnsearch"
     config_dict["support_radius"] = None
-    config_dict["neighbor_max_particles_per_cell"] = 8
-    config_dict["neighbor_max_pairs_per_particle"] = 24
+    # Neighbour buffer capacities are derived deterministically from the close-packing
+    # bound in DamBreakConfig (neighbor_compression_safety); no manual sizing here.
     if args.cpu_devices is not None:
         config_dict["jax_device_count"] = int(args.cpu_devices)
     if config_dict.get("boundary_cache_dir") is None:

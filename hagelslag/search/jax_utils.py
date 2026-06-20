@@ -44,6 +44,51 @@ def lattice_cell_capacity(
     return max(int(configured_capacity), lattice_capacity)
 
 
+def _axis_spacing(spacing: float | tuple[float, float, float]) -> tuple[float, float, float]:
+    if isinstance(spacing, (tuple, list)):
+        return tuple(float(v) for v in spacing)  # type: ignore[return-value]
+    s = float(spacing)
+    return (s, s, s)
+
+
+def deterministic_cell_capacity(
+    cell_size: float,
+    spacing: float | tuple[float, float, float],
+    compression_safety: float,
+) -> int:
+    """Deterministic upper bound on particles in a grid cell of side ``cell_size``.
+
+    A fluid sampled at ``spacing`` packs, at rest density, at most ``ceil(cell/spacing)+1``
+    lattice planes per axis into a cell-aligned slab. ``compression_safety`` covers
+    transient local compaction during violent flow. Because incompressible SPH cannot
+    exceed close packing, this is a hard bound: fixed-shape cell tables sized to it never
+    overflow (cf. CompactNSearch, which grows std::vectors instead).
+    """
+    sx, sy, sz = _axis_spacing(spacing)
+    planes = tuple(ceil_positive(float(cell_size) / s) + 1 for s in (sx, sy, sz))
+    rest_capacity = planes[0] * planes[1] * planes[2]
+    return max(ceil_positive(compression_safety * rest_capacity), 1)
+
+
+def deterministic_pairs_per_particle(
+    cell_size: float,
+    spacing: float | tuple[float, float, float],
+    compression_safety: float,
+) -> int:
+    """Deterministic upper bound on stored neighbor pairs per particle.
+
+    Bounds the particle centers inside the support sphere of radius ``cell_size`` at rest
+    density (sphere volume / volume-per-particle). Using the full (undirected) count to
+    size ``active_count * pairs`` already yields ~2x headroom over the unique i<j total;
+    ``compression_safety`` adds margin for compaction so no pair is ever dropped.
+    """
+    sx, sy, sz = _axis_spacing(spacing)
+    cell_volume = sx * sy * sz
+    sphere_volume = (4.0 / 3.0) * 3.141592653589793 * float(cell_size) ** 3
+    rest_neighbors = sphere_volume / max(cell_volume, 1.0e-30)
+    return max(ceil_positive(compression_safety * rest_neighbors), 1)
+
+
 def make_grid(
     config: DamBreakConfig,
     cell_size: float,
