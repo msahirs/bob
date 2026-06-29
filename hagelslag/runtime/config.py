@@ -29,9 +29,12 @@ class DamBreakConfig:
     boundary_max_particles_per_cell: int = 16
     neighbor_max_pairs_per_particle: int = 24
     boundary_max_pairs_per_particle: int = 96
-    jax_device_count: int | None = None
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
+    mpi_domain_partitions: tuple[int, int, int] | None = None
+    mpi_halo_width: float | None = None
+    mpi_halo_capacity_per_neighbor: int = 4096
+    mpi_owner_capacity_factor: float = 1.05
     solver_method: str = "dfsph"
     steps_per_z_sort: int = 1000
     support_radius: float | None = None
@@ -112,10 +115,19 @@ class DamBreakConfig:
             raise ValueError("neighbor_max_pairs_per_particle must be > 0")
         if self.boundary_max_pairs_per_particle <= 0:
             raise ValueError("boundary_max_pairs_per_particle must be > 0")
-        if self.jax_device_count is not None and self.jax_device_count <= 0:
-            raise ValueError("jax_device_count must be > 0")
         if self.jax_persistent_cache_min_compile_time_secs < 0.0:
             raise ValueError("jax_persistent_cache_min_compile_time_secs must be >= 0")
+        if self.mpi_domain_partitions is not None:
+            partitions = tuple(int(v) for v in self.mpi_domain_partitions)
+            if len(partitions) != 3 or any(v <= 0 for v in partitions):
+                raise ValueError("mpi_domain_partitions must contain three positive integers")
+            self.mpi_domain_partitions = partitions
+        if self.mpi_halo_width is not None and self.mpi_halo_width <= 0.0:
+            raise ValueError("mpi_halo_width must be > 0")
+        if self.mpi_halo_capacity_per_neighbor <= 0:
+            raise ValueError("mpi_halo_capacity_per_neighbor must be > 0")
+        if self.mpi_owner_capacity_factor < 1.0:
+            raise ValueError("mpi_owner_capacity_factor must be >= 1")
         if self.tree_nsearch_recursion_cap <= 0:
             raise ValueError("tree_nsearch_recursion_cap must be > 0")
         if self.fluid_min is None:
@@ -176,6 +188,9 @@ class DamBreakConfig:
                 if not _isclose(float(self.support_radius), expected_support):
                     raise ValueError("support_radius must equal 2 * particle_diameter")
                 self.support_radius = float(self.support_radius)
+        if self.mpi_halo_width is not None and self.support_radius is not None:
+            if float(self.mpi_halo_width) + 1.0e-12 < float(self.support_radius):
+                raise ValueError("mpi_halo_width must be at least support_radius")
 
         if self.boundary_sample_distance is not None and self.boundary_sample_distance <= 0.0:
             raise ValueError("boundary_sample_distance must be > 0")

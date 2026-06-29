@@ -4,8 +4,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import jax
-import numpy as np
-from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 
 
 def configure_compilation_cache(cache_dir: str | None, min_compile_time_secs: float) -> None:
@@ -22,33 +20,18 @@ def configure_compilation_cache(cache_dir: str | None, min_compile_time_secs: fl
 
 @dataclass(frozen=True, slots=True)
 class JaxExecution:
-    mesh: Mesh
-    particle_sharding: NamedSharding
-    replicated_sharding: NamedSharding
+    device: jax.Device
+    device_count: int = 1
 
     @classmethod
-    def create(cls, requested_device_count: int | None = None) -> "JaxExecution":
+    def create(cls) -> "JaxExecution":
         devices = jax.devices("cpu")
-        if requested_device_count is not None and requested_device_count > len(devices):
-            raise ValueError(
-                f"Requested {requested_device_count} JAX CPU devices, but only {len(devices)} are visible. "
-                "Set XLA_FLAGS=--xla_force_host_platform_device_count=N before Python starts."
-            )
-        selected = np.asarray(devices[: requested_device_count or len(devices)], dtype=object)
-        mesh = Mesh(selected, ("particle",), axis_types=(AxisType.Auto,))
-        jax.set_mesh(mesh)
-        return cls(
-            mesh=mesh,
-            particle_sharding=NamedSharding(mesh, PartitionSpec("particle")),
-            replicated_sharding=NamedSharding(mesh, PartitionSpec()),
-        )
+        if not devices:
+            raise RuntimeError("No JAX CPU device is visible")
+        return cls(device=devices[0])
 
     def put_particles(self, value):
-        if self.mesh.size == 1:
-            return jax.device_put(value)
-        return jax.device_put(value, self.particle_sharding)
+        return jax.device_put(value, self.device)
 
     def put_replicated(self, value):
-        if self.mesh.size == 1:
-            return jax.device_put(value)
-        return jax.device_put(value, self.replicated_sharding)
+        return jax.device_put(value, self.device)

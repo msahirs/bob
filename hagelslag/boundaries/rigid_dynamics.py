@@ -69,6 +69,29 @@ def apply_bender_rigid_body_forces(
     return Bender2019BoundarySet(tuple(updated_bodies))
 
 
+def apply_bender_rigid_body_force_samples(
+    bender,
+    force_points: jax.Array,
+    forces: jax.Array,
+    body_id: jax.Array,
+    dt: jax.Array,
+):
+    if not isinstance(bender, Bender2019BoundarySet):
+        rigid_body = bender.rigid_body.apply_forces_at(force_points, forces, dt)
+        return bender.with_rigid_body(rigid_body)
+
+    updated_bodies = list(bender.bodies)
+    for index, body in enumerate(bender.bodies):
+        if not body.rigid_body.dynamic:
+            continue
+
+        body_forces = jnp.where((body_id == index)[:, None], forces, 0.0)
+        rb = body.rigid_body.apply_forces_at(force_points, body_forces, dt)
+        updated_bodies[index] = body.with_rigid_body(rb)
+
+    return Bender2019BoundarySet(tuple(updated_bodies))
+
+
 def apply_bender_boundary_pressure_forces(
     params: DFSPHParameters,
     bender,

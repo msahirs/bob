@@ -13,7 +13,6 @@ import jax.numpy as jnp
 _CLOSED_BOX_FACES = (True, True, True, True, True, True)
 
 
-@jax.jit
 def _cubic_extension_function(phi: jax.Array, h: float) -> jax.Array:
     phi = jnp.asarray(phi)
     q = phi / h
@@ -22,7 +21,6 @@ def _cubic_extension_function(phi: jax.Array, h: float) -> jax.Array:
     return jnp.where(phi <= 0.0, 1.0, jnp.where(phi < h, jnp.where(q <= 0.5, inner, outer), 0.0))
 
 
-@jax.jit
 def cubic_lagrange_shape_values(xi: jax.Array) -> jax.Array:
     x = xi[:, 0]
     y = xi[:, 1]
@@ -88,7 +86,6 @@ def _cubic_lagrange_shape_values_single(xi: jax.Array) -> jax.Array:
     return cubic_lagrange_shape_values(xi[None, :])[0]
 
 
-@jax.jit
 def cubic_lagrange_shape_gradients(xi: jax.Array) -> jax.Array:
     return jax.vmap(jax.jacfwd(_cubic_lagrange_shape_values_single))(xi)
 
@@ -129,7 +126,6 @@ def _legendre_gauss(n: int, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
     return nodes.astype(dtype), weights.astype(dtype)
 
 
-@jax.jit
 def box_signed_distance(
     x: jax.Array,
     box_min: jax.Array,
@@ -145,7 +141,6 @@ def box_signed_distance(
     return inside - outside - map_thickness
 
 
-@jax.jit
 def box_signed_distance_and_normal(
     x: jax.Array,
     box_min: jax.Array,
@@ -190,7 +185,6 @@ def box_signed_distance_and_normal(
     return dist, normal
 
 
-@jax.jit
 def open_box_signed_distance(
     x: jax.Array,
     box_min: jax.Array,
@@ -219,7 +213,6 @@ def open_box_signed_distance(
     return jnp.where(inside_fluid_region, positive_distance, negative_distance) - map_thickness
 
 
-@jax.jit
 def open_box_signed_distance_and_normal(
     x: jax.Array,
     box_min: jax.Array,
@@ -266,7 +259,6 @@ def open_box_signed_distance_and_normal(
     return dist, normal
 
 
-@jax.jit
 def query_cubic_lagrange_field(
     x: jax.Array,
     domain_min: jax.Array,
@@ -292,7 +284,6 @@ def query_cubic_lagrange_field(
     return jnp.where(valid, values, 0.0)
 
 
-@jax.jit
 def query_cubic_lagrange_field_and_gradient(
     x: jax.Array,
     domain_min: jax.Array,

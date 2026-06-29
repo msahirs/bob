@@ -12,7 +12,7 @@ from ...search.jax_utils import scatter_pair_scalar, scatter_pair_vector
 def _active_mean(params: DFSPHParameters, values: jax.Array, active: jax.Array) -> jax.Array:
     mask = active.astype(values.dtype)
     total = jnp.sum(jnp.where(mask > 0.0, values, 0.0))
-    count = jnp.asarray(max(params.active_count, 1), dtype=values.dtype)
+    count = jnp.maximum(jnp.sum(mask), jnp.asarray(1.0, dtype=values.dtype))
     return total / count
 
 

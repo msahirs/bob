@@ -20,22 +20,22 @@
     0.7175
   ],
   "fluid_counts": [
-    60,
-    60,
-    60
+    15,
+    15,
+    15
   ],
   "dam_break_fill_axis": 0,
-  "particle_diameter": 0.010655737704918034,
+  "particle_diameter": 0.040625,
   "particle_spacing": [
-    0.011762295081967213,
-    0.010655737704918034,
-    0.011762295081967213
+    0.04484375,
+    0.040625,
+    0.04484375
   ],
-  "sampling_spacing": 0.010655737704918034,
+  "sampling_spacing": 0.040625,
   "fluid_block_mode": 0,
   "boundary_method": "bender2019",
-  "boundary_sample_distance": 0.010655737704918034,
-  "boundary_cache_dir": ".cache/hagelslag_boundaries",
+  "boundary_sample_distance": 0.040625,
+  "boundary_cache_dir": null,
   "boundary_map_resolution": [
     24,
     24,
@@ -48,11 +48,11 @@
   "neighbor_max_pairs_per_particle": 192,
   "boundary_max_pairs_per_particle": 96,
   "jax_device_count": null,
-  "jax_compilation_cache_dir": ".cache/jax_compilation",
+  "jax_compilation_cache_dir": null,
   "jax_persistent_cache_min_compile_time_secs": 0.0,
   "solver_method": "dfsph",
   "steps_per_z_sort": 1000,
-  "support_radius": 0.021311475409836068,
+  "support_radius": 0.08125,
   "neighbor_cell_size_factor": null,
   "tree_nsearch_recursion_cap": 1000,
   "density0": 1000.0,
@@ -76,9 +76,7 @@
   "cfl_factor": 0.5,
   "cfl_min_time_step_size": 0.002,
   "cfl_max_time_step_size": 0.002,
-  "bender_constraint_tolerance": 1e-06,
-  "bender_constraint_max_iterations": 20,
-  "output_dir": "outputs/_ovf",
+  "output_dir": "outputs/dambreak_60cubed_dt0002_T8_save2_data",
   "rigid_cube": {
     "center": [
       1.25,

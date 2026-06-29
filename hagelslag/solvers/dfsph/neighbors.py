@@ -76,6 +76,7 @@ class NeighborState:
 def assemble_neighbor_state(
     params: DFSPHParameters,
     positions: jax.Array,
+    active_mask: jax.Array,
     particle_cell_ids: jax.Array,
     fluid_pair_i: jax.Array,
     fluid_pair_j: jax.Array,
@@ -125,7 +126,7 @@ def assemble_neighbor_state(
 
     boundary = prepare_boundary_pairs(
         particle_count=params.particle_count,
-        active_particle_count=params.active_count,
+        active_mask=active_mask,
         grid=params.grid,
         bender=params.bender,
         boundary_particles=params.boundary_particles,

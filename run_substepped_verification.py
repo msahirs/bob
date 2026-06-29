@@ -4,6 +4,7 @@ import argparse
 import cProfile
 import inspect
 import json
+import os
 import pstats
 import shutil
 import subprocess
@@ -17,6 +18,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from hagelslag.runtime.config import DamBreakConfig
+from hagelslag.runtime.domain_decomposition import DomainDecomposition
+from hagelslag.runtime.mpi import MpiRuntime, root_print
 from hagelslag.simulation import Simulation
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
@@ -204,8 +207,6 @@ def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
     config_dict["support_radius"] = None
     # Neighbour buffer capacities are derived deterministically from the close-packing
     # bound in DamBreakConfig (neighbor_compression_safety); no manual sizing here.
-    if args.cpu_devices is not None:
-        config_dict["jax_device_count"] = int(args.cpu_devices)
     if config_dict.get("boundary_cache_dir") is None:
         config_dict["boundary_cache_dir"] = str(DEFAULT_BOUNDARY_CACHE_DIR)
     if config_dict.get("jax_compilation_cache_dir") is None:
@@ -327,7 +328,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--fluid-count", type=int, default=60)
     parser.add_argument("--steps", type=int, default=100)
     parser.add_argument("--save-every", type=int, default=5)
-    parser.add_argument("--cpu-devices", type=int, default=None)
+    parser.add_argument("--omp-threads", type=int, default=None)
     parser.add_argument("--no-frames", action="store_true")
     parser.add_argument("--no-snapshots", action="store_true")
     parser.add_argument("--profile", action="store_true")
@@ -338,36 +339,49 @@ def parse_args() -> argparse.Namespace:
         parser.error("--steps must be positive")
     if args.save_every <= 0:
         parser.error("--save-every must be positive")
-    if args.cpu_devices is not None and args.cpu_devices <= 0:
-        parser.error("--cpu-devices must be positive")
+    if args.omp_threads is not None and args.omp_threads <= 0:
+        parser.error("--omp-threads must be positive")
     return args
 
 
 def run_verification(args: argparse.Namespace) -> None:
-    if args.cpu_devices is not None:
-        jax.config.update("jax_num_cpu_devices", int(args.cpu_devices))
+    if args.omp_threads is not None:
+        os.environ["OMP_NUM_THREADS"] = str(int(args.omp_threads))
+        os.environ.setdefault("OMP_PROC_BIND", "true")
+        os.environ.setdefault("OMP_PLACES", "cores")
+    runtime = MpiRuntime.create()
     config, rigid_cube_spec, solver = make_solver(args)
+    decomposition = DomainDecomposition.from_config(config, runtime)
     output_dir = Path(config.output_dir)
+    if runtime.size > 1:
+        output_dir = output_dir / f"rank_{runtime.rank:04d}"
+        config.output_dir = str(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     devices = ", ".join(str(device) for device in jax.devices("cpu"))
-    print(f"source_config={args.config}")
-    print(f"fluid_count={args.fluid_count}")
-    print(f"steps={args.steps}")
-    print(f"save_every={args.save_every}")
-    print(f"particles={solver.positions.shape[0]}")
-    print(f"neighbor_backend={config.neighbor_search_backend}")
-    print(f"neighbor_max_particles_per_cell={config.neighbor_max_particles_per_cell}")
-    print(f"neighbor_max_pairs_per_particle={config.neighbor_max_pairs_per_particle}")
-    print(f"bender_constraint_tolerance={config.bender_constraint_tolerance}")
-    print(f"bender_constraint_max_iterations={config.bender_constraint_max_iterations}")
-    print(f"rigid_cube={'yes' if rigid_cube_spec is not None else 'no'}")
-    print(f"cpu_devices={devices}")
-    print(f"profiling={'full_cprofile' if args.profile else 'off'}")
-    print(f"save_frames={'no' if args.no_frames else 'yes'}")
-    print(f"save_snapshots={'no' if args.no_snapshots else 'yes'}")
+    root_print(runtime, f"source_config={args.config}")
+    root_print(runtime, f"fluid_count={args.fluid_count}")
+    root_print(runtime, f"steps={args.steps}")
+    root_print(runtime, f"save_every={args.save_every}")
+    root_print(runtime, f"particles={solver.positions.shape[0]}")
+    root_print(runtime, f"neighbor_backend={config.neighbor_search_backend}")
+    root_print(runtime, f"neighbor_max_particles_per_cell={config.neighbor_max_particles_per_cell}")
+    root_print(runtime, f"neighbor_max_pairs_per_particle={config.neighbor_max_pairs_per_particle}")
+    root_print(runtime, f"bender_constraint_tolerance={config.bender_constraint_tolerance}")
+    root_print(runtime, f"bender_constraint_max_iterations={config.bender_constraint_max_iterations}")
+    root_print(runtime, f"rigid_cube={'yes' if rigid_cube_spec is not None else 'no'}")
+    root_print(runtime, f"jax_cpu_device={devices.split(', ')[0] if devices else 'none'}")
+    root_print(runtime, f"omp_threads={os.environ.get('OMP_NUM_THREADS', 'default')}")
+    root_print(
+        runtime,
+        f"mpi4jax={'on' if runtime.enabled else 'off'} rank={runtime.rank}/{runtime.size} "
+        f"partitions={decomposition.partitions} bounds_min={decomposition.bounds_min} bounds_max={decomposition.bounds_max}",
+    )
+    root_print(runtime, f"profiling={'full_cprofile' if args.profile else 'off'}")
+    root_print(runtime, f"save_frames={'no' if args.no_frames else 'yes'}")
+    root_print(runtime, f"save_snapshots={'no' if args.no_snapshots else 'yes'}")
 
-    print(f"Starting simulation with {args.steps} steps, saving every {args.save_every} frames...")
+    root_print(runtime, f"Starting simulation with {args.steps} steps, saving every {args.save_every} frames...")
     checkpoint_callback = None
     if not args.no_snapshots:
         def checkpoint_callback(step: int, state) -> None:
@@ -390,7 +404,8 @@ def run_verification(args: argparse.Namespace) -> None:
         elapsed_s = perf_counter() - t0
         profile_msg = ""
 
-    print(
+    root_print(
+        runtime,
         f"verification_case: steps={args.steps} save_every={args.save_every} elapsed_s={elapsed_s:.4f} "
         f"step_s={elapsed_s / args.steps:.5f}{profile_msg} last_step_stats={solver.last_step_stats}"
     )
@@ -398,8 +413,9 @@ def run_verification(args: argparse.Namespace) -> None:
     save_config(output_dir, config, rigid_cube_spec)
 
     if not args.no_frames:
-        print("Simulation complete. Creating video...")
-        create_video(output_dir)
+        root_print(runtime, "Simulation complete. Creating video...")
+        if runtime.is_root:
+            create_video(output_dir)
 
 
 def main() -> None:

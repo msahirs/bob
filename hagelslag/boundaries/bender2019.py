@@ -258,7 +258,6 @@ class Bender2019BoundarySet:
         return self.bodies[0].rigid_body
 
 
-@jax.jit
 def query_bender_boundary_volume(data: Bender2019RuntimeData, local_x: jnp.ndarray) -> jnp.ndarray:
     return query_cubic_lagrange_field(
         local_x,
@@ -272,7 +271,6 @@ def query_bender_boundary_volume(data: Bender2019RuntimeData, local_x: jnp.ndarr
     )
 
 
-@jax.jit
 def query_bender_box_signed_distance_and_normal(
     data: Bender2019RuntimeData,
     local_x: jnp.ndarray,
@@ -293,7 +291,6 @@ def query_bender_box_signed_distance_and_normal(
     return dist, normal
 
 
-@jax.jit
 def compute_bender_boundary_state(
     data: Bender2019RuntimeData,
     positions: jnp.ndarray,
@@ -316,12 +313,10 @@ def compute_bender_boundary_state(
     return active, volume, local_xj, positions - data.rigid_body.local_to_world(local_xj)
 
 
-@jax.jit
 def bender_point_velocity(data: Bender2019RuntimeData, points: jnp.ndarray) -> jnp.ndarray:
     return data.rigid_body.point_velocity(points)
 
 
-@jax.jit
 def bender_point_velocity_local(data: Bender2019RuntimeData, local_points: jnp.ndarray) -> jnp.ndarray:
     world_points = data.rigid_body.local_to_world(local_points)
     return data.rigid_body.point_velocity(world_points)

@@ -35,13 +35,13 @@ class BoundaryParticleData:
 
 def _prepare_bender_pairs(
     particle_count: int,
-    active_particle_count: int,
+    active_mask: jax.Array,
     bender: Bender2019RuntimeData,
     positions: jax.Array,
     max_boundary_pairs: int,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
     valid, volumes, local_sample_positions, displacements = compute_bender_boundary_state(bender, positions)
-    active = jnp.arange(particle_count, dtype=jnp.int32) < jnp.asarray(active_particle_count, dtype=jnp.int32)
+    active = jnp.asarray(active_mask, dtype=bool)
     valid = valid & active
     if bender.rigid_body.dynamic:
         pair_velocities = bender_point_velocity_local(bender, local_sample_positions)
@@ -76,7 +76,7 @@ def _prepare_bender_pairs(
 
 def _prepare_bender_set_pairs(
     particle_count: int,
-    active_particle_count: int,
+    active_mask: jax.Array,
     bender: Bender2019BoundarySet,
     positions: jax.Array,
     max_boundary_pairs: int,
@@ -88,7 +88,7 @@ def _prepare_bender_set_pairs(
     pair_velocities = []
     displacements = []
     owner = jnp.arange(particle_count, dtype=jnp.int32)
-    active = owner < jnp.asarray(active_particle_count, dtype=jnp.int32)
+    active = jnp.asarray(active_mask, dtype=bool)
     active_positions_min = jnp.min(jnp.where(active[:, None], positions, jnp.inf), axis=0)
     active_positions_max = jnp.max(jnp.where(active[:, None], positions, -jnp.inf), axis=0)
     for body_index, body in enumerate(bender.bodies):
@@ -160,7 +160,7 @@ def _prepare_particle_pairs(
     positions: jax.Array,
     support_radius: float,
     max_boundary_pairs: int,
-    active_particle_count: int,
+    active_mask: jax.Array,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
     boundary_table = boundary_particles.table
     if boundary_table is None:
@@ -170,7 +170,8 @@ def _prepare_particle_pairs(
     sample_positions = boundary_particles.positions[neighbor]
     displacements = positions[owner] - sample_positions
     dist2 = jnp.sum(displacements * displacements, axis=1)
-    valid = candidates.valid & (owner < jnp.asarray(active_particle_count, dtype=jnp.int32)) & (dist2 <= support_radius * support_radius)
+    active = jnp.asarray(active_mask, dtype=bool)
+    valid = candidates.valid & active[owner] & (dist2 <= support_radius * support_radius)
     candidates = compact_pair_candidates(
         JaxPairCandidates(i=candidates.i, j=candidates.j, valid=valid, overflow_count=candidates.overflow_count),
         max_boundary_pairs,
@@ -196,7 +197,7 @@ def _prepare_particle_pairs(
 def prepare_boundary_pairs(
     *,
     particle_count: int,
-    active_particle_count: int,
+    active_mask: jax.Array,
     grid,
     bender: Bender2019RuntimeData | Bender2019BoundarySet | None,
     boundary_particles: BoundaryParticleData,
@@ -207,8 +208,8 @@ def prepare_boundary_pairs(
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, bool]:
     if bender is not None:
         if isinstance(bender, Bender2019BoundarySet):
-            return _prepare_bender_set_pairs(particle_count, active_particle_count, bender, positions, max_boundary_pairs)
-        return _prepare_bender_pairs(particle_count, active_particle_count, bender, positions, max_boundary_pairs)
+            return _prepare_bender_set_pairs(particle_count, active_mask, bender, positions, max_boundary_pairs)
+        return _prepare_bender_pairs(particle_count, active_mask, bender, positions, max_boundary_pairs)
     return _prepare_particle_pairs(
         grid,
         boundary_particles,
@@ -216,7 +217,7 @@ def prepare_boundary_pairs(
         positions,
         support_radius,
         max_boundary_pairs,
-        active_particle_count,
+        active_mask,
     )
 
 

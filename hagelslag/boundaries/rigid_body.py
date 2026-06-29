@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from functools import partial
 
 import jax
 import jax.numpy as jnp
@@ -94,34 +93,28 @@ class RigidBodyState:
     def is_dynamic(self) -> bool:
         return self.dynamic
 
-    @partial(jax.jit, static_argnames=("out",))
     def world_to_local(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
         del out
         return (jnp.asarray(points, dtype=self.position.dtype) - self.position[None, :]) @ self.rotation
 
-    @partial(jax.jit, static_argnames=("out",))
     def local_to_world(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
         del out
         return jnp.asarray(points, dtype=self.position.dtype) @ self.rotation.T + self.position[None, :]
 
-    @partial(jax.jit, static_argnames=("out",))
     def rotate_local_to_world(self, vectors: jax.Array, out: jax.Array | None = None) -> jax.Array:
         del out
         return jnp.asarray(vectors, dtype=self.position.dtype) @ self.rotation.T
 
-    @partial(jax.jit, static_argnames=("out",))
     def point_velocity(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
         del out
         points = jnp.asarray(points, dtype=self.position.dtype)
         rel = points - self.position[None, :]
         return self.velocity[None, :] + jnp.cross(jnp.broadcast_to(self.angular_velocity, rel.shape), rel)
 
-    @jax.jit
     def world_inertia_inverse(self) -> jax.Array:
         local_to_world = self.rotation.T
         return local_to_world @ self.body_inertia_inverse @ local_to_world.T
 
-    @jax.jit
     def add_force(self, force: jax.Array, dt: jax.Array) -> "RigidBodyState":
         if not self.dynamic:
             return self
@@ -137,7 +130,6 @@ class RigidBodyState:
             dynamic=True,
         )
 
-    @jax.jit
     def add_torque(self, torque: jax.Array, dt: jax.Array) -> "RigidBodyState":
         if not self.dynamic:
             return self
@@ -153,7 +145,6 @@ class RigidBodyState:
             dynamic=True,
         )
 
-    @jax.jit
     def force_and_torque_from_forces_at(self, points: jax.Array, forces: jax.Array) -> tuple[jax.Array, jax.Array]:
         points = jnp.asarray(points, dtype=self.position.dtype)
         forces = jnp.asarray(forces, dtype=self.position.dtype)
@@ -161,7 +152,6 @@ class RigidBodyState:
         torque = jnp.sum(jnp.cross(points - self.position[None, :], forces), axis=0)
         return force, torque
 
-    @jax.jit
     def apply_forces_at(self, points: jax.Array, forces: jax.Array, dt: jax.Array) -> "RigidBodyState":
         force, torque = self.force_and_torque_from_forces_at(points, forces)
         return self.add_force(force, dt).add_torque(torque, dt)
@@ -184,7 +174,6 @@ class RigidBodyState:
             dynamic=self.dynamic,
         )
 
-    @jax.jit
     def integrate(self, dt: jax.Array) -> "RigidBodyState":
         if not self.dynamic:
             return self

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from math import ceil
 from time import perf_counter
 
 import jax
@@ -11,7 +12,10 @@ from ...boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeDat
 from ...boundaries.jax_interface import BoundaryParticleData
 from ...geometry.fluid_block import make_fluid_block
 from ...runtime.config import DamBreakConfig
+from ...runtime.domain_decomposition import DomainDecomposition
 from ...runtime.jax_execution import JaxExecution, configure_compilation_cache
+from ...runtime.mpi import MpiRuntime
+from ...runtime.particle_exchange import NEIGHBOR_OFFSETS, allreduce_min, exchange_halo_particles, migrate_owned_particles
 from ...runtime.state import SimulationState
 from ...search.jax_neighbors import create_neighbor_search
 from ...search.jax_utils import build_cell_table, compute_zsort_order_masked, lattice_cell_capacity
@@ -42,20 +46,30 @@ class DFSPH:
             self.config.jax_compilation_cache_dir,
             self.config.jax_persistent_cache_min_compile_time_secs,
         )
-        self.execution = JaxExecution.create(self.config.jax_device_count)
+        self.execution = JaxExecution.create()
         initial_positions = jnp.asarray(make_fluid_block(self.config), dtype=self.dtype)
-        self.active_particle_count = int(initial_positions.shape[0])
-        self.particle_capacity = self._round_up_to_multiple(self.active_particle_count, max(int(self.execution.mesh.size), 1))
-        self._positions = self.execution.put_particles(self._pad_particle_array(initial_positions, fill_value=0.0, repeat_last=True))
-        self._velocities = self.execution.put_particles(self._pad_particle_array(jnp.zeros_like(initial_positions), fill_value=0.0))
+        self.global_active_particle_count = int(initial_positions.shape[0])
+        self.mpi = MpiRuntime.create()
+        self.decomposition = DomainDecomposition.from_config(self.config, self.mpi)
+        self.distributed = bool(self.mpi.enabled)
+        self.owner_capacity = self._choose_owner_capacity(initial_positions)
+        self.halo_capacity = len(NEIGHBOR_OFFSETS) * int(self.config.mpi_halo_capacity_per_neighbor) if self.distributed else 0
+        self.active_particle_count = self.owner_capacity
+        self.particle_capacity = self.owner_capacity + self.halo_capacity
+        owner_positions, owner_valid = self._pack_initial_owner_positions(initial_positions)
+        self._owner_valid_mask = self.execution.put_particles(owner_valid)
+        self._active_mask = self.execution.put_particles(
+            jnp.concatenate((owner_valid, jnp.zeros(self.halo_capacity, dtype=bool)), axis=0)
+        )
+        self._positions = self.execution.put_particles(
+            jnp.concatenate((owner_positions, self._inactive_positions(self.halo_capacity, self.owner_capacity)), axis=0)
+        )
+        self._velocities = self.execution.put_particles(jnp.zeros((self.particle_capacity, 3), dtype=self.dtype))
         self._densities = self.execution.put_particles(
-            self._pad_particle_array(
-                jnp.full(self.active_particle_count, self.config.density0, dtype=self.dtype),
-                fill_value=self.config.density0,
-            )
+            jnp.full(self.particle_capacity, self.config.density0, dtype=self.dtype)
         )
         self.boundary_model = create_boundary_model(self.config)
-        self.boundary_model.initialize_fluid_state(self.active_particle_count)
+        self.boundary_model.initialize_fluid_state(self.particle_capacity)
         self.boundary_positions = self.execution.put_replicated(jnp.asarray(self.boundary_model.sample_positions, dtype=self.dtype))
         self.boundary_volumes = self.execution.put_replicated(jnp.asarray(self.boundary_model.sample_volumes, dtype=self.dtype))
         self.neighbor_search = create_neighbor_search(self.config)
@@ -81,9 +95,10 @@ class DFSPH:
         # (config.neighbor_max_pairs_per_particle, derived in DamBreakConfig). No runtime
         # probe: incompressible flow cannot exceed active_count * pairs-per-particle.
         directed_neighbors_per_particle = int(self.config.neighbor_max_pairs_per_particle)
+        fluid_search_capacity = self.particle_capacity if self.distributed else self.active_particle_count
         max_fluid_pairs = self._round_up_to_multiple(
-            max(1, self.active_particle_count * directed_neighbors_per_particle),
-            max(int(self.execution.mesh.size), 1),
+            max(1, fluid_search_capacity * directed_neighbors_per_particle),
+            self.execution.device_count,
         )
         # Each particle contributes at most one boundary sample per bender body, so the
         # exact boundary-pair bound is active_count * body_count (no probe needed).
@@ -92,7 +107,7 @@ class DFSPH:
             if use_bender
             else max(1, self.active_particle_count * int(self.config.boundary_max_pairs_per_particle))
         )
-        max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, max(int(self.execution.mesh.size), 1))
+        max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, self.execution.device_count)
         support_radius = self.config.support_radius
         if support_radius is None:
             raise RuntimeError("support_radius must be initialized in DamBreakConfig")
@@ -152,7 +167,7 @@ class DFSPH:
         self.max_pairs_per_particle = deterministic_pairs_per_particle(
             float(support_radius), self.config.spacing_vec, 1.1
         )
-        self.max_fluid_pairs = max(1, self.active_particle_count * self.max_pairs_per_particle)
+        self.max_fluid_pairs = max(1, fluid_search_capacity * self.max_pairs_per_particle)
         self._search = HostNeighborSearch(float(support_radius), self.max_fluid_pairs)
         # Compiled lazily on first use, once the scene (boundaries included) is final, so
         # the one step compiles exactly once.
@@ -164,7 +179,47 @@ class DFSPH:
         self.last_step_stats: dict[str, float] = {}
         self.last_step_diagnostics: dict[str, object] = {}
         self._step_index = 0
-        self._apply_zsort()
+        if not self.distributed:
+            self._apply_zsort()
+
+    def _choose_owner_capacity(self, initial_positions: jax.Array) -> int:
+        if not self.distributed:
+            return self._round_up_to_multiple(self.global_active_particle_count, self.execution.device_count)
+        owner_mask = self.decomposition.owned_mask(initial_positions)
+        local_count = int(jax.device_get(jnp.sum(owner_mask.astype(jnp.int32))))
+        max_local_count = int(self.mpi.allreduce_max(local_count))
+        average_count = int(ceil(self.global_active_particle_count / max(int(self.mpi.size), 1)))
+        base_count = max(max_local_count, average_count, 1)
+        capacity = int(ceil(base_count * float(self.config.mpi_owner_capacity_factor)))
+        return self._round_up_to_multiple(capacity, self.execution.device_count)
+
+    def _inactive_positions(self, count: int, offset: int = 0) -> jax.Array:
+        if count <= 0:
+            return jnp.empty((0, 3), dtype=self.dtype)
+        support_radius = float(self.config.support_radius or self.config.particle_diameter)
+        slots = jnp.arange(int(offset), int(offset) + int(count), dtype=self.dtype)
+        far = jnp.asarray(
+            (
+                float(self.config.domain_max[0]) + 16.0 * support_radius,
+                float(self.config.domain_max[1]) + 16.0 * support_radius,
+                float(self.config.domain_max[2]) + 16.0 * support_radius,
+            ),
+            dtype=self.dtype,
+        )
+        spacing = jnp.asarray(4.0 * support_radius, dtype=self.dtype)
+        return far[None, :] + jnp.stack((slots * spacing, jnp.zeros_like(slots), jnp.zeros_like(slots)), axis=1)
+
+    def _pack_initial_owner_positions(self, initial_positions: jax.Array) -> tuple[jax.Array, jax.Array]:
+        if self.distributed:
+            owner_mask = self.decomposition.owned_mask(initial_positions)
+            owner_count = jnp.sum(owner_mask.astype(jnp.int32))
+            indices = jnp.nonzero(owner_mask, size=self.owner_capacity, fill_value=0)[0].astype(jnp.int32)
+            valid = jnp.arange(self.owner_capacity, dtype=jnp.int32) < owner_count
+            positions = jnp.where(valid[:, None], initial_positions[indices], self._inactive_positions(self.owner_capacity))
+            return positions, valid
+        valid = jnp.arange(self.owner_capacity, dtype=jnp.int32) < jnp.asarray(self.global_active_particle_count, dtype=jnp.int32)
+        positions = self._pad_particle_array(initial_positions, fill_value=0.0, repeat_last=True)
+        return positions, valid
 
     @staticmethod
     def _round_up_to_multiple(value: int, multiple: int) -> int:
@@ -224,7 +279,7 @@ class DFSPH:
             if next_body_count != current_body_count:
                 # Exact bound: at most one boundary sample per particle per body.
                 max_boundary_pairs = max(1, self.active_particle_count * next_body_count)
-            max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, max(int(self.execution.mesh.size), 1))
+            max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, self.execution.device_count)
         rebuild = max_boundary_pairs != self._params.max_boundary_pairs
         self._params = replace(self._params.with_bender(bender), max_boundary_pairs=max_boundary_pairs)
         if rebuild:
@@ -239,12 +294,84 @@ class DFSPH:
             self._neighbors_fn = make_neighbors_function(self._params)
 
     def _find_pairs(self) -> tuple[jax.Array, jax.Array, jax.Array]:
+        if self.distributed:
+            return self._search.find_pairs(self._positions)
         return self._search.find_pairs(self._positions[: self.active_particle_count])
+
+    def _refresh_halos(self) -> None:
+        if not self.distributed:
+            return
+        owner_slice = slice(0, self.owner_capacity)
+        halo_slice = slice(self.owner_capacity, self.particle_capacity)
+        halo = exchange_halo_particles(
+            self.mpi,
+            self.decomposition,
+            self._positions[owner_slice],
+            self._velocities[owner_slice],
+            self._densities[owner_slice],
+            self.simulation_data.pressure_rho2[owner_slice],
+            self.simulation_data.pressure_rho2_v[owner_slice],
+            capacity_per_neighbor=int(self.config.mpi_halo_capacity_per_neighbor),
+        )
+        valid = halo.valid
+        inactive = self._inactive_positions(self.halo_capacity, self.owner_capacity)
+        self._positions = self._positions.at[halo_slice].set(jnp.where(valid[:, None], halo.positions, inactive))
+        self._velocities = self._velocities.at[halo_slice].set(jnp.where(valid[:, None], halo.velocities, 0.0))
+        self._densities = self._densities.at[halo_slice].set(jnp.where(valid, halo.densities, self.config.density0))
+        self.simulation_data.pressure_rho2 = self.simulation_data.pressure_rho2.at[halo_slice].set(
+            jnp.where(valid, halo.pressure_rho2, 0.0)
+        )
+        self.simulation_data.pressure_rho2_v = self.simulation_data.pressure_rho2_v.at[halo_slice].set(
+            jnp.where(valid, halo.pressure_rho2_v, 0.0)
+        )
+        self._active_mask = self.execution.put_particles(
+            jnp.concatenate((self._owner_valid_mask, jnp.zeros(self.halo_capacity, dtype=bool)), axis=0)
+        )
+
+    def _migrate_owners(self) -> None:
+        if not self.distributed:
+            return
+        owner_slice = slice(0, self.owner_capacity)
+        halo_slice = slice(self.owner_capacity, self.particle_capacity)
+        migration = migrate_owned_particles(
+            self.mpi,
+            self.decomposition,
+            self._positions[owner_slice],
+            self._velocities[owner_slice],
+            self._densities[owner_slice],
+            self.simulation_data.pressure_rho2[owner_slice],
+            self.simulation_data.pressure_rho2_v[owner_slice],
+            self._owner_valid_mask,
+            owner_capacity=self.owner_capacity,
+            capacity_per_rank=self.owner_capacity,
+        )
+        valid = migration.valid
+        self._owner_valid_mask = self.execution.put_particles(valid)
+        self._positions = self._positions.at[owner_slice].set(
+            jnp.where(valid[:, None], migration.positions, self._inactive_positions(self.owner_capacity))
+        )
+        self._velocities = self._velocities.at[owner_slice].set(jnp.where(valid[:, None], migration.velocities, 0.0))
+        self._densities = self._densities.at[owner_slice].set(jnp.where(valid, migration.densities, self.config.density0))
+        self.simulation_data.pressure_rho2 = self.simulation_data.pressure_rho2.at[owner_slice].set(
+            jnp.where(valid, migration.pressure_rho2, 0.0)
+        )
+        self.simulation_data.pressure_rho2_v = self.simulation_data.pressure_rho2_v.at[owner_slice].set(
+            jnp.where(valid, migration.pressure_rho2_v, 0.0)
+        )
+        self._positions = self._positions.at[halo_slice].set(self._inactive_positions(self.halo_capacity, self.owner_capacity))
+        self._velocities = self._velocities.at[halo_slice].set(0.0)
+        self._densities = self._densities.at[halo_slice].set(self.config.density0)
+        self.simulation_data.pressure_rho2 = self.simulation_data.pressure_rho2.at[halo_slice].set(0.0)
+        self.simulation_data.pressure_rho2_v = self.simulation_data.pressure_rho2_v.at[halo_slice].set(0.0)
+        self._active_mask = self.execution.put_particles(
+            jnp.concatenate((self._owner_valid_mask, jnp.zeros(self.halo_capacity, dtype=bool)), axis=0)
+        )
 
     def _find_neighbors(self) -> None:
         self._ensure_compiled()
+        self._refresh_halos()
         fluid_i, fluid_j, valid = self._find_pairs()
-        self._neighbor_state = self._neighbors_fn(self._positions, fluid_i, fluid_j, valid)
+        self._neighbor_state = self._neighbors_fn(self._positions, self._active_mask, fluid_i, fluid_j, valid)
 
     def _require_neighbors(self) -> NeighborState:
         if self._neighbor_state is None:
@@ -252,19 +379,19 @@ class DFSPH:
         return self._neighbor_state
 
     def compute_densities(self) -> jax.Array:
-        return self._trim_particles(compute_densities(self._params, self._require_neighbors()))
+        return self._trim_particles(compute_densities(self._params, self._require_neighbors(), self._active_mask))
 
     def compute_factors(self) -> jax.Array:
         return self._trim_particles(compute_factors(self._params, self._require_neighbors()))
 
     def compute_density_change(self, velocities: jax.Array) -> jax.Array:
         padded_velocities = self._pad_particle_array(jnp.asarray(velocities, dtype=self.dtype), fill_value=0.0)
-        active = self._params.particle_active_mask()
+        active = self._active_mask
         return self._trim_particles(compute_density_change(self._params, self._require_neighbors(), padded_velocities, active))
 
     def compute_pressure_accel(self, pressure_rho2: jax.Array) -> jax.Array:
         padded_pressure = self._pad_particle_array(jnp.asarray(pressure_rho2, dtype=self.dtype), fill_value=0.0)
-        active = self._params.particle_active_mask()
+        active = self._active_mask
         return self._trim_particles(compute_pressure_accel(self._params, self._require_neighbors(), padded_pressure, active))
 
     def compute_aij_pj(self, accel: jax.Array) -> jax.Array:
@@ -279,7 +406,7 @@ class DFSPH:
             self.simulation_data.factors,
             self.simulation_data.pressure_rho2_v,
             self.dt,
-            self._params.particle_active_mask(),
+            self._active_mask,
         )
         iterations_i, residual_f, actual_f = jax.device_get((iterations, residual, actual))
         return int(iterations_i), [float(residual_f)], float(actual_f)
@@ -348,7 +475,7 @@ class DFSPH:
 
     def _refresh_debug_scratch(self) -> None:
         self._find_neighbors()
-        active = self._params.particle_active_mask()
+        active = self._active_mask
         self.simulation_data.density_adv = compute_densities(self._params, self._neighbor_state, active)
         self.simulation_data.factors = compute_factors(self._params, self._neighbor_state)
         self.simulation_data.pressure_accel = compute_pressure_accel(
@@ -368,6 +495,7 @@ class DFSPH:
         self._ensure_compiled()
         last_dt_used = float(jax.device_get(self.dt))
         for _ in range(int(steps)):
+            self._refresh_halos()
             fluid_i, fluid_j, valid = self._find_pairs()
 
             t0 = perf_counter()
@@ -396,6 +524,7 @@ class DFSPH:
                 self.simulation_data.pressure_rho2,
                 self.simulation_data.pressure_rho2_v,
                 self.dt,
+                self._active_mask,
                 fluid_i,
                 fluid_j,
                 valid,
@@ -403,8 +532,10 @@ class DFSPH:
             self._positions.block_until_ready()
             elapsed = perf_counter() - t0
 
+            dt_next = allreduce_min(self.mpi, dt_next)
             self.dt = dt_next
             self._params = self._params.with_bender(bender)
+            self._migrate_owners()
             self._neighbor_state = None
             self._step_index += 1
             last_dt_used = self._record_step_report(
@@ -420,7 +551,7 @@ class DFSPH:
                 divergence_actual=divergence_actual,
                 overflow_count=overflow_count,
             )
-            if self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
+            if (not self.distributed) and self.config.steps_per_z_sort > 0 and self._step_index % self.config.steps_per_z_sort == 0:
                 self._apply_zsort()
 
         if debug:
@@ -433,6 +564,7 @@ class DFSPH:
         self._positions = jnp.take(self._positions, order, axis=0)
         self._velocities = jnp.take(self._velocities, order, axis=0)
         self._densities = jnp.take(self._densities, order, axis=0)
+        self._active_mask = jnp.take(self._active_mask, order, axis=0)
         self.simulation_data.reorder(order)
         self._neighbor_state = None
 
