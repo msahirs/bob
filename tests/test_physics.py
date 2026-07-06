@@ -151,7 +151,6 @@ class TestAkinciVolumes:
     def _make_akinci_solver(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         return DFSPH(cfg)
@@ -205,7 +204,6 @@ class TestDFSPHFactor:
     def _make_solver(self, boundary_method: str) -> DFSPH:
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         return DFSPH(cfg)
@@ -278,7 +276,6 @@ class TestDensityComputation:
     def _initial_densities(self, boundary_method: str):
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
@@ -343,7 +340,6 @@ class TestPressureAccel:
     def _solver_with_uniform_pressure(self, method="akinci2012", p_val=0.5):
         cfg = DamBreakConfig(
             boundary_method=method,
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
@@ -384,7 +380,6 @@ class TestDivergenceSolver:
     def _make_solver(self, boundary_method="akinci2012"):
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -420,7 +415,6 @@ class TestPressureSolver:
     def _single_step_solver(self, boundary_method="akinci2012"):
         cfg = DamBreakConfig(
             boundary_method=boundary_method,
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -442,7 +436,6 @@ class TestPressureSolver:
         """After solving, the density error should be within the configured threshold."""
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -478,7 +471,6 @@ class TestPhysicsOneStep:
         """
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -501,7 +493,6 @@ class TestPhysicsOneStep:
         """
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -525,7 +516,6 @@ class TestPhysicsOneStep:
         """Same confinement test for Bender2019 boundary."""
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -561,7 +551,6 @@ class TestBenderBoundaryXj:
         """
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
@@ -591,7 +580,6 @@ class TestBenderBoundaryXj:
         """xj must be different from xi (non-zero separation)."""
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
@@ -619,7 +607,6 @@ class TestComputeAijPj:
     def test_aij_finite(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
@@ -634,7 +621,6 @@ class TestComputeAijPj:
     def test_zero_accel_gives_zero_aij(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
         )
         solver = DFSPH(cfg)
@@ -657,7 +643,6 @@ class TestMultiStepStability:
     def test_energy_bounded_20steps(self):
         cfg = DamBreakConfig(
             boundary_method="akinci2012",
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,
@@ -682,7 +667,6 @@ class TestMultiStepStability:
     def test_energy_bounded_20steps_bender(self):
         cfg = DamBreakConfig(
             boundary_method="bender2019",
-            neighbor_search_backend="treensearch",
             dt=0.01,
             cfl_min_time_step_size=0.01,
             cfl_max_time_step_size=0.01,

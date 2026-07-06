@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import jax
 import jax.numpy as jnp
+from jax.sharding import PartitionSpec as P
 
 from ...boundaries.bender2019 import Bender2019BoundarySet
 from ...boundaries.rigid_dynamics import (
@@ -175,8 +176,8 @@ def step(
     )
 
 
-def make_step_function(params: DFSPHParameters):
-    """The one jitted DFSPH step, compiled once against the fixed pair-buffer shape."""
+def make_step_function(params: DFSPHParameters, execution=None):
+    """The one compiled DFSPH step, compiled once against fixed rank-local buffers."""
     def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, active_mask, fluid_pair_i, fluid_pair_j, fluid_valid):
         return step(
             params,
@@ -193,12 +194,32 @@ def make_step_function(params: DFSPHParameters):
             fluid_valid,
         )
 
-    return jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5))
+    if execution is None:
+        return jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5))
+    specs_in = (P(), P(), P(), P(), P(), P(), P(), P(), P(), P(), P())
+    specs_out = (P(), P(), P(), P(), P(), P(), P(), P(), P(), P(), P(), P(), P(), P(), P())
+    mapped = jax.shard_map(
+        fn,
+        mesh=execution.mesh,
+        in_specs=specs_in,
+        out_specs=specs_out,
+        check_vma=False,
+    )
+    return jax.jit(mapped, donate_argnums=(1, 2, 3, 4, 5))
 
 
-def make_neighbors_function(params: DFSPHParameters):
+def make_neighbors_function(params: DFSPHParameters, execution=None):
     """Jitted NeighborState builder for inspection (compute_densities, tests)."""
     def fn(positions, active_mask, fluid_pair_i, fluid_pair_j, fluid_valid):
         return build_neighbors_from_pairs(params, positions, active_mask, fluid_pair_i, fluid_pair_j, fluid_valid)
 
-    return jax.jit(fn)
+    if execution is None:
+        return jax.jit(fn)
+    mapped = jax.shard_map(
+        fn,
+        mesh=execution.mesh,
+        in_specs=(P(), P(), P(), P(), P()),
+        out_specs=P(),
+        check_vma=False,
+    )
+    return jax.jit(mapped)

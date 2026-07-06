@@ -28,7 +28,7 @@ def compute_factors(params: DFSPHParameters, pre: NeighborState) -> jax.Array:
     grad_p_i = pre.fluid_volume_grad_sum + pre.boundary_grad_sum
     sum_grad_p_k = pre.fluid_volume_grad_sq_sum
     sum_grad_p_k += jnp.sum(grad_p_i * grad_p_i, axis=1)
-    return jnp.where(sum_grad_p_k > 1.0e-9, 1.0 / sum_grad_p_k, 0.0)
+    return jnp.where(sum_grad_p_k > 1.0e-5, 1.0 / sum_grad_p_k, 0.0)
 
 
 def compute_density_change(
@@ -142,7 +142,7 @@ def divergence_solve(
     )
     pressure_accel = compute_pressure_accel(params, pre, pressure, active)
     velocities = velocities + dt * pressure_accel
-    pressure_rho2_v = jnp.where(params.enable_divergence_warmstart & valid, pressure * dt, 0.0)
+    pressure_rho2_v = jnp.where(params.enable_divergence_warmstart & active, pressure * dt, 0.0)
     initial_error = _active_mean(params, params.density0 * density_change, active)
     actual_error = jnp.where(iterations > 0, avg_error, initial_error)
     residual = actual_error
@@ -196,8 +196,7 @@ def pressure_solve(
     )
     pressure_accel = compute_pressure_accel(params, pre, pressure, active)
     velocities = velocities + dt * pressure_accel
-    compressed = (density_adv > 1.0) & active
-    pressure_rho2 = jnp.where(params.enable_pressure_warmstart & compressed, pressure * (dt * dt), 0.0)
+    pressure_rho2 = jnp.where(params.enable_pressure_warmstart & active, pressure * (dt * dt), 0.0)
     initial_error = _active_mean(params, jnp.maximum(density_adv - 1.0, 0.0) * params.density0, active)
     actual_error = jnp.where(iterations > 0, avg_error, initial_error)
     residual = actual_error

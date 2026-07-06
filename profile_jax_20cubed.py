@@ -7,13 +7,17 @@ import pstats
 from pathlib import Path
 from time import perf_counter
 
+from hagelslag.runtime.jax_flags import configure_jax_runtime_env
+
+configure_jax_runtime_env()
+
 import jax
 
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.solvers.dfsph import DFSPH
 
 
-SOURCE_CONFIG = Path("outputs") / "dambreak_dt0002_15625p_2500steps_water" / "config.json"
+SOURCE_CONFIG = Path("outputs") / "dambreak_15cubed_dt0002_500steps_verification_pgs_contact" / "config.json"
 PROFILE_STEPS = 20
 _CONFIG_FIELDS = {item.name for item in fields(DamBreakConfig)}
 
@@ -30,9 +34,8 @@ def make_config() -> DamBreakConfig:
     payload.pop("boundary_sample_distance", None)
     payload.update(
         boundary_method="bender2019",
-        neighbor_search_backend="treensearch",
         fluid_counts=(20, 20, 20),
-        output_dir=str(Path("outputs") / "profiles" / "dambreak_dt0002_20cubed_bender_tree"),
+        output_dir=str(Path("outputs") / "profiles" / "dambreak_dt0002_20cubed_bender_compactnsearch"),
     )
     return DamBreakConfig(**payload)
 

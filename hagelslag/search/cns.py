@@ -12,6 +12,7 @@ the source is newer), so there is no separate build step.
 from __future__ import annotations
 
 import ctypes
+import os
 import subprocess
 from pathlib import Path
 
@@ -33,12 +34,12 @@ def _needs_build() -> bool:
     if not _LIB_PATH.exists():
         return True
     lib_mtime = _LIB_PATH.stat().st_mtime
-    return any(src.stat().st_mtime > lib_mtime for src in (_WRAPPER_SRC, _CN_SRC))
+    return any(src.stat().st_mtime > lib_mtime for src in (_WRAPPER_SRC, _CN_SRC, Path(__file__).resolve()))
 
 
 def _build() -> None:
     cmd = [
-        "g++", "-O3", "-march=native", "-fopenmp", "-shared", "-fPIC", "-std=c++11",
+        os.environ.get("CXX", "g++"), "-O3", "-DNDEBUG", "-march=native", "-fopenmp", "-shared", "-fPIC", "-std=c++11",
         f"-I{_CN_DIR / 'include'}",
         str(_WRAPPER_SRC), str(_CN_SRC),
         "-o", str(_LIB_PATH),
@@ -60,6 +61,11 @@ def _load() -> ctypes.CDLL:
     lib.cns_create.argtypes = [ctypes.c_float]
     lib.cns_destroy.argtypes = [ctypes.c_void_p]
     lib.cns_free.argtypes = [ctypes.c_void_p]
+    lib.cns_max_threads.restype = ctypes.c_int
+    lib.cns_last_find_seconds.restype = ctypes.c_double
+    lib.cns_last_find_seconds.argtypes = [ctypes.c_void_p]
+    lib.cns_last_extract_seconds.restype = ctypes.c_double
+    lib.cns_last_extract_seconds.argtypes = [ctypes.c_void_p]
     lib.cns_query_pairs.restype = ctypes.c_long
     lib.cns_query_pairs.argtypes = [ctypes.c_void_p, _FLOAT_P, ctypes.c_long, _INT_PP, _INT_PP]
     _lib = lib
@@ -94,10 +100,7 @@ class CompactNSearch:
         i, j = self.query(positions)
         n = int(i.shape[0])
         if n > self.capacity:
-            raise RuntimeError(
-                f"Fluid pair buffer too small: {n} pairs > capacity {self.capacity}. "
-                "Raise max_pairs_per_particle for this scene."
-            )
+            self.capacity = n
         fluid_i = np.zeros(self.capacity, dtype=np.int32)
         fluid_j = np.zeros(self.capacity, dtype=np.int32)
         fluid_i[:n] = i
@@ -133,6 +136,17 @@ class CompactNSearch:
         self._lib.cns_free(out_i)
         self._lib.cns_free(out_j)
         return i, j
+
+    @property
+    def max_threads(self) -> int:
+        return int(self._lib.cns_max_threads())
+
+    @property
+    def last_timings(self) -> dict[str, float]:
+        return {
+            "find_s": float(self._lib.cns_last_find_seconds(self._handle)),
+            "extract_s": float(self._lib.cns_last_extract_seconds(self._handle)),
+        }
 
     def close(self) -> None:
         if getattr(self, "_handle", None):

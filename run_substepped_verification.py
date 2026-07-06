@@ -12,6 +12,10 @@ from dataclasses import asdict
 from pathlib import Path
 from time import perf_counter
 
+from hagelslag.runtime.jax_flags import configure_jax_runtime_env
+
+configure_jax_runtime_env()
+
 import jax
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
@@ -203,10 +207,9 @@ def load_scene(args: argparse.Namespace) -> tuple[DamBreakConfig, dict | None]:
     config_dict.pop("boundary_sample_distance", None)
     config_dict["output_dir"] = str(args.output_dir)
     config_dict["fluid_counts"] = (args.fluid_count, args.fluid_count, args.fluid_count)
-    config_dict["neighbor_search_backend"] = "compactnsearch"
     config_dict["support_radius"] = None
-    # Neighbour buffer capacities are derived deterministically from the close-packing
-    # bound in DamBreakConfig (neighbor_compression_safety); no manual sizing here.
+    # Fluid-pair capacity is derived deterministically from the close-packing bound;
+    # no manual pair-buffer sizing is accepted here.
     if config_dict.get("boundary_cache_dir") is None:
         config_dict["boundary_cache_dir"] = str(DEFAULT_BOUNDARY_CACHE_DIR)
     if config_dict.get("jax_compilation_cache_dir") is None:
@@ -347,7 +350,7 @@ def parse_args() -> argparse.Namespace:
 def run_verification(args: argparse.Namespace) -> None:
     if args.omp_threads is not None:
         os.environ["OMP_NUM_THREADS"] = str(int(args.omp_threads))
-        os.environ.setdefault("OMP_PROC_BIND", "true")
+        os.environ.setdefault("OMP_PROC_BIND", "close")
         os.environ.setdefault("OMP_PLACES", "cores")
     runtime = MpiRuntime.create()
     config, rigid_cube_spec, solver = make_solver(args)
@@ -364,9 +367,11 @@ def run_verification(args: argparse.Namespace) -> None:
     root_print(runtime, f"steps={args.steps}")
     root_print(runtime, f"save_every={args.save_every}")
     root_print(runtime, f"particles={solver.positions.shape[0]}")
-    root_print(runtime, f"neighbor_backend={config.neighbor_search_backend}")
+    root_print(runtime, "neighbor_backend=compactnsearch")
     root_print(runtime, f"neighbor_max_particles_per_cell={config.neighbor_max_particles_per_cell}")
-    root_print(runtime, f"neighbor_max_pairs_per_particle={config.neighbor_max_pairs_per_particle}")
+    root_print(runtime, f"fluid_pairs_per_particle_bound={solver.max_pairs_per_particle}")
+    root_print(runtime, f"fluid_pair_capacity={solver.max_fluid_pairs}")
+    root_print(runtime, f"compactnsearch_threads={solver._search.max_threads}")
     root_print(runtime, f"bender_constraint_tolerance={config.bender_constraint_tolerance}")
     root_print(runtime, f"bender_constraint_max_iterations={config.bender_constraint_max_iterations}")
     root_print(runtime, f"rigid_cube={'yes' if rigid_cube_spec is not None else 'no'}")
@@ -374,7 +379,7 @@ def run_verification(args: argparse.Namespace) -> None:
     root_print(runtime, f"omp_threads={os.environ.get('OMP_NUM_THREADS', 'default')}")
     root_print(
         runtime,
-        f"mpi4jax={'on' if runtime.enabled else 'off'} rank={runtime.rank}/{runtime.size} "
+        f"mpi4jax={'on' if runtime.mpi4jax is not None else 'off'} rank={runtime.rank}/{runtime.size} "
         f"partitions={decomposition.partitions} bounds_min={decomposition.bounds_min} bounds_max={decomposition.bounds_max}",
     )
     root_print(runtime, f"profiling={'full_cprofile' if args.profile else 'off'}")

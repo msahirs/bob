@@ -7,6 +7,12 @@ from typing import Optional
 import numpy as np
 
 
+def _clean_path_string(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    return str(value).replace("\\", "/")
+
+
 @dataclass(slots=True)
 class DamBreakConfig:
     domain_min: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -24,10 +30,8 @@ class DamBreakConfig:
     boundary_cache_dir: Optional[str] = ".cache/hagelslag_boundaries"
     boundary_map_resolution: tuple[int, int, int] = (20, 20, 20)
     boundary_map_thickness: float = 0.0
-    neighbor_search_backend: str = "compactnsearch"
     neighbor_max_particles_per_cell: int = 16
     boundary_max_particles_per_cell: int = 16
-    neighbor_max_pairs_per_particle: int = 24
     boundary_max_pairs_per_particle: int = 96
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
@@ -39,18 +43,17 @@ class DamBreakConfig:
     steps_per_z_sort: int = 1000
     support_radius: float | None = None
     neighbor_cell_size_factor: float | None = None
-    tree_nsearch_recursion_cap: int = 1000
     density0: float = 1000.0
     dt: float = 0.0015
     gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
     viscosity: float = 0.02
     boundary_viscosity: float = 0.04
-    max_pressure_iterations: int = 50
-    max_divergence_iterations: int = 50
+    max_pressure_iterations: int = 100
+    max_divergence_iterations: int = 100
     min_pressure_iterations: int = 2
     min_divergence_iterations: int = 1
-    max_density_error_percent: float = 0.5
-    max_divergence_error_percent: float = 0.5
+    max_density_error_percent: float = 0.01
+    max_divergence_error_percent: float = 0.1
     jacobi_omega: float = 0.5
     enable_pressure_warmstart: bool = True
     enable_divergence_warmstart: bool = True
@@ -74,11 +77,6 @@ class DamBreakConfig:
         axis = int(self.dam_break_fill_axis)
         if axis < 0 or axis > 2:
             raise ValueError("dam_break_fill_axis must be 0, 1, or 2")
-        backend = str(self.neighbor_search_backend).lower()
-        valid_backends = {"treensearch", "compactnsearch"}
-        if backend not in valid_backends:
-            raise ValueError(f"Unsupported neighbor_search_backend: {self.neighbor_search_backend}")
-        self.neighbor_search_backend = backend
         solver_method = str(self.solver_method).lower()
         valid_solver_methods = {"dfsph"}
         if solver_method not in valid_solver_methods:
@@ -111,8 +109,6 @@ class DamBreakConfig:
             raise ValueError("neighbor_max_particles_per_cell must be > 0")
         if self.boundary_max_particles_per_cell <= 0:
             raise ValueError("boundary_max_particles_per_cell must be > 0")
-        if self.neighbor_max_pairs_per_particle <= 0:
-            raise ValueError("neighbor_max_pairs_per_particle must be > 0")
         if self.boundary_max_pairs_per_particle <= 0:
             raise ValueError("boundary_max_pairs_per_particle must be > 0")
         if self.jax_persistent_cache_min_compile_time_secs < 0.0:
@@ -128,8 +124,6 @@ class DamBreakConfig:
             raise ValueError("mpi_halo_capacity_per_neighbor must be > 0")
         if self.mpi_owner_capacity_factor < 1.0:
             raise ValueError("mpi_owner_capacity_factor must be >= 1")
-        if self.tree_nsearch_recursion_cap <= 0:
-            raise ValueError("tree_nsearch_recursion_cap must be > 0")
         if self.fluid_min is None:
             # Mirror the SPlisHSPlasH dam-break scene layout more closely:
             # keep the block one particle diameter off the left/bottom walls,
@@ -200,6 +194,9 @@ class DamBreakConfig:
         ):
             raise ValueError("boundary_sample_distance must equal particle_diameter")
         self.boundary_sample_distance = self.particle_diameter
+        self.output_dir = _clean_path_string(self.output_dir) or ""
+        self.boundary_cache_dir = _clean_path_string(self.boundary_cache_dir)
+        self.jax_compilation_cache_dir = _clean_path_string(self.jax_compilation_cache_dir)
 
     @property
     def spacing(self) -> float:

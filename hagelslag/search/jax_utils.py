@@ -15,16 +15,6 @@ def ceil_positive(value: float) -> int:
     return whole if float(whole) == float(value) else whole + 1
 
 
-def estimate_particle_count(config: DamBreakConfig) -> int:
-    if config.fluid_counts is not None:
-        nx, ny, nz = config.fluid_counts
-        return int(nx) * int(ny) * int(nz)
-    fluid_min = config.fluid_min if config.fluid_min is not None else config.domain_min
-    fluid_max = config.fluid_max if config.fluid_max is not None else config.domain_max
-    span = tuple(max(float(fluid_max[i]) - float(fluid_min[i]), 0.0) for i in range(3))
-    return max(1, ceil_positive((span[0] / config.spacing) * (span[1] / config.spacing) * (span[2] / config.spacing)))
-
-
 def lattice_cell_capacity(
     cell_size: float,
     spacing: float | tuple[float, float, float],
@@ -410,7 +400,7 @@ def _pair_candidates_from_cell_offsets(
     neighbor_cell_offsets: jnp.ndarray,
     *,
     unique_self_cell_pairs: bool,
-) -> JaxFluidPairCandidates:
+) -> JaxPairCandidates:
     owner_count = owner_cell_ids.shape[0]
     if owner_count == 0:
         empty = jnp.zeros(0, dtype=jnp.int32)

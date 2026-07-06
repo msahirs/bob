@@ -26,16 +26,12 @@ def cubic_kernel_gradient_and_value(r: jax.Array, h: float | jax.Array) -> tuple
     norm2 = jnp.sum(r * r, axis=-1)
     norm = jnp.sqrt(norm2)
     q = norm / h
-    k, l = _kernel_constants(h)
+    _, l = _kernel_constants(h)
     support = (norm2 > 1.0e-24) & (q <= 1.0)
     inner = q <= 0.5
     one_minus_q = 1.0 - q
 
-    values = jnp.where(
-        inner,
-        k * (6.0 * q**3 - 6.0 * q**2 + 1.0),
-        jnp.where(q <= 1.0, k * (2.0 * one_minus_q**3), 0.0),
-    )
+    values = cubic_kernel_value(norm, h)
 
     # Select a single scalar gradient weight, then apply it to grad_q once, rather than
     # forming both branch gradient vectors and selecting -- identical result (same float

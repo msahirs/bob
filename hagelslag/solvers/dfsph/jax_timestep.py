@@ -4,6 +4,10 @@ from dataclasses import replace
 from math import ceil
 from time import perf_counter
 
+from ...runtime.jax_flags import configure_jax_runtime_env
+
+configure_jax_runtime_env()
+
 import jax
 import jax.numpy as jnp
 
@@ -41,15 +45,15 @@ from .step import make_neighbors_function, make_step_function
 class DFSPH:
     def __init__(self, config: DamBreakConfig):
         self.config = replace(config)
-        self.dtype = jnp.asarray(self.config.dt).dtype
         configure_compilation_cache(
             self.config.jax_compilation_cache_dir,
             self.config.jax_persistent_cache_min_compile_time_secs,
         )
+        self.mpi = MpiRuntime.create()
         self.execution = JaxExecution.create()
+        self.dtype = jnp.asarray(self.config.dt).dtype
         initial_positions = jnp.asarray(make_fluid_block(self.config), dtype=self.dtype)
         self.global_active_particle_count = int(initial_positions.shape[0])
-        self.mpi = MpiRuntime.create()
         self.decomposition = DomainDecomposition.from_config(self.config, self.mpi)
         self.distributed = bool(self.mpi.enabled)
         self.owner_capacity = self._choose_owner_capacity(initial_positions)
@@ -91,13 +95,20 @@ class DFSPH:
                 boundary_max_particles_per_cell,
             )
         )
-        # Fixed-shape fluid-pair buffer sized from the deterministic close-packing bound
-        # (config.neighbor_max_pairs_per_particle, derived in DamBreakConfig). No runtime
-        # probe: incompressible flow cannot exceed active_count * pairs-per-particle.
-        directed_neighbors_per_particle = int(self.config.neighbor_max_pairs_per_particle)
+        support_radius = self.config.support_radius
+        if support_radius is None:
+            raise RuntimeError("support_radius must be initialized in DamBreakConfig")
+        gravity = self.config.gravity
+
+        # Fixed-shape fluid-pair buffer sized from the deterministic close-packing bound.
+        # No runtime probe: incompressible flow cannot exceed active_count times this
+        # kernel-derived pairs-per-particle bound under the configured compression margin.
         fluid_search_capacity = self.particle_capacity if self.distributed else self.active_particle_count
+        self.max_pairs_per_particle = deterministic_pairs_per_particle(
+            float(support_radius), self.config.spacing_vec, 1.1
+        )
         max_fluid_pairs = self._round_up_to_multiple(
-            max(1, fluid_search_capacity * directed_neighbors_per_particle),
+            max(1, fluid_search_capacity * self.max_pairs_per_particle),
             self.execution.device_count,
         )
         # Each particle contributes at most one boundary sample per bender body, so the
@@ -108,10 +119,6 @@ class DFSPH:
             else max(1, self.active_particle_count * int(self.config.boundary_max_pairs_per_particle))
         )
         max_boundary_pairs = self._round_up_to_multiple(max_boundary_pairs, self.execution.device_count)
-        support_radius = self.config.support_radius
-        if support_radius is None:
-            raise RuntimeError("support_radius must be initialized in DamBreakConfig")
-        gravity = self.config.gravity
         self._params = DFSPHParameters(
             neighbor_search=self.neighbor_search,
             bender=bender,
@@ -164,9 +171,6 @@ class DFSPH:
         # kernel (unique-pair count x a compression margin) so the jitted solve compiles a
         # single time and never recompiles, and the scatters stay tight. CompactNSearch
         # reports the exact pair count each step and we assert it fits the buffer.
-        self.max_pairs_per_particle = deterministic_pairs_per_particle(
-            float(support_radius), self.config.spacing_vec, 1.1
-        )
         self.max_fluid_pairs = max(1, fluid_search_capacity * self.max_pairs_per_particle)
         self._search = HostNeighborSearch(float(support_radius), self.max_fluid_pairs)
         # Compiled lazily on first use, once the scene (boundaries included) is final, so
@@ -290,8 +294,8 @@ class DFSPH:
 
     def _ensure_compiled(self) -> None:
         if self._step_fn is None:
-            self._step_fn = make_step_function(self._params)
-            self._neighbors_fn = make_neighbors_function(self._params)
+            self._step_fn = make_step_function(self._params, self.execution)
+            self._neighbors_fn = make_neighbors_function(self._params, self.execution)
 
     def _find_pairs(self) -> tuple[jax.Array, jax.Array, jax.Array]:
         if self.distributed:
