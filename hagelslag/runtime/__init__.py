@@ -2,7 +2,7 @@ from .jax_flags import configure_jax_runtime_env
 
 configure_jax_runtime_env()
 
-__all__ = ["DamBreakConfig", "DomainDecomposition", "MpiRuntime", "SimulationState"]
+__all__ = ["DamBreakConfig", "SimulationState"]
 
 
 def __getattr__(name: str):
@@ -10,14 +10,6 @@ def __getattr__(name: str):
         from .config import DamBreakConfig
 
         return DamBreakConfig
-    if name == "DomainDecomposition":
-        from .domain_decomposition import DomainDecomposition
-
-        return DomainDecomposition
-    if name == "MpiRuntime":
-        from .mpi import MpiRuntime
-
-        return MpiRuntime
     if name == "SimulationState":
         from .state import SimulationState
 

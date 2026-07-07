@@ -8,8 +8,6 @@ from .jax_flags import configure_jax_runtime_env
 configure_jax_runtime_env()
 
 import jax
-import numpy as np
-from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec as P
 
 
 def configure_compilation_cache(cache_dir: str | None, min_compile_time_secs: float) -> None:
@@ -26,30 +24,24 @@ def configure_compilation_cache(cache_dir: str | None, min_compile_time_secs: fl
 
 @dataclass(frozen=True, slots=True)
 class JaxExecution:
+    """Single-device CPU execution context.
+
+    The solver runs on one CPU device; parallelism comes from OpenMP inside the native
+    CompactNSearch neighbour search (and XLA's own vectorization), not from sharding.
+    """
+
     device: jax.Device
-    mesh: Mesh
-    particle_sharding: NamedSharding
-    replicated_sharding: NamedSharding
-    device_count: int
+    device_count: int = 1
 
     @classmethod
     def create(cls) -> "JaxExecution":
         devices = jax.devices("cpu")
         if not devices:
             devices = jax.devices()
-        mesh_devices = np.asarray(devices[: max(len(devices), 1)], dtype=object)
-        mesh = Mesh(mesh_devices, ("particle",), axis_types=(AxisType.Manual,))
-        replicated = NamedSharding(mesh, P())
-        return cls(
-            device=devices[0],
-            mesh=mesh,
-            particle_sharding=replicated,
-            replicated_sharding=replicated,
-            device_count=len(devices),
-        )
+        return cls(device=devices[0], device_count=1)
 
     def put_particles(self, value):
-        return jax.device_put(value, self.particle_sharding)
+        return jax.device_put(value, self.device)
 
     def put_replicated(self, value):
-        return jax.device_put(value, self.replicated_sharding)
+        return jax.device_put(value, self.device)
