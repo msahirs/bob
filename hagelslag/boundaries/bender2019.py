@@ -8,12 +8,7 @@ import jax.numpy as jnp
 from ..runtime.config import DamBreakConfig
 from .base import BoundaryModel
 from .rigid_body import RigidBodyState
-from .volume_map import (
-    BoxVolumeMap,
-    box_signed_distance_and_normal,
-    open_box_signed_distance_and_normal,
-    query_cubic_lagrange_field,
-)
+from .volume_map import BoxVolumeMap
 
 
 _VOLUME_MAP_CACHE: dict[
@@ -135,30 +130,6 @@ class Bender2019RuntimeData:
     ) -> "Bender2019RuntimeData":
         return cls(*children, *aux_data)
 
-    @property
-    def rigid_position(self) -> jnp.ndarray:
-        return self.rigid_body.position
-
-    def with_rigid_body(self, rigid_body: RigidBodyState) -> "Bender2019RuntimeData":
-        return Bender2019RuntimeData(
-            rigid_body=rigid_body,
-            box_min=self.box_min,
-            box_max=self.box_max,
-            map_domain_min=self.map_domain_min,
-            map_domain_max=self.map_domain_max,
-            map_resolution=self.map_resolution,
-            map_cell_size=self.map_cell_size,
-            map_inv_cell_size=self.map_inv_cell_size,
-            map_cells=self.map_cells,
-            signed_distance_nodes=self.signed_distance_nodes,
-            boundary_volume_nodes=self.boundary_volume_nodes,
-            support_radius=self.support_radius,
-            particle_radius=self.particle_radius,
-            map_thickness=self.map_thickness,
-            solid_inside=self.solid_inside,
-            closed_faces=self.closed_faces,
-        )
-
     @classmethod
     def from_boundary_model(
         cls,
@@ -229,70 +200,6 @@ class Bender2019BoundarySet:
         return self.bodies[0].rigid_body
 
 
-def query_bender_boundary_volume(data: Bender2019RuntimeData, local_x: jnp.ndarray) -> jnp.ndarray:
-    return query_cubic_lagrange_field(
-        local_x,
-        data.map_domain_min,
-        data.map_domain_max,
-        data.map_resolution,
-        data.map_cell_size,
-        data.map_inv_cell_size,
-        data.map_cells,
-        data.boundary_volume_nodes,
-    )
-
-
-def query_bender_box_signed_distance_and_normal(
-    data: Bender2019RuntimeData,
-    local_x: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray]:
-    if all(data.closed_faces):
-        dist, normal = box_signed_distance_and_normal(local_x, data.box_min, data.box_max, data.map_thickness)
-    else:
-        dist, normal = open_box_signed_distance_and_normal(
-            local_x,
-            data.box_min,
-            data.box_max,
-            jnp.asarray(data.closed_faces, dtype=jnp.bool_),
-            data.map_thickness,
-        )
-    if data.solid_inside:
-        dist = -dist
-        normal = -normal
-    return dist, normal
-
-
-def compute_bender_boundary_state(
-    data: Bender2019RuntimeData,
-    positions: jnp.ndarray,
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    local = data.rigid_body.world_to_local(positions)
-    dist, normal = query_bender_box_signed_distance_and_normal(data, local)
-    volume = query_bender_boundary_volume(data, local)
-    normal_length = jnp.linalg.norm(normal, axis=1)
-    active = (
-        (dist > 0.0)
-        & (dist < data.support_radius)
-        & jnp.isfinite(volume)
-        & (volume > 0.0)
-        & (normal_length > 1.0e-9)
-    )
-    d = jnp.maximum(dist + 0.5 * data.particle_radius, 2.0 * data.particle_radius)
-    local_xj = local - d[:, None] * normal
-    local_xj = jnp.where(active[:, None], local_xj, local)
-    volume = jnp.where(active, volume, 0.0)
-    return active, volume, local_xj, positions - data.rigid_body.local_to_world(local_xj)
-
-
-def bender_point_velocity(data: Bender2019RuntimeData, points: jnp.ndarray) -> jnp.ndarray:
-    return data.rigid_body.point_velocity(points)
-
-
-def bender_point_velocity_local(data: Bender2019RuntimeData, local_points: jnp.ndarray) -> jnp.ndarray:
-    world_points = data.rigid_body.local_to_world(local_points)
-    return data.rigid_body.point_velocity(world_points)
-
-
 class BoundaryModelBender2019(BoundaryModel):
     def __init__(self, config: DamBreakConfig) -> None:
         box_min = jnp.asarray(config.domain_min, dtype=jnp.asarray(0.0).dtype)
@@ -310,14 +217,6 @@ class BoundaryModelBender2019(BoundaryModel):
             solid_inside=False,
             cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
         )
-        self.m_boundaryVolume = jnp.empty(0, dtype=self.dtype)
-        self.m_boundaryXj = jnp.empty((0, 3), dtype=self.dtype)
-        self._active_owner = jnp.empty(0, dtype=jnp.int32)
-        self._active_boundaryVolume = jnp.empty(0, dtype=self.dtype)
-        self._active_boundaryXj = jnp.empty((0, 3), dtype=self.dtype)
-        self._active_count = 0
-        self.m_maxDist = 0.0
-        self.m_maxVel = 0.0
 
     @property
     def sample_positions(self) -> jax.Array:
@@ -328,9 +227,48 @@ class BoundaryModelBender2019(BoundaryModel):
         return jnp.empty(0, dtype=self.dtype)
 
     def initialize_fluid_state(self, particle_count: int) -> None:
-        self.m_boundaryVolume = jnp.zeros(particle_count, dtype=self.dtype)
-        self.m_boundaryXj = jnp.zeros((particle_count, 3), dtype=self.dtype)
-        self._active_owner = jnp.empty(particle_count, dtype=jnp.int32)
-        self._active_boundaryVolume = jnp.empty(particle_count, dtype=self.dtype)
-        self._active_boundaryXj = jnp.empty((particle_count, 3), dtype=self.dtype)
-        self._active_count = 0
+        del particle_count
+
+
+def bender_bodies(bender: "Bender2019RuntimeData | Bender2019BoundarySet | None") -> tuple[Bender2019RuntimeData, ...]:
+    """Normalizes a single runtime data or a boundary set to a tuple of bodies."""
+    if bender is None:
+        return ()
+    if isinstance(bender, Bender2019BoundarySet):
+        return bender.bodies
+    return (bender,)
+
+
+def build_bender_boundary_set(
+    config: DamBreakConfig,
+    boundary_model: "BoundaryModelBender2019",
+    dtype: jnp.dtype,
+) -> Bender2019RuntimeData | Bender2019BoundarySet:
+    """Builds the Bender boundary set for a scene: the static container (body 0,
+    from the solver's boundary_model) plus any configured dynamic rigid cubes
+    (solid_inside volume maps, config.rigid_cubes). Returns a single runtime data
+    object when there are no cubes, otherwise a Bender2019BoundarySet."""
+    container = Bender2019RuntimeData.from_boundary_model(boundary_model, dtype)
+    cubes = tuple(_build_cube_body(config, spec, dtype) for spec in config.rigid_cubes)
+    if not cubes:
+        return container
+    return Bender2019BoundarySet((container, *cubes))
+
+
+def _build_cube_body(config: DamBreakConfig, spec: dict, dtype: jnp.dtype) -> Bender2019RuntimeData:
+    """Builds a dynamic rigid cube as a solid_inside Bender volume map."""
+    center = jnp.asarray(spec["center"], dtype=dtype)
+    size = jnp.asarray(spec["size"], dtype=dtype)
+    density = float(spec["density"])
+    rigid_body = RigidBodyState.dynamic_box(center=center, size=size, density=density)
+    volume_map = BoxVolumeMap(
+        box_min=-0.5 * size,
+        box_max=0.5 * size,
+        support_radius=float(config.support_radius),
+        particle_radius=float(config.particle_radius),
+        map_resolution=jnp.asarray(config.boundary_map_resolution, dtype=jnp.int32),
+        map_thickness=float(config.boundary_map_thickness),
+        solid_inside=True,
+        cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
+    )
+    return Bender2019RuntimeData.from_volume_map(volume_map, rigid_body, dtype)

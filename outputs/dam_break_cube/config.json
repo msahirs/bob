@@ -1,0 +1,82 @@
+{
+  "domain_min": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "domain_max": [
+    0.6,
+    0.6,
+    0.6
+  ],
+  "fluid_min": [
+    0.025,
+    0.025,
+    0.025
+  ],
+  "fluid_max": [
+    0.4,
+    0.2,
+    0.4
+  ],
+  "fluid_counts": null,
+  "dam_break_fill_axis": 0,
+  "particle_diameter": 0.025,
+  "particle_spacing": null,
+  "sampling_spacing": null,
+  "fluid_block_mode": 0,
+  "boundary_method": "bender2019",
+  "boundary_sample_distance": 0.025,
+  "boundary_cache_dir": null,
+  "boundary_map_resolution": [
+    20,
+    20,
+    20
+  ],
+  "boundary_map_thickness": 0.0,
+  "jax_compilation_cache_dir": null,
+  "jax_persistent_cache_min_compile_time_secs": 0.0,
+  "solver_method": "dfsph",
+  "steps_per_z_sort": 1000,
+  "support_radius": 0.05,
+  "neighbor_cell_size_factor": null,
+  "density0": 1000.0,
+  "dt": 0.001,
+  "gravity": [
+    0.0,
+    -9.81,
+    0.0
+  ],
+  "viscosity": 0.01,
+  "boundary_viscosity": 0.01,
+  "max_pressure_iterations": 100,
+  "max_divergence_iterations": 100,
+  "min_pressure_iterations": 2,
+  "min_divergence_iterations": 1,
+  "max_density_error_percent": 0.01,
+  "max_divergence_error_percent": 0.1,
+  "jacobi_omega": 0.5,
+  "enable_pressure_warmstart": true,
+  "enable_divergence_warmstart": true,
+  "cfl_factor": 0.5,
+  "cfl_min_time_step_size": 0.0002,
+  "cfl_max_time_step_size": 0.002,
+  "bender_constraint_tolerance": 1e-06,
+  "bender_constraint_max_iterations": 20,
+  "rigid_cubes": [
+    {
+      "center": [
+        0.3,
+        0.34,
+        0.3
+      ],
+      "size": [
+        0.08,
+        0.08,
+        0.08
+      ],
+      "density": 500.0
+    }
+  ],
+  "output_dir": "outputs/dam_break_cube"
+}

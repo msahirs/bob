@@ -95,24 +95,6 @@ class RigidBodyState:
     def is_dynamic(self) -> bool:
         return self.dynamic
 
-    def world_to_local(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
-        del out
-        return (jnp.asarray(points, dtype=self.position.dtype) - self.position[None, :]) @ self.rotation
-
-    def local_to_world(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
-        del out
-        return jnp.asarray(points, dtype=self.position.dtype) @ self.rotation.T + self.position[None, :]
-
-    def rotate_local_to_world(self, vectors: jax.Array, out: jax.Array | None = None) -> jax.Array:
-        del out
-        return jnp.asarray(vectors, dtype=self.position.dtype) @ self.rotation.T
-
-    def point_velocity(self, points: jax.Array, out: jax.Array | None = None) -> jax.Array:
-        del out
-        points = jnp.asarray(points, dtype=self.position.dtype)
-        rel = points - self.position[None, :]
-        return self.velocity[None, :] + jnp.cross(jnp.broadcast_to(self.angular_velocity, rel.shape), rel)
-
     def world_inertia_inverse(self) -> jax.Array:
         local_to_world = self.rotation.T
         return local_to_world @ self.body_inertia_inverse @ local_to_world.T
@@ -147,17 +129,6 @@ class RigidBodyState:
             dynamic=True,
         )
 
-    def force_and_torque_from_forces_at(self, points: jax.Array, forces: jax.Array) -> tuple[jax.Array, jax.Array]:
-        points = jnp.asarray(points, dtype=self.position.dtype)
-        forces = jnp.asarray(forces, dtype=self.position.dtype)
-        force = jnp.sum(forces, axis=0)
-        torque = jnp.sum(jnp.cross(points - self.position[None, :], forces), axis=0)
-        return force, torque
-
-    def apply_forces_at(self, points: jax.Array, forces: jax.Array, dt: jax.Array) -> "RigidBodyState":
-        force, torque = self.force_and_torque_from_forces_at(points, forces)
-        return self.add_force(force, dt).add_torque(torque, dt)
-
     def with_kinematics(
         self,
         *,
@@ -191,6 +162,57 @@ class RigidBodyState:
             body_inertia_inverse=self.body_inertia_inverse,
             dynamic=True,
         )
+
+
+def stack_kinematics(bodies: tuple["RigidBodyState", ...], dtype) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Stacks a tuple of RigidBodyState poses into [B, .] carry arrays
+    (position, rotation, velocity, angular_velocity)."""
+    if not bodies:
+        raise ValueError("stack_kinematics requires at least one body")
+    return (
+        jnp.stack([jnp.asarray(b.position, dtype=dtype) for b in bodies]),
+        jnp.stack([jnp.asarray(b.rotation, dtype=dtype) for b in bodies]),
+        jnp.stack([jnp.asarray(b.velocity, dtype=dtype) for b in bodies]),
+        jnp.stack([jnp.asarray(b.angular_velocity, dtype=dtype) for b in bodies]),
+    )
+
+
+def resolve_containment_from_sdf(
+    body: "RigidBodyState",
+    signed_distance: jax.Array,
+    normal: jax.Array,
+    bounding_radius: jax.Array,
+) -> "RigidBodyState":
+    """Pushes a rigid body out of a boundary using a signed-distance query.
+
+    Shape-agnostic backstop for the case where no fluid layer separates the body
+    from a boundary. Given the boundary's signed distance and outward (fluid-side)
+    unit normal evaluated at the body centre of mass, if the body (approximated as
+    a sphere of ``bounding_radius``) penetrates the wall (``signed_distance <
+    bounding_radius``), the centre is displaced along the normal to just clear it
+    and the inward velocity component is removed (inelastic stop). This mirrors the
+    signed-distance-field contact resolution SPlisHSPlasH delegates to its rigid
+    body engine, and works for any boundary geometry the volume map can represent.
+
+    ``signed_distance`` and ``normal`` are scalars/vectors for the single body.
+    """
+    if not body.dynamic:
+        return body
+    dtype = body.position.dtype
+    signed_distance = jnp.asarray(signed_distance, dtype=dtype)
+    normal = jnp.asarray(normal, dtype=dtype)
+    bounding_radius = jnp.asarray(bounding_radius, dtype=dtype)
+    normal_len = jnp.linalg.norm(normal)
+    unit_normal = normal / jnp.maximum(normal_len, 1.0e-12)
+    penetration = bounding_radius - signed_distance
+    # Only act when the body penetrates and the normal is well defined.
+    active = (penetration > 0.0) & (normal_len > 1.0e-9)
+    position = jnp.where(active, body.position + penetration * unit_normal, body.position)
+    inward = jnp.dot(body.velocity, unit_normal)
+    # Remove the component moving into the wall (inward = negative along normal).
+    corrected_velocity = body.velocity - jnp.minimum(inward, 0.0) * unit_normal
+    velocity = jnp.where(active, corrected_velocity, body.velocity)
+    return body.with_kinematics(position=position, velocity=velocity)
 
 
 def _skew(vector: jax.Array) -> jax.Array:

@@ -168,15 +168,13 @@ void ComputeBenderBoundaryState(
     int cell_id = -1;
     Real xi[3] = {Real{0}, Real{0}, Real{0}};
     if (!CellCoordinates(boundary, local, cell_id, xi)) continue;
-    Real dist = QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, xi);
+    // The volume map's signed-distance field already encodes solid_inside
+    // (BoxVolumeMap negates raw phi at construction), so the sign must not be
+    // flipped again here. A positive distance is the fluid side for both a
+    // container (solid_inside=false) and a solid body (solid_inside=true).
+    const Real dist = QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, xi);
     Real grad_local[3] = {Real{0}, Real{0}, Real{0}};
     QueryFieldGradientAtCell(boundary, boundary.signed_distance_nodes, cell_id, xi, grad_local);
-    if (boundary.solid_inside) {
-      dist = -dist;
-      grad_local[0] = -grad_local[0];
-      grad_local[1] = -grad_local[1];
-      grad_local[2] = -grad_local[2];
-    }
     if (dist > Real{0} && dist < boundary.support_radius) {
       const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, xi);
       Real normal[3];

@@ -1,6 +1,6 @@
 from .akinci2012 import BoundaryModelAkinci2012
 from .base import BoundaryModel
-from .bender2019 import Bender2019RuntimeData, BoundaryModelBender2019, compute_bender_boundary_state
+from .bender2019 import Bender2019RuntimeData, BoundaryModelBender2019
 from .factory import create_boundary_model
 
 __all__ = [
@@ -8,6 +8,5 @@ __all__ = [
     "BoundaryModelAkinci2012",
     "Bender2019RuntimeData",
     "BoundaryModelBender2019",
-    "compute_bender_boundary_state",
     "create_boundary_model",
 ]

@@ -46,16 +46,23 @@ inline bool HasAlignedBoundary(const FluidModelView& fluid) {
   return HasBoundaryData(fluid) && fluid.boundary_mode == 1;
 }
 
-inline bool ValidBoundaryVolume(const FluidModelView& fluid, int64_t j) {
-  return j >= 0 && j < fluid.boundary_count && fluid.boundary_volumes[j] > Real{0.0};
+// slot indexes the flattened per-body boundary buffers: for the aligned
+// (Bender) path slot = body * boundary_count + i; for the static (Akinci) path
+// there is a single body so slot is just the boundary particle index j.
+inline bool ValidBoundaryVolume(const FluidModelView& fluid, int64_t slot) {
+  return slot >= 0 && slot < fluid.boundary_body_count * fluid.boundary_count &&
+         fluid.boundary_volumes[slot] > Real{0.0};
 }
 
-inline void BoundaryDisplacement(const FluidModelView& fluid, int64_t i, int64_t j, Real* dx) {
-  dx[0] = fluid.positions[3 * i + 0] - fluid.boundary_positions[3 * j + 0];
-  dx[1] = fluid.positions[3 * i + 1] - fluid.boundary_positions[3 * j + 1];
-  dx[2] = fluid.positions[3 * i + 2] - fluid.boundary_positions[3 * j + 2];
+inline void BoundaryDisplacement(const FluidModelView& fluid, int64_t i, int64_t slot, Real* dx) {
+  dx[0] = fluid.positions[3 * i + 0] - fluid.boundary_positions[3 * slot + 0];
+  dx[1] = fluid.positions[3 * i + 1] - fluid.boundary_positions[3 * slot + 1];
+  dx[2] = fluid.positions[3 * i + 2] - fluid.boundary_positions[3 * slot + 2];
 }
 
+// Invokes fn(slot, body) for every active boundary contact of fluid particle i.
+// Aligned boundaries store one contact per (body, particle); iterate all bodies.
+// Static boundaries use the neighbor search over boundary particles (body 0).
 template <typename Fn>
 inline void ForEachBoundaryNeighbor(
     const FluidModelView& fluid,
@@ -63,52 +70,93 @@ inline void ForEachBoundaryNeighbor(
     int64_t i,
     Fn&& fn) {
   if (HasAlignedBoundary(fluid)) {
-    if (ValidBoundaryVolume(fluid, i)) fn(i);
+    for (int64_t b = 0; b < fluid.boundary_body_count; ++b) {
+      const int64_t slot = b * fluid.boundary_count + i;
+      if (ValidBoundaryVolume(fluid, slot)) fn(slot, b);
+    }
     return;
   }
   if (!HasStaticBoundary(fluid)) return;
   auto const& boundary_neighbors = ps.neighbor_list(1, static_cast<unsigned int>(i));
   for (unsigned int j_u : boundary_neighbors) {
     const int64_t j = static_cast<int64_t>(j_u);
-    if (ValidBoundaryVolume(fluid, j)) fn(j);
+    if (ValidBoundaryVolume(fluid, j)) fn(j, int64_t{0});
   }
 }
 
+// Computes the pressure acceleration for every fluid particle. When
+// apply_boundary_forces is true and fluid.body_force/body_torque are provided,
+// the reaction force -m_i*a_boundary is accumulated onto each dynamic rigid
+// body at the boundary contact point (mirrors SPlisHSPlasH addForce in
+// TimeStepDFSPH::computePressureAccel with applyBoundaryForces=true).
 void ComputePressureAccel(
     CompactNSearch::PointSet const& ps,
     const FluidModelView& fluid,
     const Real* pressure,
-    Real* accel) {
+    Real* accel,
+    bool apply_boundary_forces = false) {
   const int64_t n = fluid.active_count;
-  #pragma omp parallel for schedule(static)
-  for (int64_t i = 0; i < n; ++i) {
-    Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
-    if (fluid.active[i]) {
-      auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-      for (unsigned int j_u : neighbors) {
-        const int64_t j = static_cast<int64_t>(j_u);
-        if (j < 0 || j >= n || !fluid.active[j]) continue;
-        Real dx[3], grad[3];
-        Displacement(fluid.positions, i, j, dx);
-        CubicKernelGrad(dx, fluid.support_radius, grad);
-        const Real coeff = -(pressure[i] + pressure[j]) * fluid.volumes[j];
-        ax += coeff * grad[0];
-        ay += coeff * grad[1];
-        az += coeff * grad[2];
-      }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j) {
+  const bool accumulate_forces =
+      apply_boundary_forces && fluid.body_force != nullptr && fluid.body_torque != nullptr;
+  #pragma omp parallel
+  {
+    #ifdef _OPENMP
+    const int tid = omp_get_thread_num();
+    #else
+    const int tid = 0;
+    #endif
+    #pragma omp for schedule(static)
+    for (int64_t i = 0; i < n; ++i) {
+      Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
+      if (fluid.active[i]) {
+        auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
+        for (unsigned int j_u : neighbors) {
+          const int64_t j = static_cast<int64_t>(j_u);
+          if (j < 0 || j >= n || !fluid.active[j]) continue;
           Real dx[3], grad[3];
-          BoundaryDisplacement(fluid, i, j, dx);
+          Displacement(fluid.positions, i, j, dx);
           CubicKernelGrad(dx, fluid.support_radius, grad);
-          const Real coeff = -pressure[i] * fluid.boundary_volumes[j];
+          const Real coeff = -(pressure[i] + pressure[j]) * fluid.volumes[j];
           ax += coeff * grad[0];
           ay += coeff * grad[1];
           az += coeff * grad[2];
-      });
+        }
+        const Real mi = fluid.density0 * fluid.volumes[i];
+        ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t slot, int64_t body) {
+            Real dx[3], grad[3];
+            BoundaryDisplacement(fluid, i, slot, dx);
+            CubicKernelGrad(dx, fluid.support_radius, grad);
+            const Real coeff = -pressure[i] * fluid.boundary_volumes[slot];
+            const Real abx = coeff * grad[0];
+            const Real aby = coeff * grad[1];
+            const Real abz = coeff * grad[2];
+            ax += abx;
+            ay += aby;
+            az += abz;
+            if (accumulate_forces) {
+              // Reaction force on the rigid body: f = -m_i * a_boundary.
+              const Real fx = -mi * abx;
+              const Real fy = -mi * aby;
+              const Real fz = -mi * abz;
+              const Real* xj = fluid.boundary_positions + 3 * slot;
+              const Real* c = fluid.body_position + 3 * body;
+              const Real rx = xj[0] - c[0];
+              const Real ry = xj[1] - c[1];
+              const Real rz = xj[2] - c[2];
+              const int64_t fbase = 3 * (body * fluid.force_thread_stride + tid);
+              fluid.body_force[fbase + 0] += fx;
+              fluid.body_force[fbase + 1] += fy;
+              fluid.body_force[fbase + 2] += fz;
+              fluid.body_torque[fbase + 0] += ry * fz - rz * fy;
+              fluid.body_torque[fbase + 1] += rz * fx - rx * fz;
+              fluid.body_torque[fbase + 2] += rx * fy - ry * fx;
+            }
+        });
+      }
+      accel[3 * i + 0] = ax;
+      accel[3 * i + 1] = ay;
+      accel[3 * i + 2] = az;
     }
-    accel[3 * i + 0] = ax;
-    accel[3 * i + 1] = ay;
-    accel[3 * i + 2] = az;
   }
 }
 
@@ -134,7 +182,7 @@ void ComputeDensityChange(
                    (velocities[3 * i + 1] - velocities[3 * j + 1]) * vg[1] +
                    (velocities[3 * i + 2] - velocities[3 * j + 2]) * vg[2]);
       }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
           Real dx[3], grad[3];
           BoundaryDisplacement(fluid, i, j, dx);
           CubicKernelGrad(dx, fluid.support_radius, grad);
@@ -179,7 +227,7 @@ void ComputeAijPj(
                   (accel[3 * i + 1] - accel[3 * j + 1]) * vg[1] +
                   (accel[3 * i + 2] - accel[3 * j + 2]) * vg[2]);
       }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
           Real dx[3], grad[3];
           BoundaryDisplacement(fluid, i, j, dx);
           CubicKernelGrad(dx, fluid.support_radius, grad);
@@ -243,7 +291,7 @@ void ComputeDensitiesAndFactors(
         grad_i[2] += vg[2];
         count += Real{1.0};
       }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
           Real dx[3], grad[3];
           BoundaryDisplacement(fluid, i, j, dx);
           const Real r = std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
@@ -317,7 +365,8 @@ void SolveDivergence(
     avg_error = ActiveMeanError(fluid.active, n, scratch.residual, fluid.density0);
     ++iterations;
   }
-  ComputePressureAccel(ps, fluid, pressure, accel);
+  // Final acceleration pass applies the fluid->rigid reaction forces.
+  ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
   #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
     if (fluid.active[i]) {
@@ -366,7 +415,7 @@ void ComputeNonPressureForces(
         ay += coeff * grad[1];
         az += coeff * grad[2];
       }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
           Real dx[3], grad[3];
           BoundaryDisplacement(fluid, i, j, dx);
           CubicKernelGrad(dx, fluid.support_radius, grad);
@@ -468,7 +517,8 @@ void SolvePressure(
     avg_error = ActiveMeanError(fluid.active, n, scratch.residual, fluid.density0);
     ++iterations;
   }
-  ComputePressureAccel(ps, fluid, pressure, accel);
+  // Final acceleration pass applies the fluid->rigid reaction forces.
+  ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
   #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
     if (fluid.active[i]) {

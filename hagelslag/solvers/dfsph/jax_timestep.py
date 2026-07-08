@@ -9,11 +9,15 @@ configure_jax_runtime_env()
 
 import jax
 import jax.numpy as jnp
-import numpy as np
 
 from ...boundaries.factory import create_boundary_model
-from ...boundaries.bender2019 import Bender2019RuntimeData
+from ...boundaries.bender2019 import (
+    Bender2019RuntimeData,
+    bender_bodies,
+    build_bender_boundary_set,
+)
 from ...boundaries.jax_interface import BoundaryParticleData
+from ...boundaries.rigid_body import stack_kinematics
 from ...geometry.fluid_block import make_fluid_block
 from ...runtime.config import DamBreakConfig
 from ...runtime.jax_execution import JaxExecution, configure_compilation_cache
@@ -46,36 +50,31 @@ class DFSPH:
         self.active_particle_count = self.global_active_particle_count
         self.particle_capacity = self.global_active_particle_count
 
-        np_dtype = np.float64 if jnp.dtype(self.dtype) == jnp.dtype(jnp.float64) else np.float32
-        self._active_mask = self.execution.put_particles(jnp.asarray(np.ones(self.particle_capacity, dtype=np.bool_)))
+        capacity = self.particle_capacity
+        self._active_mask = self.execution.put_particles(jnp.ones(capacity, dtype=jnp.bool_))
         self._positions = self.execution.put_particles(initial_positions)
-        self._velocities = self.execution.put_particles(
-            jnp.asarray(np.zeros((self.particle_capacity, 3), dtype=np_dtype), dtype=self.dtype)
-        )
-        self._accelerations = self.execution.put_particles(
-            jnp.asarray(np.zeros((self.particle_capacity, 3), dtype=np_dtype), dtype=self.dtype)
-        )
+        self._velocities = self.execution.put_particles(jnp.zeros((capacity, 3), dtype=self.dtype))
+        self._accelerations = self.execution.put_particles(jnp.zeros((capacity, 3), dtype=self.dtype))
         self._densities = self.execution.put_particles(
-            jnp.asarray(np.full((self.particle_capacity,), float(self.config.density0), dtype=np_dtype), dtype=self.dtype)
+            jnp.full((capacity,), float(self.config.density0), dtype=self.dtype)
         )
         self._volumes = self.execution.put_particles(
-            jnp.asarray(np.full((self.particle_capacity,), float(self.config.fluid_volume), dtype=np_dtype), dtype=self.dtype)
+            jnp.full((capacity,), float(self.config.fluid_volume), dtype=self.dtype)
         )
         self._masses = self.execution.put_particles(self._volumes * jnp.asarray(float(self.config.density0), dtype=self.dtype))
 
         self.boundary_model = create_boundary_model(self.config)
         self.boundary_model.initialize_fluid_state(self.particle_capacity)
-        self._bender_data = (
-            Bender2019RuntimeData.from_boundary_model(self.boundary_model, self.dtype)
-            if str(self.config.boundary_method).lower() == "bender2019"
-            else None
-        )
+        if str(self.config.boundary_method).lower() == "bender2019":
+            self._bender_data = build_bender_boundary_set(self.config, self.boundary_model, self.dtype)
+        else:
+            self._bender_data = None
         if self._bender_data is None:
             boundary_positions = jnp.asarray(self.boundary_model.sample_positions, dtype=self.dtype)
             boundary_volumes = jnp.asarray(self.boundary_model.sample_volumes, dtype=self.dtype)
         else:
-            boundary_positions = jnp.asarray(np.zeros((self.particle_capacity, 3), dtype=np_dtype), dtype=self.dtype)
-            boundary_volumes = jnp.asarray(np.zeros((self.particle_capacity,), dtype=np_dtype), dtype=self.dtype)
+            boundary_positions = jnp.zeros((capacity, 3), dtype=self.dtype)
+            boundary_volumes = jnp.zeros((capacity,), dtype=self.dtype)
         self.boundary_positions = self.execution.put_replicated(boundary_positions)
         self.boundary_volumes = self.execution.put_replicated(boundary_volumes)
         self.neighbor_search = create_neighbor_search(self.config)
@@ -142,11 +141,38 @@ class DFSPH:
         self.last_step_diagnostics: dict[str, object] = {}
         self._native_diagnostics = jnp.zeros((32,), dtype=self.dtype)
         self._step_index = jnp.asarray(0, dtype=jnp.int32)
+        self._init_body_kinematics()
         self._neighbor_inspection = NativeNeighborInspection(
-            boundary_kernel_weighted_sum=jnp.asarray(np.zeros((self.particle_capacity,), dtype=np_dtype), dtype=self.dtype),
-            total_neighbor_counts=jnp.asarray(np.zeros((self.particle_capacity,), dtype=np_dtype), dtype=self.dtype),
+            boundary_kernel_weighted_sum=jnp.zeros((capacity,), dtype=self.dtype),
+            total_neighbor_counts=jnp.zeros((capacity,), dtype=self.dtype),
             overflow_count=jnp.asarray(0, dtype=self.dtype),
         )
+
+    def _init_body_kinematics(self) -> None:
+        """Initializes the per-body rigid kinematics carry arrays [B, .]."""
+        bodies = self._bender_bodies()
+        if bodies:
+            (
+                self._body_positions,
+                self._body_rotations,
+                self._body_velocities,
+                self._body_angular_velocities,
+            ) = stack_kinematics(tuple(b.rigid_body for b in bodies), self.dtype)
+        else:
+            # No Bender boundary (e.g. Akinci path): a single placeholder body so
+            # the step signature stays uniform; the native path ignores it.
+            self._body_positions = jnp.zeros((1, 3), dtype=self.dtype)
+            self._body_rotations = jnp.broadcast_to(jnp.eye(3, dtype=self.dtype), (1, 3, 3))
+            self._body_velocities = jnp.zeros((1, 3), dtype=self.dtype)
+            self._body_angular_velocities = jnp.zeros((1, 3), dtype=self.dtype)
+
+    def _bender_bodies(self) -> tuple[Bender2019RuntimeData, ...]:
+        return bender_bodies(self._bender_data)
+
+    @property
+    def rigid_body_positions(self) -> jax.Array:
+        """Current world positions of all Bender bodies [B, 3] (container first)."""
+        return self._body_positions
 
     def _trim_particles(self, values: jax.Array) -> jax.Array:
         return values[: self.active_particle_count]
@@ -200,6 +226,10 @@ class DFSPH:
             self._active_mask,
             self.boundary_positions,
             self.boundary_volumes,
+            self._body_positions,
+            self._body_rotations,
+            self._body_velocities,
+            self._body_angular_velocities,
         )
         self._densities = self.execution.put_particles(densities)
         self.simulation_data.factors = self.execution.put_particles(factors)
@@ -229,6 +259,10 @@ class DFSPH:
             self.dt,
             self._step_index,
             self._native_diagnostics,
+            self._body_positions,
+            self._body_rotations,
+            self._body_velocities,
+            self._body_angular_velocities,
         )
 
     def _store_carry(self, carry: tuple[jax.Array, ...]) -> None:
@@ -246,6 +280,10 @@ class DFSPH:
             self.dt,
             self._step_index,
             self._native_diagnostics,
+            self._body_positions,
+            self._body_rotations,
+            self._body_velocities,
+            self._body_angular_velocities,
         ) = carry
 
     def _single_step(self, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
@@ -264,6 +302,10 @@ class DFSPH:
             carry[11],
             self.boundary_positions,
             self.boundary_volumes,
+            carry[13],
+            carry[14],
+            carry[15],
+            carry[16],
         )
 
     def _scan_fn(self, steps: int):

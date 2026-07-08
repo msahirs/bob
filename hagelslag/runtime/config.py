@@ -55,6 +55,10 @@ class DamBreakConfig:
     cfl_max_time_step_size: float = 0.005
     bender_constraint_tolerance: float = 1.0e-6
     bender_constraint_max_iterations: int = 20
+    # Optional dynamic rigid cubes (Bender2019 boundary bodies, fluid-outside).
+    # Each entry: {"center": (x,y,z), "size": (x,y,z), "density": float}. Empty
+    # by default so the solver behaves exactly as the single-container case.
+    rigid_cubes: tuple[dict, ...] = ()
     output_dir: str = "outputs/dambreak"
 
     def __post_init__(self) -> None:
@@ -78,6 +82,21 @@ class DamBreakConfig:
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:
             raise ValueError(f"Unsupported boundary_method: {self.boundary_method}")
+        normalized_cubes: list[dict] = []
+        for cube in self.rigid_cubes:
+            center = tuple(float(v) for v in cube["center"])
+            size = tuple(float(v) for v in cube["size"])
+            density = float(cube["density"])
+            if len(center) != 3 or len(size) != 3:
+                raise ValueError("rigid cube center and size must be length-3")
+            if any(s <= 0.0 for s in size):
+                raise ValueError("rigid cube size components must be > 0")
+            if density <= 0.0:
+                raise ValueError("rigid cube density must be > 0")
+            normalized_cubes.append({"center": center, "size": size, "density": density})
+        if normalized_cubes and boundary_method != "bender2019":
+            raise ValueError("rigid_cubes requires boundary_method='bender2019'")
+        self.rigid_cubes = tuple(normalized_cubes)
         if self.dt <= 0.0:
             raise ValueError("dt must be > 0")
         if self.viscosity < 0.0:

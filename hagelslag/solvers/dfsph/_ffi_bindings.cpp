@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <type_traits>
+#include <vector>
 
 #include <omp.h>
 
@@ -36,6 +37,7 @@ FluidModelView MakeFluid(
     xffi::BufferR1<XffiReal> boundary_volumes,
     int64_t active_count,
     int64_t boundary_mode,
+    int64_t boundary_body_count,
     double support_radius,
     double density0) {
   FluidModelView fluid;
@@ -49,7 +51,11 @@ FluidModelView MakeFluid(
   fluid.boundary_velocities = nullptr;
   fluid.capacity = positions.dimensions()[0];
   fluid.active_count = std::min<int64_t>(active_count, fluid.capacity);
-  fluid.boundary_count = boundary_positions.dimensions()[0];
+  // Boundary buffers are laid out [boundary_body_count, boundary_count, .].
+  const int64_t total_boundary = boundary_positions.dimensions()[0];
+  const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
+  fluid.boundary_body_count = body_count;
+  fluid.boundary_count = total_boundary / body_count;
   fluid.boundary_mode = boundary_mode;
   fluid.support_radius = support_radius;
   fluid.density0 = density0;
@@ -177,7 +183,8 @@ xffi::Error DensityFactorImpl(
     double support_radius,
     double density0,
     int64_t active_count,
-    int64_t boundary_mode) {
+    int64_t boundary_mode,
+    int64_t boundary_body_count) {
   if (auto err = CheckVec3(positions, "positions"); err.failure()) return err;
   if (auto err = CheckVec3(boundary_positions, "boundary_positions"); err.failure()) return err;
   if (search_token.dimensions()[0] == 0) {
@@ -198,6 +205,7 @@ xffi::Error DensityFactorImpl(
       boundary_volumes,
       active_count,
       boundary_mode,
+      boundary_body_count,
       support_radius,
       density0);
   const double t0 = omp_get_wtime();
@@ -212,6 +220,54 @@ xffi::Error DensityFactorImpl(
   return xffi::Error::Success();
 }
 
+// Allocates a zeroed per-thread, per-body force/torque scratch buffer and wires
+// it into the fluid view together with the per-body centres of mass, so the
+// solve accumulates fluid->rigid reaction forces. Returns the thread stride.
+int64_t SetupBodyForceAccumulators(
+    FluidModelView& fluid,
+    xffi::BufferR2<XffiReal> body_position,
+    int64_t body_count,
+    std::vector<Real>& force_scratch,
+    std::vector<Real>& torque_scratch) {
+  const int max_threads = std::max(1, omp_get_max_threads());
+  const int64_t stride = static_cast<int64_t>(max_threads);
+  force_scratch.assign(static_cast<size_t>(body_count) * stride * 3, Real{0});
+  torque_scratch.assign(static_cast<size_t>(body_count) * stride * 3, Real{0});
+  fluid.body_force = force_scratch.data();
+  fluid.body_torque = torque_scratch.data();
+  fluid.body_position = body_position.typed_data();
+  fluid.force_thread_stride = stride;
+  return stride;
+}
+
+// Reduces per-thread force/torque scratch into [body_count, 3] outputs.
+void ReduceBodyForces(
+    const std::vector<Real>& force_scratch,
+    const std::vector<Real>& torque_scratch,
+    int64_t body_count,
+    int64_t stride,
+    Real* force_out,
+    Real* torque_out) {
+  for (int64_t b = 0; b < body_count; ++b) {
+    Real fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
+    for (int64_t t = 0; t < stride; ++t) {
+      const int64_t base = 3 * (b * stride + t);
+      fx += force_scratch[base + 0];
+      fy += force_scratch[base + 1];
+      fz += force_scratch[base + 2];
+      tx += torque_scratch[base + 0];
+      ty += torque_scratch[base + 1];
+      tz += torque_scratch[base + 2];
+    }
+    force_out[3 * b + 0] = fx;
+    force_out[3 * b + 1] = fy;
+    force_out[3 * b + 2] = fz;
+    torque_out[3 * b + 0] = tx;
+    torque_out[3 * b + 1] = ty;
+    torque_out[3 * b + 2] = tz;
+  }
+}
+
 xffi::Error DivergenceSolveImpl(
     xffi::BufferR2<XffiReal> positions,
     xffi::BufferR2<XffiReal> velocities,
@@ -220,18 +276,22 @@ xffi::Error DivergenceSolveImpl(
     xffi::BufferR2<XffiReal> boundary_positions,
     xffi::BufferR1<XffiReal> boundary_volumes,
     xffi::BufferR2<XffiReal> boundary_velocities,
+    xffi::BufferR2<XffiReal> body_position,
     xffi::BufferR1<XffiReal> factors,
     xffi::BufferR1<XffiReal> pressure_prev,
     xffi::BufferR1<XffiReal> neighbor_counts,
     xffi::BufferR0<XffiReal> dt_buf,
     xffi::ResultBufferR2<XffiReal> velocities_out,
     xffi::ResultBufferR1<XffiReal> pressure_out,
+    xffi::ResultBufferR2<XffiReal> body_force_out,
+    xffi::ResultBufferR2<XffiReal> body_torque_out,
     xffi::ResultBufferR1<XffiReal> diagnostics,
     int64_t cache_id,
     double support_radius,
     double density0,
     int64_t active_count,
     int64_t boundary_mode,
+    int64_t boundary_body_count,
     int64_t max_iterations,
     int64_t min_iterations,
     double max_error_percent,
@@ -243,8 +303,11 @@ xffi::Error DivergenceSolveImpl(
   xffi::BufferR1<XffiReal> densities_alias = volumes;
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities_alias, volumes, active, boundary_positions, boundary_volumes,
-      active_count, boundary_mode, support_radius, density0);
+      active_count, boundary_mode, boundary_body_count, support_radius, density0);
   fluid.boundary_velocities = boundary_velocities.typed_data();
+  const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
+  std::vector<Real> force_scratch, torque_scratch;
+  const int64_t stride = SetupBodyForceAccumulators(fluid, body_position, body_count, force_scratch, torque_scratch);
   SimulationDataDFSPHView data{factors.typed_data(), pressure_prev.typed_data(), pressure_prev.typed_data()};
   SolverConfig config;
   config.support_radius = support_radius;
@@ -259,6 +322,8 @@ xffi::Error DivergenceSolveImpl(
   SolveDivergence(
       fluid, data, *ps, dt_buf.typed_data()[0], config, neighbor_counts.typed_data(),
       velocities_out->typed_data(), pressure_out->typed_data(), diagnostics->typed_data());
+  ReduceBodyForces(force_scratch, torque_scratch, body_count, stride,
+                   body_force_out->typed_data(), body_torque_out->typed_data());
   diagnostics->typed_data()[14] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
 }
@@ -279,6 +344,7 @@ xffi::Error NonpressureImpl(
     double density0,
     int64_t active_count,
     int64_t boundary_mode,
+    int64_t boundary_body_count,
     double viscosity,
     double boundary_viscosity,
     double gravity_x,
@@ -289,7 +355,7 @@ xffi::Error NonpressureImpl(
   ZeroDiagnostics(diagnostics);
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
-      active_count, boundary_mode, support_radius, density0);
+      active_count, boundary_mode, boundary_body_count, support_radius, density0);
   fluid.boundary_velocities = boundary_velocities.typed_data();
   SolverConfig config;
   config.support_radius = support_radius;
@@ -345,17 +411,21 @@ xffi::Error PressureSolveImpl(
     xffi::BufferR1<xffi::PRED> active,
     xffi::BufferR2<XffiReal> boundary_positions,
     xffi::BufferR1<XffiReal> boundary_volumes,
+    xffi::BufferR2<XffiReal> body_position,
     xffi::BufferR1<XffiReal> factors,
     xffi::BufferR1<XffiReal> pressure_prev,
     xffi::BufferR0<XffiReal> dt_buf,
     xffi::ResultBufferR2<XffiReal> velocities_out,
     xffi::ResultBufferR1<XffiReal> pressure_out,
+    xffi::ResultBufferR2<XffiReal> body_force_out,
+    xffi::ResultBufferR2<XffiReal> body_torque_out,
     xffi::ResultBufferR1<XffiReal> diagnostics,
     int64_t cache_id,
     double support_radius,
     double density0,
     int64_t active_count,
     int64_t boundary_mode,
+    int64_t boundary_body_count,
     int64_t max_iterations,
     int64_t min_iterations,
     double max_error_percent,
@@ -366,7 +436,10 @@ xffi::Error PressureSolveImpl(
   ZeroDiagnostics(diagnostics);
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
-      active_count, boundary_mode, support_radius, density0);
+      active_count, boundary_mode, boundary_body_count, support_radius, density0);
+  const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
+  std::vector<Real> force_scratch, torque_scratch;
+  const int64_t stride = SetupBodyForceAccumulators(fluid, body_position, body_count, force_scratch, torque_scratch);
   SimulationDataDFSPHView data{factors.typed_data(), pressure_prev.typed_data(), pressure_prev.typed_data()};
   SolverConfig config;
   config.support_radius = support_radius;
@@ -381,6 +454,8 @@ xffi::Error PressureSolveImpl(
   SolvePressure(
       fluid, data, *ps, dt_buf.typed_data()[0], config,
       velocities_out->typed_data(), pressure_out->typed_data(), diagnostics->typed_data());
+  ReduceBodyForces(force_scratch, torque_scratch, body_count, stride,
+                   body_force_out->typed_data(), body_torque_out->typed_data());
   diagnostics->typed_data()[17] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
 }
@@ -527,7 +602,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<double>("support_radius")
         .Attr<double>("density0")
         .Attr<int64_t>("active_count")
-        .Attr<int64_t>("boundary_mode"));
+        .Attr<int64_t>("boundary_mode")
+        .Attr<int64_t>("boundary_body_count"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagDivergenceSolve, DivergenceSolveImpl,
@@ -539,18 +615,22 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR2<XffiReal>>()
+        .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR0<XffiReal>>()
         .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
         .Attr<int64_t>("cache_id")
         .Attr<double>("support_radius")
         .Attr<double>("density0")
         .Attr<int64_t>("active_count")
         .Attr<int64_t>("boundary_mode")
+        .Attr<int64_t>("boundary_body_count")
         .Attr<int64_t>("max_iterations")
         .Attr<int64_t>("min_iterations")
         .Attr<double>("max_error_percent")
@@ -575,6 +655,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<double>("density0")
         .Attr<int64_t>("active_count")
         .Attr<int64_t>("boundary_mode")
+        .Attr<int64_t>("boundary_body_count")
         .Attr<double>("viscosity")
         .Attr<double>("boundary_viscosity")
         .Attr<double>("gravity_x")
@@ -606,17 +687,21 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR1<xffi::PRED>>()
         .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
+        .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR0<XffiReal>>()
         .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
         .Attr<int64_t>("cache_id")
         .Attr<double>("support_radius")
         .Attr<double>("density0")
         .Attr<int64_t>("active_count")
         .Attr<int64_t>("boundary_mode")
+        .Attr<int64_t>("boundary_body_count")
         .Attr<int64_t>("max_iterations")
         .Attr<int64_t>("min_iterations")
         .Attr<double>("max_error_percent")

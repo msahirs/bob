@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
-from hagelslag.boundaries.bender2019 import Bender2019RuntimeData, compute_bender_boundary_state
+from hagelslag.boundaries.bender2019 import Bender2019RuntimeData
 from hagelslag.boundaries.rigid_body import RigidBodyState
-from hagelslag.boundaries.volume_map import BoxVolumeMap, box_signed_distance
+from hagelslag.boundaries.volume_map import BoxVolumeMap
+from hagelslag.solvers.dfsph.step import _boundary_update_one
+
+_DIAGNOSTIC_SIZE = 32
 
 
 def _runtime_from_map(volume_map: BoxVolumeMap, body: RigidBodyState) -> Bender2019RuntimeData:
@@ -29,6 +33,28 @@ def _runtime_from_map(volume_map: BoxVolumeMap, body: RigidBodyState) -> Bender2
     )
 
 
+def _query_boundary(body: Bender2019RuntimeData, fluid_positions: jax.Array):
+    """Runs the real C++ boundary-update FFI (the same kernel the live solver
+    uses) for a single body against explicit fluid positions and rigid pose."""
+    n = fluid_positions.shape[0]
+    active = jnp.ones((n,), dtype=jnp.bool_)
+    diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), fluid_positions.dtype)
+    boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
+        body,
+        fluid_positions,
+        active,
+        n,
+        position=body.rigid_body.position,
+        rotation=body.rigid_body.rotation,
+        velocity=body.rigid_body.velocity,
+        angular_velocity=body.rigid_body.angular_velocity,
+        dtype=fluid_positions.dtype,
+        diag_aval=diag_aval,
+    )
+    is_active = boundary_volumes > 0.0
+    return is_active, boundary_volumes, boundary_positions
+
+
 def test_solid_inside_box_uses_exterior_fluid_side():
     size = jnp.asarray((0.1, 0.1, 0.1), dtype=jnp.float32)
     body = RigidBodyState.dynamic_box(
@@ -48,12 +74,14 @@ def test_solid_inside_box_uses_exterior_fluid_side():
     data = _runtime_from_map(volume_map, body)
     fluid_outside = jnp.asarray(((0.08, 0.0, 0.0),), dtype=jnp.float32)
 
-    active, volume, local_xj, _ = compute_bender_boundary_state(data, fluid_outside)
-    xj_dist = box_signed_distance(local_xj, -0.5 * size, 0.5 * size, 0.0)
+    active, volume, xj = _query_boundary(data, fluid_outside)
 
     assert bool(active[0])
     assert float(volume[0]) > 0.0
-    assert float(xj_dist[0]) > 0.0
+    # xj = xi - d*normal lies behind the surface (inside the solid), so for a
+    # solid_inside box with xi just outside the +x face, xj must sit further
+    # in along +x, i.e. closer to the cube centre than xi.
+    assert float(np.asarray(xj)[0, 0]) < float(fluid_outside[0, 0])
 
 
 def test_container_box_keeps_interior_fluid_side():
@@ -72,12 +100,12 @@ def test_container_box_keeps_interior_fluid_side():
     data = _runtime_from_map(volume_map, body)
     fluid_inside_near_wall = jnp.asarray(((0.03, 0.5, 0.5),), dtype=jnp.float32)
 
-    active, volume, local_xj, _ = compute_bender_boundary_state(data, fluid_inside_near_wall)
-    xj_world = body.local_to_world(local_xj)
+    active, volume, xj = _query_boundary(data, fluid_inside_near_wall)
 
     assert bool(active[0])
     assert float(volume[0]) > 0.0
-    assert float(np.asarray(xj_world)[0, 0]) < 0.0
+    # Container wall at x=0: xj is pushed back behind the wall, i.e. to x < 0.
+    assert float(np.asarray(xj)[0, 0]) < 0.0
 
 
 def test_container_box_is_closed_at_top():
@@ -96,9 +124,9 @@ def test_container_box_is_closed_at_top():
     data = _runtime_from_map(volume_map, body)
     fluid_inside_near_top = jnp.asarray(((0.5, 0.97, 0.5),), dtype=jnp.float32)
 
-    active, volume, local_xj, _ = compute_bender_boundary_state(data, fluid_inside_near_top)
-    xj_world = body.local_to_world(local_xj)
+    active, volume, xj = _query_boundary(data, fluid_inside_near_top)
 
     assert bool(active[0])
     assert float(volume[0]) > 0.0
-    assert float(np.asarray(xj_world)[0, 1]) > 1.0
+    # Container closed at top wall y=1: xj is pushed back above it, i.e. y > 1.
+    assert float(np.asarray(xj)[0, 1]) > 1.0

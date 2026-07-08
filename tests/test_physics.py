@@ -10,6 +10,7 @@ import math
 import numpy as np
 import pytest
 from dataclasses import replace
+import jax
 import jax.numpy as jnp
 
 # ---------------------------------------------------------------------------
@@ -22,7 +23,7 @@ from hagelslag.solvers.kernels import (
 )
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.solvers.dfsph import DFSPH
-from hagelslag.boundaries.bender2019 import compute_bender_boundary_state
+from hagelslag.solvers.dfsph.step import _boundary_update_one
 
 
 # ===========================================================================
@@ -344,7 +345,10 @@ class TestNativeFFITimestep:
 
     def test_lowered_step_contains_native_custom_calls(self):
         solver = DFSPH(self._small_cfg("akinci2012"))
-        args = solver._carry()[:-1] + (solver.boundary_positions, solver.boundary_volumes)
+        carry = solver._carry()
+        # Mirror _single_step: 12 fluid state values, boundary buffers, then the
+        # 4 rigid-body kinematics arrays (carry[13:17]).
+        args = carry[:12] + (solver.boundary_positions, solver.boundary_volumes) + carry[13:17]
         hlo = solver._step_fn.lower(*args).compiler_ir(dialect="hlo").as_hlo_text()
         expected = (
             "hagelslag_search_update",
@@ -510,6 +514,27 @@ class TestPhysicsOneStep:
 # ===========================================================================
 
 class TestBenderBoundaryXj:
+    """Exercises the real C++ boundary-update FFI (hagelslag_bender_boundary_update,
+    ComputeBenderBoundaryState in _bender_boundary.cpp) via _boundary_update_one,
+    the same call the live solver makes each step."""
+
+    def _query_container(self, solver: DFSPH):
+        container = solver._bender_bodies()[0]
+        diag_aval = jax.ShapeDtypeStruct((32,), solver.dtype)
+        boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
+            container,
+            solver._positions,
+            solver._active_mask,
+            int(solver._params.active_count),
+            position=solver._body_positions[0],
+            rotation=solver._body_rotations[0],
+            velocity=solver._body_velocities[0],
+            angular_velocity=solver._body_angular_velocities[0],
+            dtype=solver.dtype,
+            diag_aval=diag_aval,
+        )
+        active = solver._trim_particles(boundary_volumes) > 0.0
+        return active, solver._trim_particles(boundary_positions)
 
     def test_xj_inside_or_at_boundary(self):
         """
@@ -521,12 +546,12 @@ class TestBenderBoundaryXj:
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        active, _, xj, _ = compute_bender_boundary_state(solver._params.bender, solver.positions)
+        active, xj = self._query_container(solver)
         if not bool(jnp.any(active)):
             pytest.skip("No active boundary interactions in this configuration.")
         xj_world = xj[active]
         # Convert xj to local space and check signed distance
-        xj_local = xj_world - solver._params.bender.rigid_position[None, :]
+        xj_local = xj_world - solver._body_positions[0][None, :]
         dist_xj, _ = solver.boundary_model.m_map.signed_distance_and_normal(xj_local)
         # xj should be at or behind the surface (dist <= 0 OR very slightly inside)
         # The formula places xj at d = max(dist_xi + 0.5r, 2r) behind xi along the normal.
@@ -550,7 +575,7 @@ class TestBenderBoundaryXj:
             dt=0.01,
         )
         solver = DFSPH(cfg)
-        active, _, xj, _ = compute_bender_boundary_state(solver._params.bender, solver.positions)
+        active, xj = self._query_container(solver)
         if not bool(jnp.any(active)):
             pytest.skip("No active boundary interactions.")
         xi = solver.positions[active]
