@@ -27,12 +27,9 @@ class DamBreakConfig:
     fluid_block_mode: int = 0
     boundary_method: str = "bender2019"
     boundary_sample_distance: float | None = None
-    boundary_cache_dir: Optional[str] = ".cache/hagelslag_boundaries"
+    boundary_cache_dir: Optional[str] = None
     boundary_map_resolution: tuple[int, int, int] = (20, 20, 20)
     boundary_map_thickness: float = 0.0
-    neighbor_max_particles_per_cell: int = 16
-    boundary_max_particles_per_cell: int = 16
-    boundary_max_pairs_per_particle: int = 96
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
     solver_method: str = "dfsph"
@@ -101,12 +98,6 @@ class DamBreakConfig:
             raise ValueError("steps_per_z_sort must be >= 0")
         if self.neighbor_cell_size_factor is not None and self.neighbor_cell_size_factor <= 0.0:
             raise ValueError("neighbor_cell_size_factor must be > 0")
-        if self.neighbor_max_particles_per_cell <= 0:
-            raise ValueError("neighbor_max_particles_per_cell must be > 0")
-        if self.boundary_max_particles_per_cell <= 0:
-            raise ValueError("boundary_max_particles_per_cell must be > 0")
-        if self.boundary_max_pairs_per_particle <= 0:
-            raise ValueError("boundary_max_pairs_per_particle must be > 0")
         if self.jax_persistent_cache_min_compile_time_secs < 0.0:
             raise ValueError("jax_persistent_cache_min_compile_time_secs must be >= 0")
         if self.fluid_min is None:

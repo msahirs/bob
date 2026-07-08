@@ -5,9 +5,9 @@ from functools import partial
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ..runtime.config import DamBreakConfig
-from .common import morton3_codes
 
 
 def ceil_positive(value: float) -> int:
@@ -18,7 +18,6 @@ def ceil_positive(value: float) -> int:
 def lattice_cell_capacity(
     cell_size: float,
     spacing: float | tuple[float, float, float],
-    configured_capacity: int,
     *,
     inclusive_endpoint_padding: bool = False,
 ) -> int:
@@ -29,35 +28,7 @@ def lattice_cell_capacity(
         axis_spacing = (s, s, s)
     padding = 1 if inclusive_endpoint_padding else 0
     particles_per_axis = tuple(max(ceil_positive(float(cell_size) / s) + padding, 1) for s in axis_spacing)
-    lattice_capacity = particles_per_axis[0] * particles_per_axis[1] * particles_per_axis[2]
-    return max(int(configured_capacity), lattice_capacity)
-
-
-def _axis_spacing(spacing: float | tuple[float, float, float]) -> tuple[float, float, float]:
-    if isinstance(spacing, (tuple, list)):
-        return tuple(float(v) for v in spacing)  # type: ignore[return-value]
-    s = float(spacing)
-    return (s, s, s)
-
-
-def deterministic_pairs_per_particle(
-    cell_size: float,
-    spacing: float | tuple[float, float, float],
-    compression_safety: float,
-) -> int:
-    """Deterministic upper bound on stored *unique* (i<j) neighbour pairs per particle.
-
-    Each unordered pair is stored once, so the count is half the full cubic-spline
-    neighbour count inside the support sphere at rest density (sphere volume /
-    volume-per-particle / 2). ``compression_safety`` adds margin for transient compaction.
-    Sizing the pair buffer to ``active_count * this`` keeps it tight (the scatters touch
-    only real pairs) while remaining a hard kernel-derived bound, so it never overflows.
-    """
-    sx, sy, sz = _axis_spacing(spacing)
-    cell_volume = sx * sy * sz
-    sphere_volume = (4.0 / 3.0) * 3.141592653589793 * float(cell_size) ** 3
-    rest_pairs = 0.5 * sphere_volume / max(cell_volume, 1.0e-30)
-    return max(ceil_positive(compression_safety * rest_pairs), 1)
+    return particles_per_axis[0] * particles_per_axis[1] * particles_per_axis[2]
 
 
 def make_grid(
@@ -75,12 +46,12 @@ def make_grid(
     dims = tuple(max(ceil_positive((span[i] + 2.0 * margin) / cell_size), 1) for i in range(3))
     strides = (1, dims[0], dims[0] * dims[1])
     cell_count = dims[0] * dims[1] * dims[2]
-    cell_id_lut = jnp.arange(cell_count, dtype=jnp.int32)
-    cz = cell_id_lut // jnp.int32(dims[0] * dims[1])
-    rem = cell_id_lut - cz * jnp.int32(dims[0] * dims[1])
-    cy = rem // jnp.int32(dims[0])
-    cx = rem - cy * jnp.int32(dims[0])
-    cell_coords_lut = jnp.stack((cx, cy, cz), axis=1).astype(jnp.int32)
+    cell_id_lut = np.arange(cell_count, dtype=np.int32)
+    cz = cell_id_lut // np.int32(dims[0] * dims[1])
+    rem = cell_id_lut - cz * np.int32(dims[0] * dims[1])
+    cy = rem // np.int32(dims[0])
+    cx = rem - cy * np.int32(dims[0])
+    cell_coords_lut = np.stack((cx, cy, cz), axis=1).astype(np.int32)
     full_offsets, full_cell_offsets, pair_offsets, pair_cell_offsets = build_neighbor_offsets(cell_radius, strides)
     return JaxSearchGrid(
         origin=jnp.asarray(origin),
@@ -88,11 +59,11 @@ def make_grid(
         dims=jnp.asarray(dims, dtype=jnp.int32),
         strides=jnp.asarray(strides, dtype=jnp.int32),
         cell_count=cell_count,
-        cell_coords_lut=cell_coords_lut,
-        pair_neighbor_offsets=pair_offsets,
-        pair_neighbor_cell_offsets=pair_cell_offsets,
-        full_neighbor_offsets=full_offsets,
-        full_neighbor_cell_offsets=full_cell_offsets,
+        cell_coords_lut=jnp.asarray(cell_coords_lut, dtype=jnp.int32),
+        pair_neighbor_offsets=jnp.asarray(pair_offsets, dtype=jnp.int32),
+        pair_neighbor_cell_offsets=jnp.asarray(pair_cell_offsets, dtype=jnp.int32),
+        full_neighbor_offsets=jnp.asarray(full_offsets, dtype=jnp.int32),
+        full_neighbor_cell_offsets=jnp.asarray(full_cell_offsets, dtype=jnp.int32),
         max_particles_per_cell=max_particles_per_cell,
         cell_radius=cell_radius,
     )
@@ -244,10 +215,10 @@ def build_neighbor_offsets(
                     pair_offsets.append((dx, dy, dz))
                     pair_cell_offsets.append(cell_offset)
     return (
-        jnp.asarray(full_offsets, dtype=jnp.int32),
-        jnp.asarray(full_cell_offsets, dtype=jnp.int32),
-        jnp.asarray(pair_offsets, dtype=jnp.int32),
-        jnp.asarray(pair_cell_offsets, dtype=jnp.int32),
+        np.asarray(full_offsets, dtype=np.int32),
+        np.asarray(full_cell_offsets, dtype=np.int32),
+        np.asarray(pair_offsets, dtype=np.int32),
+        np.asarray(pair_cell_offsets, dtype=np.int32),
     )
 
 
@@ -274,16 +245,6 @@ def compute_cell_coords(grid: JaxSearchGrid, positions: jnp.ndarray) -> tuple[jn
 def compute_cell_ids(grid: JaxSearchGrid, positions: jnp.ndarray) -> jnp.ndarray:
     coords, _ = compute_cell_coords(grid, positions)
     return coords @ grid.strides
-
-
-@partial(jax.jit, static_argnames=("active_count",))
-def compute_zsort_order_masked(grid: JaxSearchGrid, positions: jnp.ndarray, active_count: int) -> jnp.ndarray:
-    cell_ids = compute_cell_ids(grid, positions)
-    coords = grid.cell_coords_lut[cell_ids]
-    keys = morton3_codes(coords)
-    active = jnp.arange(positions.shape[0], dtype=jnp.int32) < jnp.asarray(active_count, dtype=jnp.int32)
-    keys = jnp.where(active, keys, jnp.asarray(jnp.iinfo(keys.dtype).max, dtype=keys.dtype))
-    return jnp.argsort(keys, stable=True).astype(jnp.int32)
 
 
 @partial(jax.jit, static_argnames=("max_particles_per_cell", "active_count"))
@@ -448,22 +409,6 @@ def build_fluid_pair_candidates_for_particles(
 
 
 @jax.jit
-def build_boundary_pair_candidates_for_particles(
-    grid: JaxSearchGrid,
-    boundary_table: JaxCellTable,
-    particle_cell_ids: jnp.ndarray,
-) -> JaxPairCandidates:
-    return _pair_candidates_from_cell_offsets(
-        grid,
-        boundary_table,
-        particle_cell_ids,
-        grid.full_neighbor_offsets,
-        grid.full_neighbor_cell_offsets,
-        unique_self_cell_pairs=False,
-    )
-
-
-@jax.jit
 def safe_candidate_indices(candidates: JaxPairCandidates) -> tuple[jax.Array, jax.Array]:
     i = jnp.where(candidates.valid, candidates.i, 0).astype(jnp.int32)
     j = jnp.where(candidates.valid, candidates.j, 0).astype(jnp.int32)
@@ -474,72 +419,3 @@ def _overflow_excess(count: jax.Array, capacity: int) -> jax.Array:
     capacity_i = jnp.asarray(capacity, dtype=jnp.int32)
     zero_i = jnp.asarray(0, dtype=jnp.int32)
     return jnp.maximum(count - capacity_i, zero_i).astype(jnp.int32)
-
-
-@partial(jax.jit, static_argnames=("max_pairs",))
-def compact_pair_candidates(candidates: JaxPairCandidates, max_pairs: int) -> JaxPairCandidates:
-    valid_count = jnp.sum(candidates.valid.astype(jnp.int32))
-    overflow_count = (candidates.overflow_count + _overflow_excess(valid_count, max_pairs)).astype(jnp.int32)
-    packed_candidate_idx = jnp.nonzero(candidates.valid, size=max_pairs, fill_value=0)[0].astype(jnp.int32)
-    slot = jnp.arange(max_pairs, dtype=jnp.int32)
-    valid = slot < valid_count
-    return JaxPairCandidates(
-        i=jnp.where(valid, candidates.i[packed_candidate_idx], 0).astype(jnp.int32),
-        j=jnp.where(valid, candidates.j[packed_candidate_idx], 0).astype(jnp.int32),
-        valid=valid,
-        overflow_count=overflow_count,
-    )
-
-
-@partial(jax.jit, static_argnames=("owner_count",))
-def scatter_owner_scalar(owner_count: int, owner: jax.Array, values: jax.Array) -> jax.Array:
-    safe_owner = jnp.where((owner >= 0) & (owner < owner_count), owner, 0).astype(jnp.int32)
-    return jnp.zeros(owner_count, dtype=values.dtype).at[safe_owner].add(values)
-
-
-@partial(jax.jit, static_argnames=("owner_count",))
-def scatter_owner_vector(owner_count: int, owner: jax.Array, values: jax.Array) -> jax.Array:
-    safe_owner = jnp.where((owner >= 0) & (owner < owner_count), owner, 0).astype(jnp.int32)
-    return jnp.zeros((owner_count, values.shape[-1]), dtype=values.dtype).at[safe_owner].add(values)
-
-
-@partial(jax.jit, static_argnames=("owner_count",))
-def scatter_pair_scalar(owner_count: int, i: jax.Array, j: jax.Array, values_i: jax.Array, values_j: jax.Array) -> jax.Array:
-    return jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros(owner_count, dtype=values_j.dtype).at[j].add(values_j)
-
-
-@partial(jax.jit, static_argnames=("owner_count",))
-def scatter_pair_vector(owner_count: int, i: jax.Array, j: jax.Array, values_i: jax.Array, values_j: jax.Array) -> jax.Array:
-    return jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros((owner_count, values_j.shape[-1]), dtype=values_j.dtype).at[j].add(values_j)
-
-
-@partial(jax.jit, static_argnames=("owner_count",))
-def scatter_fluid_scalar_precompute_sums(
-    owner_count: int,
-    i: jax.Array,
-    j: jax.Array,
-    kernel_values: jax.Array,
-    volume_grad_norm2: jax.Array,
-    mask: jax.Array,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    values_i = jnp.concatenate(
-        (
-            kernel_values[:, None],
-            volume_grad_norm2[:, None],
-            mask[:, None],
-        ),
-        axis=1,
-    )
-    values_j = jnp.concatenate(
-        (
-            kernel_values[:, None],
-            volume_grad_norm2[:, None],
-            mask[:, None],
-        ),
-        axis=1,
-    )
-    packed = jax.ops.segment_sum(values_i, i, num_segments=owner_count) + jnp.zeros(
-        (owner_count, values_j.shape[-1]),
-        dtype=values_j.dtype,
-    ).at[j].add(values_j)
-    return packed[:, 0], packed[:, 1], packed[:, 2]

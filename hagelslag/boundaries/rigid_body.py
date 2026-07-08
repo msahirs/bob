@@ -44,7 +44,8 @@ class RigidBodyState:
 
     @classmethod
     def identity_box(cls, domain_min: jax.Array, domain_max: jax.Array) -> "RigidBodyState":
-        domain_min = jnp.asarray(domain_min)
+        dtype = jnp.asarray(0.0).dtype
+        domain_min = jnp.asarray(domain_min, dtype=dtype)
         domain_max = jnp.asarray(domain_max, dtype=domain_min.dtype)
         return cls(
             position=0.5 * (domain_min + domain_max),
@@ -63,7 +64,8 @@ class RigidBodyState:
         angular_velocity: jax.Array | None = None,
         rotation: jax.Array | None = None,
     ) -> "RigidBodyState":
-        center = jnp.asarray(center)
+        dtype = jnp.asarray(0.0).dtype
+        center = jnp.asarray(center, dtype=dtype)
         size = jnp.asarray(size, dtype=center.dtype)
         mass = jnp.asarray(float(density), dtype=center.dtype) * jnp.prod(size)
         sx, sy, sz = size

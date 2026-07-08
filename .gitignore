@@ -3,4 +3,5 @@ __pycache__
 .venv
 *.npz
 *.png
+hagelslag/search/_compact_ffi_*.so
 examples/

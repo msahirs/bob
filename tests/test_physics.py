@@ -321,88 +321,55 @@ class TestDensityComputation:
 
 
 # ===========================================================================
-# 5.  PRESSURE ACCEL  (_compute_pressure_accel)
-#     Reference: TimeStepDFSPH::computePressureAccel (non-AVX)
-#     ai += (p_i/rho_i^2 + density_frac * p_j/rho_j^2) * (-V_j * gradW(xi-xj))
-#     boundary Bender:  ai += p_i/rho_i^2 * (-Vj * gradW(xi-xj))
+# 5.  NATIVE FFI TIMESTEP
+#     Reference: TimeStepDFSPH step order; kernels execute as XLA custom calls.
 # ===========================================================================
 
-class TestPressureAccel:
-    """
-    With uniform pressure p/rho^2 = c (same for all particles), the net
-    pressure acceleration on an interior particle must be zero by symmetry:
-    a_i = sum_j -c*(V_j*gradW) + sum_k -c*(V_k*gradW_ik)
-    For a fluid particle inside a uniform box with no boundary nearby,
-    symmetry cancels the fluid sum.  With boundary, the sum may not cancel,
-    but we verify no NaNs and linearity.
-    """
+class TestNativeFFITimestep:
 
-    def _solver_with_uniform_pressure(self, method="akinci2012", p_val=0.5):
-        cfg = DamBreakConfig(
-            boundary_method=method,
-            dt=0.01,
-        )
-        solver = DFSPH(cfg)
-        solver._find_neighbors()
-        solver.compute_densities()
-        solver.simulation_data.factors = solver.compute_factors()
-        n = solver.positions.shape[0]
-        pressure = np.full(n, p_val)
-        return solver, pressure
-
-    def test_accel_finite(self):
-        for method in ("akinci2012", "bender2019"):
-            solver, pressure = self._solver_with_uniform_pressure(method)
-            accel = solver.compute_pressure_accel(pressure)
-            assert np.all(np.isfinite(accel)), f"Non-finite pressure accel with {method}"
-
-    def test_accel_scales_linearly_with_pressure(self):
-        """a(2p) = 2 * a(p) since the formula is linear in pressure."""
-        solver, pressure = self._solver_with_uniform_pressure("akinci2012", 0.3)
-        a1 = solver.compute_pressure_accel(pressure)
-        a2 = solver.compute_pressure_accel(2.0 * pressure)
-        np.testing.assert_allclose(a2, 2.0 * a1, atol=1e-12, rtol=1e-10)
-
-    def test_zero_pressure_gives_zero_accel(self):
-        solver, _ = self._solver_with_uniform_pressure("akinci2012", 0.0)
-        pressure = np.zeros(solver.positions.shape[0])
-        accel = solver.compute_pressure_accel(pressure)
-        np.testing.assert_array_equal(accel, 0.0)
-
-
-# ===========================================================================
-# 6.  DIVERGENCE SOLVER CONVERGENCE
-#     Reference: TimeStepDFSPH::divergenceSolve / divergenceSolveIteration
-# ===========================================================================
-
-class TestDivergenceSolver:
-
-    def _make_solver(self, boundary_method="akinci2012"):
-        cfg = DamBreakConfig(
+    def _small_cfg(self, boundary_method="akinci2012"):
+        return DamBreakConfig(
             boundary_method=boundary_method,
-            dt=0.01,
-            cfl_min_time_step_size=0.01,
-            cfl_max_time_step_size=0.01,
-            max_divergence_iterations=50,
-            max_divergence_error_percent=0.1,
+            domain_max=(0.35, 0.35, 0.35),
+            fluid_min=(0.06, 0.06, 0.06),
+            fluid_max=(0.14, 0.14, 0.14),
+            particle_diameter=0.04,
+            support_radius=0.08,
+            dt=0.001,
+            cfl_min_time_step_size=0.001,
+            cfl_max_time_step_size=0.001,
+            max_pressure_iterations=4,
+            max_divergence_iterations=4,
         )
-        return DFSPH(cfg)
 
-    def test_divergence_solver_reduces_error(self):
-        """After the divergence solve, density change should be near zero."""
+    def test_lowered_step_contains_native_custom_calls(self):
+        solver = DFSPH(self._small_cfg("akinci2012"))
+        args = solver._carry()[:-1] + (solver.boundary_positions, solver.boundary_volumes)
+        hlo = solver._step_fn.lower(*args).compiler_ir(dialect="hlo").as_hlo_text()
+        expected = (
+            "hagelslag_search_update",
+            "hagelslag_dfsph_density_factor",
+            "hagelslag_dfsph_divergence_solve",
+            "hagelslag_nonpressure_forces",
+            "hagelslag_cfl_update",
+            "hagelslag_dfsph_pressure_solve",
+            "hagelslag_integrate_emit_sort",
+        )
+        for name in expected:
+            assert name in hlo
+
+    def test_step_finite_for_static_and_bender_boundaries(self):
         for method in ("akinci2012", "bender2019"):
-            solver = self._make_solver(method)
-            solver._find_neighbors()
-            solver.densities = solver.compute_densities()
-            solver.simulation_data.factors = solver.compute_factors()
-            iters, history, actual_err = solver._divergence_solve()
-            assert iters >= 1, "At least 1 divergence iteration must run"
-            assert np.isfinite(actual_err), "Divergence error must be finite"
-            # error should decrease from first iteration to last
-            if len(history) > 1:
-                assert history[-1] <= history[0] + 1.0, (
-                    f"Divergence error did not decrease: {history}"
-                )
+            solver = DFSPH(self._small_cfg(method))
+            state = solver.run_steps(10)
+            stats = solver.last_step_stats
+            assert np.all(np.isfinite(state.positions)), method
+            assert np.all(np.isfinite(state.velocities)), method
+            assert np.all(np.isfinite(state.densities)), method
+            assert stats["native_omp_max_threads"] >= 1.0
+            assert stats["native_boundary_particles"] > 0.0
+            assert stats["pressure_iterations"] >= 1.0
+            assert stats["divergence_iterations"] >= 1.0
 
 
 # ===========================================================================
@@ -594,42 +561,6 @@ class TestBenderBoundaryXj:
             f"xj too close to xi: min separation = {sep.min():.5f}, "
             f"expected >= {min_sep:.5f}"
         )
-
-
-# ===========================================================================
-# 11.  COMPUTE_AIP_PJ – symmetry / linearity
-#     Reference: TimeStepDFSPH::compute_aij_pj (non-AVX)
-#     aij_pj = V_i * sum_j (ai - aj).dot(gradW) + sum_bnd Vj * ai.dot(gradW)
-# ===========================================================================
-
-class TestComputeAijPj:
-
-    def test_aij_finite(self):
-        cfg = DamBreakConfig(
-            boundary_method="akinci2012",
-            dt=0.01,
-        )
-        solver = DFSPH(cfg)
-        solver._find_neighbors()
-        solver.densities = solver.compute_densities()
-        solver.simulation_data.factors = solver.compute_factors()
-        pressure = np.ones(solver.positions.shape[0]) * 0.1
-        accel = solver.compute_pressure_accel(pressure)
-        aij = solver.compute_aij_pj(accel)
-        assert np.all(np.isfinite(aij)), "aij_pj must be finite"
-
-    def test_zero_accel_gives_zero_aij(self):
-        cfg = DamBreakConfig(
-            boundary_method="akinci2012",
-            dt=0.01,
-        )
-        solver = DFSPH(cfg)
-        solver._find_neighbors()
-        solver.densities = solver.compute_densities()
-        solver.simulation_data.factors = solver.compute_factors()
-        accel = np.zeros_like(solver.positions)
-        aij = solver.compute_aij_pj(accel)
-        np.testing.assert_array_equal(aij, 0.0)
 
 
 # ===========================================================================

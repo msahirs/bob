@@ -13,7 +13,6 @@ from .volume_map import (
     box_signed_distance_and_normal,
     open_box_signed_distance_and_normal,
     query_cubic_lagrange_field,
-    query_cubic_lagrange_field_and_gradient,
 )
 
 
@@ -102,8 +101,6 @@ class Bender2019RuntimeData:
     map_cells: jnp.ndarray
     signed_distance_nodes: jnp.ndarray
     boundary_volume_nodes: jnp.ndarray
-    surface_local_points: jnp.ndarray
-    surface_weights: jnp.ndarray
     support_radius: float
     particle_radius: float
     map_thickness: float
@@ -126,8 +123,6 @@ class Bender2019RuntimeData:
                 self.map_cells,
                 self.signed_distance_nodes,
                 self.boundary_volume_nodes,
-                self.surface_local_points,
-                self.surface_weights,
             ),
             (self.support_radius, self.particle_radius, self.map_thickness, self.solid_inside, self.closed_faces),
         )
@@ -157,8 +152,6 @@ class Bender2019RuntimeData:
             map_cells=self.map_cells,
             signed_distance_nodes=self.signed_distance_nodes,
             boundary_volume_nodes=self.boundary_volume_nodes,
-            surface_local_points=self.surface_local_points,
-            surface_weights=self.surface_weights,
             support_radius=self.support_radius,
             particle_radius=self.particle_radius,
             map_thickness=self.map_thickness,
@@ -173,16 +166,10 @@ class Bender2019RuntimeData:
         dtype: jnp.dtype,
     ) -> "Bender2019RuntimeData":
         volume_map = model.m_map
-        grid = volume_map.m_map
         key = (
-            id(grid),
+            id(volume_map.m_map),
             str(jnp.asarray(0.0, dtype=dtype).dtype),
-            tuple(float(v) for v in jnp.asarray(model.rigid_body.position).tolist()),
-            tuple(float(v) for v in jnp.asarray(model.rigid_body.rotation).reshape(-1).tolist()),
-            tuple(float(v) for v in jnp.asarray(model.rigid_body.velocity).tolist()),
-            tuple(float(v) for v in jnp.asarray(model.rigid_body.angular_velocity).tolist()),
-            float(jnp.asarray(model.rigid_body.mass)),
-            tuple(float(v) for v in jnp.asarray(model.rigid_body.body_inertia_inverse).reshape(-1).tolist()),
+            id(model.rigid_body),
             bool(model.rigid_body.dynamic),
             bool(volume_map.solid_inside),
             tuple(bool(v) for v in volume_map.closed_faces),
@@ -202,7 +189,6 @@ class Bender2019RuntimeData:
         dtype: jnp.dtype,
     ) -> "Bender2019RuntimeData":
         grid = volume_map.m_map
-        surface_local_points, surface_weights = volume_map_surface_samples(volume_map, dtype)
         return cls(
             rigid_body=rigid_body,
             box_min=jnp.asarray(volume_map.box_min, dtype=dtype),
@@ -215,27 +201,12 @@ class Bender2019RuntimeData:
             map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
             signed_distance_nodes=jnp.asarray(grid.m_nodes[volume_map.m_signed_distance_field_id], dtype=dtype),
             boundary_volume_nodes=jnp.asarray(grid.m_nodes[volume_map.m_boundary_volume_field_id], dtype=dtype),
-            surface_local_points=surface_local_points,
-            surface_weights=surface_weights,
             support_radius=float(volume_map.support_radius),
             particle_radius=float(volume_map.particle_radius),
             map_thickness=float(volume_map.map_thickness),
             solid_inside=bool(volume_map.solid_inside),
             closed_faces=tuple(bool(v) for v in volume_map.closed_faces),
         )
-
-
-def volume_map_surface_samples(volume_map: BoxVolumeMap, dtype: jnp.dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
-    grid = volume_map.m_map
-    node_positions = jnp.asarray(grid.m_node_positions, dtype=dtype)
-    signed_distance, normal = volume_map.signed_distance_and_normal(node_positions)
-    signed_distance = jnp.asarray(signed_distance, dtype=dtype)
-    normal = jnp.asarray(normal, dtype=dtype)
-    surface_points = node_positions - signed_distance[:, None] * normal
-    band = jnp.asarray(jnp.max(grid.m_cell_size), dtype=dtype)
-    cell_volume = jnp.asarray(jnp.prod(grid.m_cell_size), dtype=dtype)
-    shell_weight = jnp.maximum(1.0 - jnp.abs(signed_distance) / jnp.maximum(band, 1.0e-12), 0.0)
-    return surface_points, shell_weight * cell_volume / jnp.maximum(band, 1.0e-12)
 
 
 @jax.tree_util.register_pytree_node_class
@@ -324,7 +295,7 @@ def bender_point_velocity_local(data: Bender2019RuntimeData, local_points: jnp.n
 
 class BoundaryModelBender2019(BoundaryModel):
     def __init__(self, config: DamBreakConfig) -> None:
-        box_min = jnp.asarray(config.domain_min)
+        box_min = jnp.asarray(config.domain_min, dtype=jnp.asarray(0.0).dtype)
         box_max = jnp.asarray(config.domain_max, dtype=box_min.dtype)
         rigid_body = RigidBodyState.identity_box(box_min, box_max)
         super().__init__(rigid_body, box_min.dtype)

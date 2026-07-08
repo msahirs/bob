@@ -3,204 +3,565 @@ from __future__ import annotations
 import jax
 import jax.numpy as jnp
 
-from ...boundaries.bender2019 import Bender2019BoundarySet
-from ...boundaries.rigid_dynamics import (
-    apply_bender_no_slip_constraints,
-    apply_bender_boundary_pressure_forces,
-    apply_bender_rigid_body_force_samples,
-    has_dynamic_bender_body,
-    integrate_bender_rigid_bodies,
-)
-from ...viscosity.standard import (
-    compute_standard_viscosity_acceleration_and_boundary_forces,
-)
-from ...search.jax_utils import compute_cell_ids
-from .neighbors import NeighborState, assemble_neighbor_state
-from .operators import compute_densities, compute_factors, divergence_solve, pressure_solve
+from ...search.jax_compact import register_ffi_targets, target_name
 from .params import DFSPHParameters
 
 
-def _dynamic_bender_pair_mask(bender, neighbors: NeighborState) -> jax.Array:
-    if not isinstance(bender, Bender2019BoundarySet):
-        return neighbors.boundary_valid
-    mask = jnp.zeros_like(neighbors.boundary_valid)
-    for body_index, body in enumerate(bender.bodies):
-        if body.rigid_body.dynamic:
-            mask = mask | (neighbors.boundary_body_id == body_index)
-    return neighbors.boundary_valid & mask
+_DIAGNOSTIC_SIZE = 32
+_ROW_MAJOR_VEC = (0, 1)
+_ROW_MAJOR_SCALAR = (0,)
+_ROW_MAJOR_DT = ()
+_ROW_MAJOR_MAP_CELLS = (0, 1)
 
 
-def _apply_bender_gravity(bender, gravity: jax.Array, dt: jax.Array):
-    if not isinstance(bender, Bender2019BoundarySet):
-        rb = bender.rigid_body.add_force(bender.rigid_body.mass * gravity, dt)
-        return bender.with_rigid_body(rb)
-    updated_bodies = list(bender.bodies)
-    for body_index, body in enumerate(bender.bodies):
-        if body.rigid_body.dynamic:
-            rb = body.rigid_body.add_force(body.rigid_body.mass * gravity, dt)
-            updated_bodies[body_index] = body.with_rigid_body(rb)
-    return Bender2019BoundarySet(tuple(updated_bodies))
+def _boundary_mode(params: DFSPHParameters) -> int:
+    return 1 if params.use_bender_boundary else 0
 
 
-def update_time_step_size_cfl(
-    params: DFSPHParameters,
-    velocities: jax.Array,
-    accelerations: jax.Array,
-    dt: jax.Array,
-    active: jax.Array,
-) -> jax.Array:
-    if params.cfl_min_time_step_size == params.cfl_max_time_step_size:
-        return jnp.asarray(params.cfl_min_time_step_size, dtype=params.dtype)
-    predicted = velocities + accelerations * dt
-    vel_sq = jnp.sum(predicted * predicted, axis=1)
-    max_vel_sq = jnp.maximum(jnp.max(jnp.where(active, vel_sq, 0.0)), 1.0e-9)
-    h = params.cfl_factor * 0.4 * (params.particle_diameter / jnp.sqrt(max_vel_sq))
-    h = jnp.minimum(h, params.cfl_max_time_step_size)
-    return jnp.maximum(h, params.cfl_min_time_step_size)
-
-
-def build_neighbors_from_pairs(
+def _boundary_buffers(
     params: DFSPHParameters,
     positions: jax.Array,
-    active_mask: jax.Array,
-    fluid_pair_i: jax.Array,
-    fluid_pair_j: jax.Array,
-    fluid_valid: jax.Array,
-) -> NeighborState:
-    """Assemble the NeighborState from the neighbour search's fluid pair list.
-
-    Displacements/dist2 are computed here in the solver precision; the analytic bender
-    boundary is built in JAX. This is the single bridge between any NeighborSearch (today
-    CompactNSearch on the host, a CUDA search later) and the physics.
-    """
-    pair_active = active_mask[fluid_pair_i] | active_mask[fluid_pair_j]
-    fluid_valid = fluid_valid & pair_active
-    displacements = positions[fluid_pair_i] - positions[fluid_pair_j]
-    dist2 = jnp.sum(displacements * displacements, axis=1)
-    if params.use_bender_boundary:
-        cell_ids = jnp.zeros(params.particle_count, dtype=jnp.int32)  # bender boundary is analytic
-    else:
-        cell_ids = compute_cell_ids(params.grid, positions)
-    return assemble_neighbor_state(
-        params, positions, active_mask, cell_ids, fluid_pair_i, fluid_pair_j, fluid_valid,
-        displacements, dist2, jnp.asarray(0, dtype=jnp.int32),
+    active: jax.Array,
+    boundary_positions: jax.Array,
+    boundary_volumes: jax.Array,
+    *,
+    dtype,
+    diag_aval,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    if not params.use_bender_boundary:
+        return (
+            boundary_positions,
+            boundary_volumes,
+            jnp.zeros(boundary_positions.shape, dtype=dtype),
+            jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype),
+        )
+    bender = params.bender
+    boundary_positions, boundary_volumes, boundary_velocities, boundary_diag = _ffi_call(
+        target_name("hagelslag_bender_boundary_update", dtype),
+        (
+            jax.ShapeDtypeStruct(positions.shape, dtype),
+            jax.ShapeDtypeStruct((positions.shape[0],), dtype),
+            jax.ShapeDtypeStruct(positions.shape, dtype),
+            diag_aval,
+        ),
+        positions,
+        active,
+        bender.rigid_body.position,
+        bender.rigid_body.rotation,
+        bender.rigid_body.velocity,
+        bender.rigid_body.angular_velocity,
+        bender.box_min,
+        bender.box_max,
+        bender.map_domain_min,
+        bender.map_domain_max,
+        bender.map_resolution,
+        bender.map_cell_size,
+        bender.map_inv_cell_size,
+        bender.map_cells,
+        bender.signed_distance_nodes,
+        bender.boundary_volume_nodes,
+        dtype=dtype,
+        attrs={
+            "active_count": int(params.active_count),
+            "support_radius": float(bender.support_radius),
+            "particle_radius": float(bender.particle_radius),
+            "map_thickness": float(bender.map_thickness),
+            "solid_inside": int(bool(bender.solid_inside)),
+            "closed_face_0": int(bool(bender.closed_faces[0])),
+            "closed_face_1": int(bool(bender.closed_faces[1])),
+            "closed_face_2": int(bool(bender.closed_faces[2])),
+            "closed_face_3": int(bool(bender.closed_faces[3])),
+            "closed_face_4": int(bool(bender.closed_faces[4])),
+            "closed_face_5": int(bool(bender.closed_faces[5])),
+        },
+        has_side_effect=False,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_MAP_CELLS,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+        ),
+        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
     )
+    return boundary_positions, boundary_volumes, boundary_velocities, boundary_diag
+
+def _ffi_call(
+    target_name: str,
+    result_shape_dtypes,
+    *args,
+    dtype,
+    attrs: dict[str, object],
+    has_side_effect: bool,
+    input_layouts,
+    output_layouts,
+    input_output_aliases: dict[int, int] | None = None,
+):
+    register_ffi_targets(dtype)
+    return jax.ffi.ffi_call(
+        target_name,
+        result_shape_dtypes,
+        has_side_effect=has_side_effect,
+        vmap_method="sequential",
+        input_layouts=input_layouts,
+        output_layouts=output_layouts,
+        input_output_aliases=input_output_aliases,
+    )(*args, **attrs)
 
 
 def step(
     params: DFSPHParameters,
-    bender,
+    *,
     positions: jax.Array,
     velocities: jax.Array,
+    accelerations: jax.Array,
     densities: jax.Array,
+    masses: jax.Array,
+    volumes: jax.Array,
+    active: jax.Array,
     pressure_rho2: jax.Array,
     pressure_rho2_v: jax.Array,
+    factors: jax.Array,
     dt: jax.Array,
-    active_mask: jax.Array,
-    fluid_pair_i: jax.Array,
-    fluid_pair_j: jax.Array,
-    fluid_valid: jax.Array,
+    step_index: jax.Array,
+    boundary_positions: jax.Array,
+    boundary_volumes: jax.Array,
+    sort_interval: int,
 ) -> tuple[jax.Array, ...]:
-    """One DFSPH step (SPlisHSPlasH TimeStepDFSPH::step): density, divergence-free solve,
-    non-pressure forces, constant-density pressure solve, rigid-body coupling, integrate."""
-    if params.use_bender_boundary and has_dynamic_bender_body(bender):
-        params = params.with_bender(bender)
-    active = jnp.asarray(active_mask, dtype=bool)
-    neighbors = build_neighbors_from_pairs(params, positions, active, fluid_pair_i, fluid_pair_j, fluid_valid)
-
-    gravity = jnp.asarray(params.gravity, dtype=params.dtype)
-    densities = compute_densities(params, neighbors, active)
-    factors = compute_factors(params, neighbors)
-    velocities, divergence_pressure, pressure_rho2_v, div_iter, div_residual, div_actual = divergence_solve(
-        params, neighbors, velocities, factors, pressure_rho2_v, dt, active,
+    n = int(positions.shape[0])
+    active_count = int(params.active_count)
+    cache_id = int(params.neighbor_search.cache_id)
+    support_radius = float(params.support_radius)
+    density0 = float(params.density0)
+    dtype = positions.dtype
+    boundary_mode = _boundary_mode(params)
+    diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
+    vec_aval = jax.ShapeDtypeStruct(positions.shape, dtype)
+    scal_aval = jax.ShapeDtypeStruct((n,), dtype)
+    bool_aval = jax.ShapeDtypeStruct((n,), jnp.bool_)
+    dt_aval = jax.ShapeDtypeStruct((), dtype)
+    boundary_positions, boundary_volumes, boundary_velocities, boundary_diag = _boundary_buffers(
+        params,
+        positions,
+        active,
+        boundary_positions,
+        boundary_volumes,
+        dtype=dtype,
+        diag_aval=diag_aval,
     )
 
-    accel = jnp.broadcast_to(gravity[None, :], velocities.shape)
-    accel = jnp.where(active[:, None], accel, 0.0)
-    if params.use_bender_boundary:
-        viscosity_accel, viscosity_points, viscosity_forces, viscosity_body_ids = (
-            compute_standard_viscosity_acceleration_and_boundary_forces(
-                params, neighbors, positions, velocities, densities, active,
-            )
-        )
-    else:
-        viscosity_accel, _fp, _ff, _fb = compute_standard_viscosity_acceleration_and_boundary_forces(
-            params, neighbors, positions, velocities, densities, active,
-        )
-    accel = jnp.where(active[:, None], accel + viscosity_accel, 0.0)
-    dt_next = update_time_step_size_cfl(params, velocities, accel, dt, active)
-    velocities = jnp.where(active[:, None], velocities + dt * accel, 0.0)
-
-    velocities, pressure, pressure_rho2, pressure_iter, pressure_residual, pressure_actual = pressure_solve(
-        params, neighbors, densities, velocities, factors, pressure_rho2, dt, active,
+    search_diag = _ffi_call(
+        target_name("hagelslag_search_update", dtype),
+        diag_aval,
+        positions,
+        active,
+        boundary_positions,
+        dtype=dtype,
+        attrs={
+            "cache_id": cache_id,
+            "support_radius": support_radius,
+            "active_count": active_count,
+            "boundary_mode": boundary_mode,
+        },
+        has_side_effect=True,
+        input_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_VEC),
+        output_layouts=_ROW_MAJOR_SCALAR,
     )
-    velocities = jnp.where(active[:, None], velocities, 0.0)
+    densities, factors, neighbor_counts, _, density_diag = _ffi_call(
+        target_name("hagelslag_dfsph_density_factor", dtype),
+        (scal_aval, scal_aval, scal_aval, scal_aval, diag_aval),
+        positions,
+        volumes,
+        active,
+        boundary_positions,
+        boundary_volumes,
+        search_diag,
+        dtype=dtype,
+        attrs={
+            "cache_id": cache_id,
+            "support_radius": support_radius,
+            "density0": density0,
+            "active_count": active_count,
+            "boundary_mode": boundary_mode,
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+        ),
+        output_layouts=(
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+        ),
+    )
 
-    if params.use_bender_boundary:
-        dynamic_pair_mask = _dynamic_bender_pair_mask(bender, neighbors)
+    velocities_div, pressure_rho2_v, div_diag = _ffi_call(
+        target_name("hagelslag_dfsph_divergence_solve", dtype),
+        (vec_aval, scal_aval, diag_aval),
+        positions,
+        velocities,
+        volumes,
+        active,
+        boundary_positions,
+        boundary_volumes,
+        boundary_velocities,
+        factors,
+        pressure_rho2_v,
+        neighbor_counts,
+        dt,
+        dtype=dtype,
+        attrs={
+            "cache_id": cache_id,
+            "support_radius": support_radius,
+            "density0": density0,
+            "active_count": active_count,
+            "boundary_mode": boundary_mode,
+            "max_iterations": int(params.max_divergence_iterations),
+            "min_iterations": int(params.min_divergence_iterations),
+            "max_error_percent": float(params.max_divergence_error_percent),
+            "jacobi_omega": float(params.jacobi_omega),
+            "warmstart": int(bool(params.enable_divergence_warmstart)),
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_DT,
+        ),
+        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR),
+        input_output_aliases={1: 0, 8: 1},
+    )
 
-        def apply_contacting_bender(_: None):
-            updated_bender = apply_bender_rigid_body_force_samples(
-                bender, viscosity_points, viscosity_forces, viscosity_body_ids, dt,
-            )
-            updated_bender = apply_bender_boundary_pressure_forces(
-                params.with_bender(updated_bender),
-                updated_bender,
-                neighbors,
-                positions,
-                divergence_pressure,
-                pressure,
-                gravity,
-                dt,
-            )
-            updated_velocities, updated_bender = apply_bender_no_slip_constraints(
-                params.with_bender(updated_bender), updated_bender, neighbors, positions, velocities,
-            )
-            return updated_velocities, updated_bender
+    accelerations, force_diag = _ffi_call(
+        target_name("hagelslag_nonpressure_forces", dtype),
+        (vec_aval, diag_aval),
+        positions,
+        velocities_div,
+        densities,
+        volumes,
+        active,
+        boundary_positions,
+        boundary_volumes,
+        boundary_velocities,
+        dtype=dtype,
+        attrs={
+            "cache_id": cache_id,
+            "support_radius": support_radius,
+            "density0": density0,
+            "active_count": active_count,
+            "boundary_mode": boundary_mode,
+            "viscosity": float(params.viscosity),
+            "boundary_viscosity": float(params.boundary_viscosity),
+            "gravity_x": float(params.gravity[0]),
+            "gravity_y": float(params.gravity[1]),
+            "gravity_z": float(params.gravity[2]),
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+        ),
+        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
+    )
 
-        def apply_free_bender(_: None):
-            return velocities, _apply_bender_gravity(bender, gravity, dt)
+    dt_next, cfl_diag = _ffi_call(
+        target_name("hagelslag_cfl_update", dtype),
+        (dt_aval, diag_aval),
+        velocities_div,
+        accelerations,
+        active,
+        dt,
+        dtype=dtype,
+        attrs={
+            "active_count": active_count,
+            "particle_diameter": float(params.particle_diameter),
+            "cfl_factor": float(params.cfl_factor),
+            "dt_min": float(params.cfl_min_time_step_size),
+            "dt_max": float(params.cfl_max_time_step_size),
+        },
+        has_side_effect=False,
+        input_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_DT),
+        output_layouts=(_ROW_MAJOR_DT, _ROW_MAJOR_SCALAR),
+    )
 
-        velocities, bender = jax.lax.cond(jnp.any(dynamic_pair_mask), apply_contacting_bender, apply_free_bender, None)
-        bender = integrate_bender_rigid_bodies(params.with_bender(bender), bender, dt)
+    velocities_adv = velocities_div + dt * accelerations
+    velocities_pressure, pressure_rho2, pressure_diag = _ffi_call(
+        target_name("hagelslag_dfsph_pressure_solve", dtype),
+        (vec_aval, scal_aval, diag_aval),
+        positions,
+        velocities_adv,
+        densities,
+        volumes,
+        active,
+        boundary_positions,
+        boundary_volumes,
+        factors,
+        pressure_rho2,
+        dt,
+        dtype=dtype,
+        attrs={
+            "cache_id": cache_id,
+            "support_radius": support_radius,
+            "density0": density0,
+            "active_count": active_count,
+            "boundary_mode": boundary_mode,
+            "max_iterations": int(params.max_pressure_iterations),
+            "min_iterations": int(params.min_pressure_iterations),
+            "max_error_percent": float(params.max_density_error_percent),
+            "jacobi_omega": float(params.jacobi_omega),
+            "warmstart": int(bool(params.enable_pressure_warmstart)),
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_DT,
+        ),
+        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR),
+        input_output_aliases={1: 0, 8: 1},
+    )
 
-    positions = jnp.where(active[:, None], positions + dt * velocities, positions)
+    (
+        positions,
+        velocities,
+        densities,
+        masses,
+        volumes,
+        factors,
+        pressure_rho2,
+        pressure_rho2_v,
+        active,
+        sort_diag,
+    ) = _ffi_call(
+        target_name("hagelslag_integrate_emit_sort", dtype),
+        (vec_aval, vec_aval, scal_aval, scal_aval, scal_aval, scal_aval, scal_aval, scal_aval, bool_aval, diag_aval),
+        positions,
+        velocities_pressure,
+        densities,
+        masses,
+        volumes,
+        factors,
+        pressure_rho2,
+        pressure_rho2_v,
+        active,
+        dt,
+        step_index,
+        dtype=dtype,
+        attrs={
+            "cache_id": cache_id,
+            "support_radius": support_radius,
+            "active_count": active_count,
+            "sort_interval": int(sort_interval),
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_DT,
+            _ROW_MAJOR_DT,
+        ),
+        output_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+        ),
+        input_output_aliases={0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8},
+    )
+
+    diagnostics = boundary_diag + search_diag + density_diag + div_diag + force_diag + cfl_diag + pressure_diag + sort_diag
     velocity_sq = jnp.sum(velocities * velocities, axis=1)
     max_velocity = jnp.sqrt(jnp.max(jnp.where(active, velocity_sq, 0.0)))
+    diagnostics = diagnostics.at[13].set(max_velocity)
     return (
-        positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt_next,
-        pressure_iter, pressure_residual, pressure_actual,
-        div_iter, div_residual, div_actual,
-        max_velocity, neighbors.overflow_count, bender,
+        positions,
+        velocities,
+        accelerations,
+        densities,
+        masses,
+        volumes,
+        active,
+        pressure_rho2,
+        pressure_rho2_v,
+        factors,
+        dt_next,
+        step_index + jnp.asarray(1, dtype=jnp.int32),
+        diagnostics,
     )
 
 
-def make_step_function(params: DFSPHParameters, execution=None):
-    """The one compiled DFSPH step, compiled once against the fixed particle buffers."""
-    del execution  # single-device: no sharding
-    def fn(bender, positions, velocities, densities, pressure_rho2, pressure_rho2_v, dt, active_mask, fluid_pair_i, fluid_pair_j, fluid_valid):
+def make_step_function(params: DFSPHParameters, execution=None, *, sort_interval: int = 0):
+    del execution
+
+    def fn(
+        positions,
+        velocities,
+        accelerations,
+        densities,
+        masses,
+        volumes,
+        active,
+        pressure_rho2,
+        pressure_rho2_v,
+        factors,
+        dt,
+        step_index,
+        boundary_positions,
+        boundary_volumes,
+    ):
         return step(
             params,
-            bender,
-            positions,
-            velocities,
-            densities,
-            pressure_rho2,
-            pressure_rho2_v,
-            dt,
-            active_mask,
-            fluid_pair_i,
-            fluid_pair_j,
-            fluid_valid,
+            positions=positions,
+            velocities=velocities,
+            accelerations=accelerations,
+            densities=densities,
+            masses=masses,
+            volumes=volumes,
+            active=active,
+            pressure_rho2=pressure_rho2,
+            pressure_rho2_v=pressure_rho2_v,
+            factors=factors,
+            dt=dt,
+            step_index=step_index,
+            boundary_positions=boundary_positions,
+            boundary_volumes=boundary_volumes,
+            sort_interval=sort_interval,
         )
 
-    return jax.jit(fn, donate_argnums=(1, 2, 3, 4, 5))
+    return jax.jit(fn, donate_argnums=(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))
 
 
-def make_neighbors_function(params: DFSPHParameters, execution=None):
-    """Jitted NeighborState builder for inspection (compute_densities, tests)."""
-    del execution  # single-device: no sharding
-    def fn(positions, active_mask, fluid_pair_i, fluid_pair_j, fluid_valid):
-        return build_neighbors_from_pairs(params, positions, active_mask, fluid_pair_i, fluid_pair_j, fluid_valid)
+def make_density_function(params: DFSPHParameters):
+    n = int(params.particle_count)
+    active_count = int(params.active_count)
+    cache_id = int(params.neighbor_search.cache_id)
+    support_radius = float(params.support_radius)
+    density0 = float(params.density0)
+    boundary_mode = _boundary_mode(params)
+
+    def fn(
+        positions: jax.Array,
+        volumes: jax.Array,
+        active: jax.Array,
+        boundary_positions: jax.Array,
+        boundary_volumes: jax.Array,
+    ):
+        dtype = positions.dtype
+        diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
+        scal_aval = jax.ShapeDtypeStruct((n,), dtype)
+        boundary_positions_now, boundary_volumes_now, _, boundary_diag = _boundary_buffers(
+            params,
+            positions,
+            active,
+            boundary_positions,
+            boundary_volumes,
+            dtype=dtype,
+            diag_aval=diag_aval,
+        )
+
+        search_diag = _ffi_call(
+            target_name("hagelslag_search_update", dtype),
+            diag_aval,
+            positions,
+            active,
+            boundary_positions_now,
+            dtype=dtype,
+            attrs={
+                "cache_id": cache_id,
+                "support_radius": support_radius,
+                "active_count": active_count,
+                "boundary_mode": boundary_mode,
+            },
+            has_side_effect=True,
+            input_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_VEC),
+            output_layouts=_ROW_MAJOR_SCALAR,
+        )
+        densities, factors, neighbor_counts, boundary_kernel_sum, density_diag = _ffi_call(
+            target_name("hagelslag_dfsph_density_factor", dtype),
+            (scal_aval, scal_aval, scal_aval, scal_aval, diag_aval),
+            positions,
+            volumes,
+            active,
+            boundary_positions_now,
+            boundary_volumes_now,
+            search_diag,
+            dtype=dtype,
+            attrs={
+                "cache_id": cache_id,
+                "support_radius": support_radius,
+                "density0": density0,
+                "active_count": active_count,
+                "boundary_mode": boundary_mode,
+            },
+            has_side_effect=True,
+            input_layouts=(
+                _ROW_MAJOR_VEC,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_VEC,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+            ),
+            output_layouts=(
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+            ),
+        )
+        return densities, factors, neighbor_counts, boundary_kernel_sum, boundary_diag + search_diag + density_diag
 
     return jax.jit(fn)

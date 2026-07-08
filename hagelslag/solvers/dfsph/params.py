@@ -42,8 +42,6 @@ class DFSPHParameters:
     cfl_min_time_step_size: float
     cfl_max_time_step_size: float
     use_bender_boundary: bool
-    max_fluid_pairs: int
-    max_boundary_pairs: int
     active_particle_count: int | None = None
 
     @property
@@ -93,8 +91,6 @@ class DFSPHParameters:
                 self.cfl_min_time_step_size,
                 self.cfl_max_time_step_size,
                 self.use_bender_boundary,
-                self.max_fluid_pairs,
-                self.max_boundary_pairs,
                 self.active_particle_count,
             ),
         )
@@ -128,8 +124,6 @@ class DFSPHParameters:
             cfl_min_time_step_size,
             cfl_max_time_step_size,
             use_bender_boundary,
-            max_fluid_pairs,
-            max_boundary_pairs,
             active_particle_count,
         ) = aux_data
         return cls(
@@ -161,7 +155,5 @@ class DFSPHParameters:
             cfl_min_time_step_size=cfl_min_time_step_size,
             cfl_max_time_step_size=cfl_max_time_step_size,
             use_bender_boundary=use_bender_boundary,
-            max_fluid_pairs=max_fluid_pairs,
-            max_boundary_pairs=max_boundary_pairs,
             active_particle_count=active_particle_count,
         )
