@@ -7,7 +7,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .runtime.config import DamBreakConfig
-from .simulation import Simulation
+from .sim import Simulation
 
 
 def configure_axes(ax: plt.Axes, config: DamBreakConfig) -> None:

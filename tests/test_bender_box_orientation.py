@@ -4,10 +4,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from hagelslag.boundaries.bender2019 import Bender2019RuntimeData
+from hagelslag.boundaries.boundary_model_bender2019 import Bender2019RuntimeData
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
-from hagelslag.solvers.dfsph.step import _boundary_update_one
+from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
 
 _DIAGNOSTIC_SIZE = 32
 

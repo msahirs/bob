@@ -41,6 +41,9 @@ struct SolverConfig {
   int64_t min_iterations = 1;
   int64_t warmstart = 1;
   int64_t sort_interval = 0;
+  // Selected non-pressure force models (0 = none). Mirrors SPlisHSPlasH's
+  // per-fluid-model method selection; the compiled step dispatches by id.
+  int64_t viscosity_method = 1;  // 1 = standard XSPH
 };
 
 inline xffi::Error CheckVec3(xffi::BufferR2<XffiReal> x, const char* name) {

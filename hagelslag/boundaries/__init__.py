@@ -1,7 +1,7 @@
-from .akinci2012 import BoundaryModelAkinci2012
+from .boundary_model_akinci2012 import BoundaryModelAkinci2012
 from .base import BoundaryModel
-from .bender2019 import Bender2019RuntimeData, BoundaryModelBender2019
-from .factory import create_boundary_model
+from .boundary_model_bender2019 import Bender2019RuntimeData, BoundaryModelBender2019
+from .registry import create_boundary_model
 
 __all__ = [
     "BoundaryModel",

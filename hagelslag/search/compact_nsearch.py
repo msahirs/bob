@@ -17,13 +17,14 @@ import jax.numpy as jnp
 import nanobind
 
 from ..runtime.config import DamBreakConfig
-from .jax_utils import JaxSearchGrid, lattice_cell_capacity, make_grid
+from .utils import JaxSearchGrid, lattice_cell_capacity, make_grid
 
 
 _SEARCH_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SEARCH_DIR.parents[1]
 _DFSHP_DIR = _REPO_ROOT / "hagelslag" / "solvers" / "dfsph"
 _BOUNDARIES_DIR = _REPO_ROOT / "hagelslag" / "boundaries"
+_FORCES_DIR = _REPO_ROOT / "hagelslag" / "forces"
 _CN_DIR = _REPO_ROOT / "extern" / "CompactNSearch"
 _EXT_SUFFIX = sysconfig.get_config_var("EXT_SUFFIX") or ".so"
 _CACHE_IDS = count(1)
@@ -81,6 +82,9 @@ def _sources() -> list[Path]:
         _DFSHP_DIR / "_fluid_model.h",
         _BOUNDARIES_DIR / "_bender_boundary.h",
         _BOUNDARIES_DIR / "_bender_boundary.cpp",
+        _DFSHP_DIR / "_neighbor_iteration.h",
+        _FORCES_DIR / "viscosity" / "_viscosity.h",
+        _FORCES_DIR / "viscosity" / "_viscosity.cpp",
         _DFSHP_DIR / "_simulation_data_dfsph.h",
         _DFSHP_DIR / "_time_step_dfsph.h",
         _DFSHP_DIR / "_time_step_dfsph.cpp",
@@ -146,6 +150,7 @@ def build_ffi_extension(dtype) -> Path:
         f"-DHAGELSLAG_FFI_MODULE_NAME={module_name}",
         str(_SEARCH_DIR / "_compact_ffi.cpp"),
         str(_BOUNDARIES_DIR / "_bender_boundary.cpp"),
+        str(_FORCES_DIR / "viscosity" / "_viscosity.cpp"),
         str(_DFSHP_DIR / "_time_step_dfsph.cpp"),
         str(_DFSHP_DIR / "_ffi_bindings.cpp"),
         str(_CN_DIR / "src" / "CompactNSearch.cpp"),

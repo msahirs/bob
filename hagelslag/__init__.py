@@ -20,7 +20,7 @@ def __getattr__(name: str):
 
         return DFSPH
     if name == "Simulation":
-        from .simulation import Simulation
+        from .sim import Simulation
 
         return Simulation
     if name == "SimulationState":

@@ -1,6 +1,6 @@
-from .jax_compact import CompactNSearch
-from .jax_neighbors import create_neighbor_search
-from .jax_utils import JaxSearchGrid
+from .compact_nsearch import CompactNSearch
+from .neighbors import create_neighbor_search
+from .utils import JaxSearchGrid
 
 __all__ = [
     "CompactNSearch",

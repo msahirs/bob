@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from ..runtime.config import DamBreakConfig
-from .jax_compact import CompactNSearch
+from .compact_nsearch import CompactNSearch
 
 
 NeighborSearchBackend = CompactNSearch

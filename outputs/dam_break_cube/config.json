@@ -47,8 +47,9 @@
     -9.81,
     0.0
   ],
-  "viscosity": 0.01,
-  "boundary_viscosity": 0.01,
+  "viscosity": 0.001,
+  "boundary_viscosity": 0.0,
+  "viscosity_method": "standard",
   "max_pressure_iterations": 100,
   "max_divergence_iterations": 100,
   "min_pressure_iterations": 2,

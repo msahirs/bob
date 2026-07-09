@@ -8,6 +8,8 @@
 #include <omp.h>
 
 #include "hagelslag/solvers/dfsph/_kernels.h"
+#include "hagelslag/solvers/dfsph/_neighbor_iteration.h"
+#include "hagelslag/forces/viscosity/_viscosity.h"
 
 // OMP loop schedule for the per-particle neighbor-gather kernels. static wins on
 // this workload: with Z-order-sorted particles the chunks are already balanced,
@@ -48,55 +50,6 @@ inline DfsphScratch& Scratch(int64_t n) {
   return scratch;
 }
 
-inline bool HasBoundaryData(const FluidModelView& fluid) {
-  return fluid.boundary_count > 0 && fluid.boundary_positions != nullptr && fluid.boundary_volumes != nullptr;
-}
-
-inline bool HasStaticBoundary(const FluidModelView& fluid) {
-  return HasBoundaryData(fluid) && fluid.boundary_mode == 0;
-}
-
-inline bool HasAlignedBoundary(const FluidModelView& fluid) {
-  return HasBoundaryData(fluid) && fluid.boundary_mode == 1;
-}
-
-// slot indexes the flattened per-body boundary buffers: for the aligned
-// (Bender) path slot = body * boundary_count + i; for the static (Akinci) path
-// there is a single body so slot is just the boundary particle index j.
-inline bool ValidBoundaryVolume(const FluidModelView& fluid, int64_t slot) {
-  return slot >= 0 && slot < fluid.boundary_body_count * fluid.boundary_count &&
-         fluid.boundary_volumes[slot] > Real{0.0};
-}
-
-inline void BoundaryDisplacement(const FluidModelView& fluid, int64_t i, int64_t slot, Real* dx) {
-  dx[0] = fluid.positions[3 * i + 0] - fluid.boundary_positions[3 * slot + 0];
-  dx[1] = fluid.positions[3 * i + 1] - fluid.boundary_positions[3 * slot + 1];
-  dx[2] = fluid.positions[3 * i + 2] - fluid.boundary_positions[3 * slot + 2];
-}
-
-// Invokes fn(slot, body) for every active boundary contact of fluid particle i.
-// Aligned boundaries store one contact per (body, particle); iterate all bodies.
-// Static boundaries use the neighbor search over boundary particles (body 0).
-template <typename Fn>
-inline void ForEachBoundaryNeighbor(
-    const FluidModelView& fluid,
-    CompactNSearch::PointSet const& ps,
-    int64_t i,
-    Fn&& fn) {
-  if (HasAlignedBoundary(fluid)) {
-    for (int64_t b = 0; b < fluid.boundary_body_count; ++b) {
-      const int64_t slot = b * fluid.boundary_count + i;
-      if (ValidBoundaryVolume(fluid, slot)) fn(slot, b);
-    }
-    return;
-  }
-  if (!HasStaticBoundary(fluid)) return;
-  auto const& boundary_neighbors = ps.neighbor_list(1, static_cast<unsigned int>(i));
-  for (unsigned int j_u : boundary_neighbors) {
-    const int64_t j = static_cast<int64_t>(j_u);
-    if (ValidBoundaryVolume(fluid, j)) fn(j, int64_t{0});
-  }
-}
 
 // Computes the pressure acceleration for every fluid particle. When
 // apply_boundary_forces is true and fluid.body_force/body_torque are provided,
@@ -418,63 +371,23 @@ void ComputeNonPressureForces(
     Real* accelerations,
     Real* diagnostics) {
   const int64_t n = fluid.active_count;
-  const Real h2 = fluid.support_radius * fluid.support_radius;
-  HAGELSLAG_GATHER_PARALLEL_FOR
+  // Reset accelerations: gravity for active particles, zero otherwise (mirrors
+  // SPlisHSPlasH clearAccelerations). Then the selected non-pressure force
+  // modules accumulate onto it (currently viscosity; add drag/vorticity/... the
+  // same way).
+  #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
-    Real ax = config.gravity[0], ay = config.gravity[1], az = config.gravity[2];
-    if (fluid.active[i]) {
-      auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-      for (unsigned int j_u : neighbors) {
-        const int64_t j = static_cast<int64_t>(j_u);
-        if (j < 0 || j >= n || !fluid.active[j]) continue;
-        Real dx[3], grad[3];
-        Displacement(fluid.positions, i, j, dx);
-        CubicKernelGrad(dx, fluid.support_radius, grad);
-        const Real dist2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
-        const Real vel_diff[3] = {
-            fluid.velocities[3 * i + 0] - fluid.velocities[3 * j + 0],
-            fluid.velocities[3 * i + 1] - fluid.velocities[3 * j + 1],
-            fluid.velocities[3 * i + 2] - fluid.velocities[3 * j + 2],
-        };
-        const Real projected = vel_diff[0] * dx[0] + vel_diff[1] * dx[1] + vel_diff[2] * dx[2];
-        const Real coeff = (Real{10.0} * config.viscosity * fluid.density0 * fluid.volumes[j] * projected) /
-            ((fluid.densities[j] + Real{1.0e-9}) * (dist2 + Real{0.01} * h2));
-        ax += coeff * grad[0];
-        ay += coeff * grad[1];
-        az += coeff * grad[2];
-      }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
-          Real dx[3], grad[3];
-          BoundaryDisplacement(fluid, i, j, dx);
-          CubicKernelGrad(dx, fluid.support_radius, grad);
-          const Real dist2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
-          const Real bv[3] = {
-              fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 0] : Real{0},
-              fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 1] : Real{0},
-              fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 2] : Real{0},
-          };
-          const Real projected =
-              (fluid.velocities[3 * i + 0] - bv[0]) * dx[0] +
-              (fluid.velocities[3 * i + 1] - bv[1]) * dx[1] +
-              (fluid.velocities[3 * i + 2] - bv[2]) * dx[2];
-          const Real coeff = (Real{10.0} * config.boundary_viscosity * fluid.density0 * fluid.boundary_volumes[j] * projected) /
-              ((fluid.densities[i] + Real{1.0e-9}) * (dist2 + Real{0.01} * h2));
-          ax += coeff * grad[0];
-          ay += coeff * grad[1];
-          az += coeff * grad[2];
-      });
-    } else {
-      ax = ay = az = Real{0.0};
-    }
-    accelerations[3 * i + 0] = ax;
-    accelerations[3 * i + 1] = ay;
-    accelerations[3 * i + 2] = az;
+    const bool a = fluid.active[i];
+    accelerations[3 * i + 0] = a ? config.gravity[0] : Real{0.0};
+    accelerations[3 * i + 1] = a ? config.gravity[1] : Real{0.0};
+    accelerations[3 * i + 2] = a ? config.gravity[2] : Real{0.0};
   }
   for (int64_t i = n; i < fluid.capacity; ++i) {
     accelerations[3 * i + 0] = Real{0.0};
     accelerations[3 * i + 1] = Real{0.0};
     accelerations[3 * i + 2] = Real{0.0};
   }
+  ApplyViscosity(config.viscosity_method, fluid, ps, config, accelerations);
   diagnostics[6] = Real{1.0};
 }
 

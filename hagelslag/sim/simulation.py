@@ -3,28 +3,27 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .runtime.config import DamBreakConfig
-from .runtime.state import SimulationState
-from .solvers.dfsph import DFSPH
+from ..runtime.config import DamBreakConfig
+from ..runtime.state import SimulationState
+
+if TYPE_CHECKING:
+    from ..solvers.dfsph import DFSPH
 
 
 class Simulation:
-    def __init__(self, config: DamBreakConfig, time_step: DFSPH | None = None) -> None:
+    def __init__(self, config: DamBreakConfig, time_step: "DFSPH | None" = None) -> None:
         self.config = replace(config)
         if time_step is not None:
             self.time_step = time_step
             return
 
-        method = str(self.config.solver_method).strip().lower()
-        if method == "dfsph":
-            from .solvers.dfsph import DFSPH
+        from ..solvers.registry import create_time_step
 
-            self.time_step = DFSPH(self.config)
-            return
-        raise ValueError(f"Unsupported solver_method: {self.config.solver_method}")
+        self.time_step = create_time_step(self.config)
 
     def step(self, *, debug: bool = False) -> SimulationState:
         return self.time_step.step(debug=debug)

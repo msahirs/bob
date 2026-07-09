@@ -5,10 +5,10 @@ from dataclasses import dataclass, replace
 import jax
 import jax.numpy as jnp
 
-from ...boundaries.bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
+from ...boundaries.boundary_model_bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
 from ...boundaries.jax_interface import BoundaryParticleData
-from ...search.jax_neighbors import NeighborSearchBackend
-from ...search.jax_utils import JaxSearchGrid
+from ...search.neighbors import NeighborSearchBackend
+from ...search.utils import JaxSearchGrid
 
 
 @jax.tree_util.register_pytree_node_class
@@ -26,6 +26,7 @@ class DFSPHParameters:
     particle_radius: float
     viscosity: float
     boundary_viscosity: float
+    viscosity_method: int
     bender_constraint_tolerance: float
     bender_constraint_max_iterations: int
     gravity: tuple[float, float, float]
@@ -75,6 +76,7 @@ class DFSPHParameters:
                 self.particle_radius,
                 self.viscosity,
                 self.boundary_viscosity,
+                self.viscosity_method,
                 self.bender_constraint_tolerance,
                 self.bender_constraint_max_iterations,
                 self.gravity,
@@ -108,6 +110,7 @@ class DFSPHParameters:
             particle_radius,
             viscosity,
             boundary_viscosity,
+            viscosity_method,
             bender_constraint_tolerance,
             bender_constraint_max_iterations,
             gravity,
@@ -139,6 +142,7 @@ class DFSPHParameters:
             particle_radius=particle_radius,
             viscosity=viscosity,
             boundary_viscosity=boundary_viscosity,
+            viscosity_method=viscosity_method,
             bender_constraint_tolerance=bender_constraint_tolerance,
             bender_constraint_max_iterations=bender_constraint_max_iterations,
             gravity=gravity,

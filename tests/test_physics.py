@@ -16,14 +16,14 @@ import jax.numpy as jnp
 # ---------------------------------------------------------------------------
 # Helper imports
 # ---------------------------------------------------------------------------
-from hagelslag.solvers.kernels import (
+from hagelslag.kernels import (
     cubic_kernel_value,
     cubic_kernel_gradient,
     cubic_kernel_gradient_and_value,
 )
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.solvers.dfsph import DFSPH
-from hagelslag.solvers.dfsph.step import _boundary_update_one
+from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
 
 
 # ===========================================================================

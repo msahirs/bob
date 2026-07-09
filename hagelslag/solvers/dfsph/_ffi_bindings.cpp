@@ -373,6 +373,7 @@ xffi::Error NonpressureImpl(
     int64_t boundary_body_count,
     double viscosity,
     double boundary_viscosity,
+    int64_t viscosity_method,
     double gravity_x,
     double gravity_y,
     double gravity_z) {
@@ -388,6 +389,7 @@ xffi::Error NonpressureImpl(
   config.density0 = density0;
   config.viscosity = viscosity;
   config.boundary_viscosity = boundary_viscosity;
+  config.viscosity_method = viscosity_method;
   config.gravity[0] = gravity_x;
   config.gravity[1] = gravity_y;
   config.gravity[2] = gravity_z;
@@ -687,6 +689,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("boundary_body_count")
         .Attr<double>("viscosity")
         .Attr<double>("boundary_viscosity")
+        .Attr<int64_t>("viscosity_method")
         .Attr<double>("gravity_x")
         .Attr<double>("gravity_y")
         .Attr<double>("gravity_z"));

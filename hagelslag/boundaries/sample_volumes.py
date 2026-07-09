@@ -4,14 +4,14 @@ import jax
 import jax.numpy as jnp
 
 from ..runtime.config import DamBreakConfig
-from ..search.jax_neighbors import create_neighbor_search
-from ..search.jax_utils import (
+from ..search.neighbors import create_neighbor_search
+from ..search.utils import (
     build_cell_table,
     build_fluid_pair_candidates_for_particles,
     lattice_cell_capacity,
     safe_candidate_indices,
 )
-from ..solvers.kernels import cubic_kernel_value
+from ..kernels import cubic_kernel_value
 
 
 def compute_boundary_sample_volumes(config: DamBreakConfig, sample_positions: jax.Array) -> jax.Array:

@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 
 from ..runtime.config import DamBreakConfig
-from ..simulation import Simulation
+from ..sim import Simulation
 
 
 def build_config(output_dir: str = "outputs/dam_break_cube") -> DamBreakConfig:
@@ -47,8 +47,8 @@ def build_config(output_dir: str = "outputs/dam_break_cube") -> DamBreakConfig:
         boundary_method="bender2019",
         density0=1000.0,
         dt=0.001,
-        viscosity=0.01,
-        boundary_viscosity=0.01,
+        # Water-like standard viscosity (inherits config defaults: viscosity 0.01,
+        # boundary_viscosity 0.0), matching SPlisHSPlasH's DamBreakWithObjects.
         cfl_min_time_step_size=0.0002,
         cfl_max_time_step_size=0.002,
         rigid_cubes=(

@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import jax
 
-from ..search.jax_utils import JaxCellTable
+from ..search.utils import JaxCellTable
 
 
 @jax.tree_util.register_pytree_node_class
