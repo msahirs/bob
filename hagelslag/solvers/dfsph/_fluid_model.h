@@ -27,6 +27,14 @@ struct FluidModelView {
   Real density0 = 1000.0f;
   Real support_radius = 0.0f;
 
+  // Per-step precomputed V_j * gradW_ij for fluid-fluid neighbor pairs, laid out
+  // CSR-style aligned to PointSet::neighbor_list(0, i). When v_gradW is non-null
+  // the divergence/pressure kernels read it instead of recomputing the kernel
+  // gradient (computed once in the density pass, reused across solves). See
+  // _compact_ffi.h PrecomputedVGradW.
+  const Real* v_gradW = nullptr;          // 3 * total_pairs
+  const int64_t* pair_offsets = nullptr;  // active_count + 1
+
   // Fluid -> rigid reaction force accumulation (dynamic Bender bodies only).
   // When body_force/body_torque are non-null, ComputePressureAccel adds the
   // reaction -m_i*a at the boundary contact point into per-thread, per-body

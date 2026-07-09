@@ -9,6 +9,20 @@
 
 #include "hagelslag/solvers/dfsph/_kernels.h"
 
+// OMP loop schedule for the per-particle neighbor-gather kernels. static wins on
+// this workload: with Z-order-sorted particles the chunks are already balanced,
+// and static keeps each thread on a contiguous particle range (better cache
+// locality) with no per-chunk dispatch overhead. Benchmarked static > guided >
+// dynamic at 1/2/4/8 threads on a 1M-particle case. Overridable at build time,
+// e.g. -DHAGELSLAG_GATHER_SCHEDULE='guided'.
+#ifndef HAGELSLAG_GATHER_SCHEDULE
+#define HAGELSLAG_GATHER_SCHEDULE static
+#endif
+#define HAGELSLAG_STR2(x) #x
+#define HAGELSLAG_STR(x) HAGELSLAG_STR2(x)
+#define HAGELSLAG_GATHER_FOR _Pragma(HAGELSLAG_STR(omp for schedule(HAGELSLAG_GATHER_SCHEDULE)))
+#define HAGELSLAG_GATHER_PARALLEL_FOR _Pragma(HAGELSLAG_STR(omp parallel for schedule(HAGELSLAG_GATHER_SCHEDULE)))
+
 namespace hagelslag {
 namespace {
 
@@ -105,21 +119,21 @@ void ComputePressureAccel(
     #else
     const int tid = 0;
     #endif
-    #pragma omp for schedule(static)
+    HAGELSLAG_GATHER_FOR
     for (int64_t i = 0; i < n; ++i) {
       Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
       if (fluid.active[i]) {
         auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-        for (unsigned int j_u : neighbors) {
-          const int64_t j = static_cast<int64_t>(j_u);
+        const Real* vg_row = fluid.v_gradW + 3 * fluid.pair_offsets[i];
+        for (size_t k = 0; k < neighbors.size(); ++k) {
+          const int64_t j = static_cast<int64_t>(neighbors[k]);
           if (j < 0 || j >= n || !fluid.active[j]) continue;
-          Real dx[3], grad[3];
-          Displacement(fluid.positions, i, j, dx);
-          CubicKernelGrad(dx, fluid.support_radius, grad);
-          const Real coeff = -(pressure[i] + pressure[j]) * fluid.volumes[j];
-          ax += coeff * grad[0];
-          ay += coeff * grad[1];
-          az += coeff * grad[2];
+          // coeff*grad == -(p_i+p_j) * (V_j*gradW) == -(p_i+p_j) * vg.
+          const Real coeff = -(pressure[i] + pressure[j]);
+          const Real* vg = vg_row + 3 * k;
+          ax += coeff * vg[0];
+          ay += coeff * vg[1];
+          az += coeff * vg[2];
         }
         const Real mi = fluid.density0 * fluid.volumes[i];
         ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t slot, int64_t body) {
@@ -166,18 +180,16 @@ void ComputeDensityChange(
     const Real* velocities,
     Real* out) {
   const int64_t n = fluid.active_count;
-  #pragma omp parallel for schedule(static)
+  HAGELSLAG_GATHER_PARALLEL_FOR
   for (int64_t i = 0; i < n; ++i) {
     Real change = Real{0.0};
     if (fluid.active[i]) {
       auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-      for (unsigned int j_u : neighbors) {
-        const int64_t j = static_cast<int64_t>(j_u);
+      const Real* vg_row = fluid.v_gradW + 3 * fluid.pair_offsets[i];
+      for (size_t k = 0; k < neighbors.size(); ++k) {
+        const int64_t j = static_cast<int64_t>(neighbors[k]);
         if (j < 0 || j >= n || !fluid.active[j]) continue;
-        Real dx[3], grad[3];
-        Displacement(fluid.positions, i, j, dx);
-        CubicKernelGrad(dx, fluid.support_radius, grad);
-        const Real vg[3] = {fluid.volumes[j] * grad[0], fluid.volumes[j] * grad[1], fluid.volumes[j] * grad[2]};
+        const Real* vg = vg_row + 3 * k;
         change += ((velocities[3 * i + 0] - velocities[3 * j + 0]) * vg[0] +
                    (velocities[3 * i + 1] - velocities[3 * j + 1]) * vg[1] +
                    (velocities[3 * i + 2] - velocities[3 * j + 2]) * vg[2]);
@@ -211,18 +223,16 @@ void ComputeAijPj(
     const Real* accel,
     Real* out) {
   const int64_t n = fluid.active_count;
-  #pragma omp parallel for schedule(static)
+  HAGELSLAG_GATHER_PARALLEL_FOR
   for (int64_t i = 0; i < n; ++i) {
     Real value = Real{0.0};
     if (fluid.active[i]) {
       auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-      for (unsigned int j_u : neighbors) {
-        const int64_t j = static_cast<int64_t>(j_u);
+      const Real* vg_row = fluid.v_gradW + 3 * fluid.pair_offsets[i];
+      for (size_t k = 0; k < neighbors.size(); ++k) {
+        const int64_t j = static_cast<int64_t>(neighbors[k]);
         if (j < 0 || j >= n || !fluid.active[j]) continue;
-        Real dx[3], grad[3];
-        Displacement(fluid.positions, i, j, dx);
-        CubicKernelGrad(dx, fluid.support_radius, grad);
-        const Real vg[3] = {fluid.volumes[j] * grad[0], fluid.volumes[j] * grad[1], fluid.volumes[j] * grad[2]};
+        const Real* vg = vg_row + 3 * k;
         value += ((accel[3 * i + 0] - accel[3 * j + 0]) * vg[0] +
                   (accel[3 * i + 1] - accel[3 * j + 1]) * vg[1] +
                   (accel[3 * i + 2] - accel[3 * j + 2]) * vg[2]);
@@ -264,33 +274,51 @@ void ComputeDensitiesAndFactors(
     Real* densities,
     Real* factors,
     Real* neighbor_counts,
-    Real* boundary_kernel_sums) {
+    Real* boundary_kernel_sums,
+    Real* v_gradW,
+    int64_t* pair_offsets) {
   const int64_t n = fluid.active_count;
   const Real w0 = CubicKernel(Real{0.0}, fluid.support_radius);
-  #pragma omp parallel for schedule(static)
+  // CSR row offsets for the precomputed V_j*gradW written in this same pass.
+  pair_offsets[0] = 0;
+  for (int64_t i = 0; i < n; ++i) {
+    pair_offsets[i + 1] = pair_offsets[i] + static_cast<int64_t>(ps.neighbor_list(0, static_cast<unsigned int>(i)).size());
+  }
+  HAGELSLAG_GATHER_PARALLEL_FOR
   for (int64_t i = 0; i < n; ++i) {
     Real rho_sum = fluid.active[i] ? fluid.volumes[i] * w0 : Real{0.0};
     Real grad_i[3] = {Real{0.0}, Real{0.0}, Real{0.0}};
     Real sum_grad_sq = Real{0.0};
     Real boundary_kernel_sum = Real{0.0};
     Real count = Real{0.0};
-    if (fluid.active[i]) {
+    Real* vg_row = v_gradW + 3 * pair_offsets[i];
+    {
       auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-      for (unsigned int j_u : neighbors) {
-        const int64_t j = static_cast<int64_t>(j_u);
-        if (j < 0 || j >= n || !fluid.active[j]) continue;
+      const bool active_i = fluid.active[i];
+      for (size_t k = 0; k < neighbors.size(); ++k) {
+        const int64_t j = static_cast<int64_t>(neighbors[k]);
+        Real* vg = vg_row + 3 * k;
+        if (!active_i || j < 0 || j >= n || !fluid.active[j]) {
+          vg[0] = Real{0}; vg[1] = Real{0}; vg[2] = Real{0};
+          continue;
+        }
         Real dx[3], grad[3];
         Displacement(fluid.positions, i, j, dx);
         const Real r = std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
         rho_sum += fluid.volumes[j] * CubicKernel(r, fluid.support_radius);
         CubicKernelGrad(dx, fluid.support_radius, grad);
-        const Real vg[3] = {fluid.volumes[j] * grad[0], fluid.volumes[j] * grad[1], fluid.volumes[j] * grad[2]};
+        // V_j*gradW: used here for the factor AND stored for the solves.
+        vg[0] = fluid.volumes[j] * grad[0];
+        vg[1] = fluid.volumes[j] * grad[1];
+        vg[2] = fluid.volumes[j] * grad[2];
         sum_grad_sq += vg[0] * vg[0] + vg[1] * vg[1] + vg[2] * vg[2];
         grad_i[0] += vg[0];
         grad_i[1] += vg[1];
         grad_i[2] += vg[2];
         count += Real{1.0};
       }
+    }
+    if (fluid.active[i]) {
       ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
           Real dx[3], grad[3];
           BoundaryDisplacement(fluid, i, j, dx);
@@ -391,7 +419,7 @@ void ComputeNonPressureForces(
     Real* diagnostics) {
   const int64_t n = fluid.active_count;
   const Real h2 = fluid.support_radius * fluid.support_radius;
-  #pragma omp parallel for schedule(static)
+  HAGELSLAG_GATHER_PARALLEL_FOR
   for (int64_t i = 0; i < n; ++i) {
     Real ax = config.gravity[0], ay = config.gravity[1], az = config.gravity[2];
     if (fluid.active[i]) {

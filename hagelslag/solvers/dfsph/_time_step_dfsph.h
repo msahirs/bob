@@ -7,13 +7,21 @@
 
 namespace hagelslag {
 
+// Computes densities + DFSPH factors and, in the same neighbor pass, fills the
+// caller-provided CSR storage with V_j*gradW_ij for every fluid-fluid neighbor
+// entry (see _fluid_model.h) for reuse by the divergence/pressure solves.
+// pair_offsets must hold active_count+1 entries; v_gradW must hold 3*total_pairs
+// where total_pairs is the sum of fluid neighbor-list lengths over active
+// particles.
 void ComputeDensitiesAndFactors(
     const FluidModelView& fluid,
     CompactNSearch::PointSet const& ps,
     Real* densities,
     Real* factors,
     Real* neighbor_counts,
-    Real* boundary_kernel_sums);
+    Real* boundary_kernel_sums,
+    Real* v_gradW,
+    int64_t* pair_offsets);
 
 void SolveDivergence(
     const FluidModelView& fluid,

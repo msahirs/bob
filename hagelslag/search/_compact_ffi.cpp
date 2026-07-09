@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include <omp.h>
 
@@ -17,6 +18,12 @@ struct SearchCache {
   int64_t boundary_count = -1;
   std::unique_ptr<CompactNSearch::NeighborhoodSearch> search;
   bool initialized = false;
+  // Per-step precomputed V_j * gradW_ij (see header). Reused across the
+  // divergence and pressure solves within a step.
+  std::vector<Real> v_gradW;
+  std::vector<int64_t> pair_offsets;
+  int64_t vgradw_active_count = 0;
+  bool vgradw_ready = false;
 };
 
 std::mutex g_cache_mutex;
@@ -85,6 +92,7 @@ SearchStats UpdateNeighborhoodSearch(
   cache.search->find_neighbors();
   cache.active_count = stats.active_count;
   cache.boundary_count = search_boundary_count;
+  cache.vgradw_ready = false;  // neighbor topology changed; precompute is stale
   stats.search_seconds = omp_get_wtime() - t0;
   return stats;
 }
@@ -93,6 +101,23 @@ CompactNSearch::PointSet const* FluidPointSet(int64_t cache_id) {
   SearchCache* cache = CacheIfReady(cache_id);
   if (cache == nullptr) return nullptr;
   return &cache->search->point_set(0);
+}
+
+PrecomputedVGradWStorage PreparePrecomputedVGradW(
+    int64_t cache_id, int64_t active_count, int64_t total_pairs) {
+  SearchCache* cache = CacheIfReady(cache_id);
+  if (cache == nullptr) return {};
+  cache->v_gradW.resize(static_cast<size_t>(3 * total_pairs));
+  cache->pair_offsets.resize(static_cast<size_t>(active_count + 1));
+  cache->vgradw_active_count = active_count;
+  cache->vgradw_ready = true;
+  return {cache->v_gradW.data(), cache->pair_offsets.data()};
+}
+
+PrecomputedVGradW GetPrecomputedVGradW(int64_t cache_id) {
+  SearchCache* cache = CacheIfReady(cache_id);
+  if (cache == nullptr || !cache->vgradw_ready) return {};
+  return {cache->v_gradW.data(), cache->pair_offsets.data(), cache->vgradw_active_count};
 }
 
 bool SortParticleFields(

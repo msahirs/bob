@@ -208,6 +208,15 @@ xffi::Error DensityFactorImpl(
       boundary_body_count,
       support_radius,
       density0);
+  // Allocate the per-step V_j*gradW storage; the density pass fills it in the
+  // same neighbor sweep it uses for densities/factors, and the divergence and
+  // pressure solves read it back (see AttachPrecomputedVGradW).
+  const int64_t n_active = fluid.active_count;
+  int64_t total_pairs = 0;
+  for (int64_t i = 0; i < n_active; ++i) {
+    total_pairs += static_cast<int64_t>(ps->neighbor_list(0, static_cast<unsigned int>(i)).size());
+  }
+  PrecomputedVGradWStorage store = PreparePrecomputedVGradW(cache_id, n_active, total_pairs);
   const double t0 = omp_get_wtime();
   ComputeDensitiesAndFactors(
       fluid,
@@ -215,9 +224,23 @@ xffi::Error DensityFactorImpl(
       densities->typed_data(),
       factors->typed_data(),
       neighbor_counts->typed_data(),
-      boundary_kernel_sums->typed_data());
+      boundary_kernel_sums->typed_data(),
+      store.v_gradW,
+      store.pair_offsets);
   diagnostics->typed_data()[3] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
+}
+
+// Attaches the per-step precomputed V_j*gradW (filled by the density pass) to
+// the fluid view for the divergence/pressure solves. Returns false if it is not
+// available for this cache/active_count, in which case the caller must error
+// rather than run without it (there is no separate recompute path).
+bool AttachPrecomputedVGradW(FluidModelView& fluid, int64_t cache_id) {
+  PrecomputedVGradW pre = GetPrecomputedVGradW(cache_id);
+  if (pre.v_gradW == nullptr || pre.active_count != fluid.active_count) return false;
+  fluid.v_gradW = pre.v_gradW;
+  fluid.pair_offsets = pre.pair_offsets;
+  return true;
 }
 
 // Allocates a zeroed per-thread, per-body force/torque scratch buffer and wires
@@ -305,6 +328,9 @@ xffi::Error DivergenceSolveImpl(
       positions, velocities, densities_alias, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
   fluid.boundary_velocities = boundary_velocities.typed_data();
+  if (!AttachPrecomputedVGradW(fluid, cache_id)) {
+    return xffi::Error::InvalidArgument("density_factor must run before divergence_solve (missing precomputed V*gradW)");
+  }
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
   std::vector<Real> force_scratch, torque_scratch;
   const int64_t stride = SetupBodyForceAccumulators(fluid, body_position, body_count, force_scratch, torque_scratch);
@@ -437,6 +463,9 @@ xffi::Error PressureSolveImpl(
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
+  if (!AttachPrecomputedVGradW(fluid, cache_id)) {
+    return xffi::Error::InvalidArgument("density_factor must run before pressure_solve (missing precomputed V*gradW)");
+  }
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
   std::vector<Real> force_scratch, torque_scratch;
   const int64_t stride = SetupBodyForceAccumulators(fluid, body_position, body_count, force_scratch, torque_scratch);
