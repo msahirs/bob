@@ -42,18 +42,18 @@ class DamBreakConfig:
     # Standard (XSPH) artificial-viscosity coefficient. NOTE: this is a numerical
     # damping constant, not water's physical kinematic viscosity (~1e-6 m^2/s) --
     # the XSPH coefficient is only proportional to, not equal to, physical
-    # viscosity. boundary_viscosity 0 = free-slip walls (SPlisHSPlasH standard-
-    # viscosity default; nonzero boundary viscosity is used only by the implicit
-    # Weiler2018 no-slip solver). For physically-correct water viscosity use the
-    # Weiler2018 method instead.
+    # viscosity. boundary_viscosity drives the no-slip wall friction: it is
+    # applied via SPlisHSPlasH's tangential 4-sample volume-map formulation
+    # (Viscosity_Standard), which resists sliding along the wall. Set equal to the
+    # fluid viscosity for approximate no-slip.
     viscosity: float = 1.0e-3
-    boundary_viscosity: float = 0.0
+    boundary_viscosity: float = 1.0e-3
     viscosity_method: str = "standard"
     max_pressure_iterations: int = 100
     max_divergence_iterations: int = 100
     min_pressure_iterations: int = 2
     min_divergence_iterations: int = 1
-    max_density_error_percent: float = 0.01
+    max_density_error_percent: float = 0.02
     max_divergence_error_percent: float = 0.1
     jacobi_omega: float = 0.5
     enable_pressure_warmstart: bool = True

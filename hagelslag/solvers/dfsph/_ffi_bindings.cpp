@@ -94,6 +94,7 @@ xffi::Error SearchUpdateImpl(
 
 xffi::Error BenderBoundaryUpdateImpl(
     xffi::BufferR2<XffiReal> positions,
+    xffi::BufferR2<XffiReal> velocities,
     xffi::BufferR1<xffi::PRED> active,
     xffi::BufferR1<XffiReal> rigid_position,
     xffi::BufferR2<XffiReal> rigid_rotation,
@@ -109,6 +110,8 @@ xffi::Error BenderBoundaryUpdateImpl(
     xffi::BufferR2<xffi::S32> map_cells,
     xffi::BufferR1<XffiReal> signed_distance_nodes,
     xffi::BufferR1<XffiReal> volume_nodes,
+    xffi::ResultBufferR2<XffiReal> positions_out,
+    xffi::ResultBufferR2<XffiReal> velocities_out,
     xffi::ResultBufferR2<XffiReal> boundary_positions,
     xffi::ResultBufferR1<XffiReal> boundary_volumes,
     xffi::ResultBufferR2<XffiReal> boundary_velocities,
@@ -156,10 +159,13 @@ xffi::Error BenderBoundaryUpdateImpl(
   b.closed_faces[5] = closed_face_5 != 0;
   ComputeBenderBoundaryState(
       positions.typed_data(),
+      velocities.typed_data(),
       active.typed_data(),
       positions.dimensions()[0],
       active_count,
       b,
+      positions_out->typed_data(),
+      velocities_out->typed_data(),
       boundary_positions->typed_data(),
       boundary_volumes->typed_data(),
       boundary_velocities->typed_data(),
@@ -584,6 +590,7 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagBenderBoundaryUpdate, BenderBoundaryUpdateImpl,
     xffi::Ffi::Bind()
         .Arg<xffi::BufferR2<XffiReal>>()
+        .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR1<xffi::PRED>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR2<XffiReal>>()
@@ -599,6 +606,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR2<xffi::S32>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
         .Ret<xffi::BufferR2<XffiReal>>()

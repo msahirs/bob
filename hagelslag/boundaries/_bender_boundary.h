@@ -28,12 +28,22 @@ struct BenderBoundaryView {
   bool closed_faces[6] = {true, true, true, true, true, true};
 };
 
+// positions/velocities are read-modify-write: a fluid particle that has
+// tunneled fully through this boundary (signed distance <= 0, i.e. past the
+// solid surface -- can happen in one timestep for a high-velocity splash
+// particle when the boundary's contact band is thinner than v*dt) is pushed
+// back toward the surface in small steps and has its velocity zeroed, mirroring
+// SPlisHSPlasH TimeStep::computeVolumeAndBoundaryX's "particle in boundary"
+// fallback. positions_out/velocities_out may alias positions/velocities.
 void ComputeBenderBoundaryState(
     const Real* positions,
+    const Real* velocities,
     const bool* active,
     int64_t capacity,
     int64_t active_count,
     const BenderBoundaryView& boundary,
+    Real* positions_out,
+    Real* velocities_out,
     Real* boundary_positions,
     Real* boundary_volumes,
     Real* boundary_velocities,

@@ -227,6 +227,7 @@ class DFSPH:
     def _find_neighbors(self) -> NativeNeighborInspection:
         densities, factors, neighbor_counts, boundary_sum, diagnostics = self._density_fn(
             self._positions,
+            self._velocities,
             self._volumes,
             self._active_mask,
             self.boundary_positions,
@@ -442,6 +443,7 @@ def _params_bender_bodies(params: DFSPHParameters) -> tuple[Bender2019RuntimeDat
 def _boundary_update_one(
     body: Bender2019RuntimeData,
     positions: jax.Array,
+    velocities: jax.Array,
     active: jax.Array,
     active_count: int,
     *,
@@ -451,18 +453,28 @@ def _boundary_update_one(
     angular_velocity: jax.Array,
     dtype,
     diag_aval,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Runs the single-body Bender boundary update. Rigid kinematics are supplied
-    explicitly (from the carry) so a moving body uses its current pose."""
+    explicitly (from the carry) so a moving body uses its current pose.
+
+    Returns (positions_out, velocities_out, boundary_positions, boundary_volumes,
+    boundary_velocities, diagnostics). positions_out/velocities_out are the fluid
+    particle positions/velocities, corrected in place for any particle that
+    tunneled through this boundary in one step (SPlisHSPlasH's "particle in
+    boundary" push-back-and-zero-velocity fallback, _bender_boundary.cpp).
+    """
     return _ffi_call(
         target_name("hagelslag_bender_boundary_update", dtype),
         (
+            jax.ShapeDtypeStruct(positions.shape, dtype),
+            jax.ShapeDtypeStruct(positions.shape, dtype),
             jax.ShapeDtypeStruct(positions.shape, dtype),
             jax.ShapeDtypeStruct((positions.shape[0],), dtype),
             jax.ShapeDtypeStruct(positions.shape, dtype),
             diag_aval,
         ),
         positions,
+        velocities,
         active,
         position,
         rotation,
@@ -495,6 +507,7 @@ def _boundary_update_one(
         has_side_effect=False,
         input_layouts=(
             _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_VEC,
@@ -511,13 +524,22 @@ def _boundary_update_one(
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
         ),
-        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
+        output_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+        ),
+        input_output_aliases={0: 0, 1: 1},
     )
 
 
 def _boundary_buffers(
     params: DFSPHParameters,
     positions: jax.Array,
+    velocities: jax.Array,
     active: jax.Array,
     boundary_positions: jax.Array,
     boundary_volumes: jax.Array,
@@ -528,8 +550,14 @@ def _boundary_buffers(
     *,
     dtype,
     diag_aval,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Computes the per-body boundary contact points/volumes/velocities.
+
+    Also returns the fluid positions/velocities, corrected for any particle
+    that tunneled through a boundary in one step (SPlisHSPlasH's "particle in
+    boundary" push-back-and-zero-velocity fallback). Bodies are visited in
+    order and each sees the previous body's correction, matching SPlisHSPlasH's
+    `for pid < nBoundaries` loop over the same fluid particle state.
 
     Returns stacked [B*N, .] buffers laid out body-major so the native solve can
     index body b, particle i at slot b*N + i. For the static (Akinci) path the
@@ -537,6 +565,8 @@ def _boundary_buffers(
     """
     if not params.use_bender_boundary:
         return (
+            positions,
+            velocities,
             boundary_positions,
             boundary_volumes,
             jnp.zeros(boundary_positions.shape, dtype=dtype),
@@ -548,9 +578,10 @@ def _boundary_buffers(
     velocities_list: list[jax.Array] = []
     diag_total = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
     for b, body in enumerate(bodies):
-        pos_b, vol_b, vel_b, diag_b = _boundary_update_one(
+        positions, velocities, pos_b, vol_b, vel_b, diag_b = _boundary_update_one(
             body,
             positions,
+            velocities,
             active,
             int(params.active_count),
             position=body_positions[b],
@@ -567,7 +598,7 @@ def _boundary_buffers(
     boundary_positions = jnp.concatenate(positions_list, axis=0)
     boundary_volumes = jnp.concatenate(volumes_list, axis=0)
     boundary_velocities = jnp.concatenate(velocities_list, axis=0)
-    return boundary_positions, boundary_volumes, boundary_velocities, diag_total
+    return positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, diag_total
 
 
 def _ffi_call(
@@ -646,9 +677,10 @@ def _integrate_rigid_bodies(
             # coupling uses), then push out along contact_point -> centre.
             half_extent = 0.5 * (jnp.asarray(body.box_max, dtype=dtype) - jnp.asarray(body.box_min, dtype=dtype))
             bounding_radius = jnp.linalg.norm(half_extent)
-            contact_pos, contact_vol, _, _ = _boundary_update_one(
+            _pos_out, _vel_out, contact_pos, contact_vol, _, _ = _boundary_update_one(
                 container,
                 rb.position[None, :],
+                jnp.zeros((1, 3), dtype=dtype),
                 single_active,
                 1,
                 position=body_positions[0],
@@ -714,9 +746,10 @@ def step(
     bool_aval = jax.ShapeDtypeStruct((n,), jnp.bool_)
     dt_aval = jax.ShapeDtypeStruct((), dtype)
     body_vec_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
-    boundary_positions, boundary_volumes, boundary_velocities, boundary_diag = _boundary_buffers(
+    positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_diag = _boundary_buffers(
         params,
         positions,
+        velocities,
         active,
         boundary_positions,
         boundary_volumes,
@@ -1101,6 +1134,7 @@ def make_density_function(params: DFSPHParameters):
 
     def fn(
         positions: jax.Array,
+        velocities: jax.Array,
         volumes: jax.Array,
         active: jax.Array,
         boundary_positions: jax.Array,
@@ -1113,9 +1147,10 @@ def make_density_function(params: DFSPHParameters):
         dtype = positions.dtype
         diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
         scal_aval = jax.ShapeDtypeStruct((n,), dtype)
-        boundary_positions_now, boundary_volumes_now, _, boundary_diag = _boundary_buffers(
+        positions, _velocities_now, boundary_positions_now, boundary_volumes_now, _, boundary_diag = _boundary_buffers(
             params,
             positions,
+            velocities,
             active,
             boundary_positions,
             boundary_volumes,

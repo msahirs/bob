@@ -38,10 +38,12 @@ def _query_boundary(body: Bender2019RuntimeData, fluid_positions: jax.Array):
     uses) for a single body against explicit fluid positions and rigid pose."""
     n = fluid_positions.shape[0]
     active = jnp.ones((n,), dtype=jnp.bool_)
+    velocities = jnp.zeros_like(fluid_positions)
     diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), fluid_positions.dtype)
-    boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
+    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
         body,
         fluid_positions,
+        velocities,
         active,
         n,
         position=body.rigid_body.position,

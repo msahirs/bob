@@ -1,0 +1,25 @@
+particles=508352 steps=3000 dt=0.001 sim_time=3.0s output_dir=outputs/dam_break_cube_full
+step     1/3000  t= 0.001s  cube=(0.820,0.550,0.550)  max_v=0.010  wall=   14.6s  eta=732.1min
+step    20/3000  t= 0.020s  cube=(0.820,0.548,0.550)  max_v=0.196  wall=   30.2s  eta= 74.9min
+step    40/3000  t= 0.040s  cube=(0.820,0.542,0.550)  max_v=0.392  wall=   45.8s  eta= 56.5min
+step    60/3000  t= 0.060s  cube=(0.820,0.532,0.550)  max_v=0.589  wall=   61.4s  eta= 50.1min
+step    80/3000  t= 0.080s  cube=(0.820,0.518,0.550)  max_v=0.785  wall=   77.3s  eta= 47.0min
+step   100/3000  t= 0.100s  cube=(0.820,0.500,0.550)  max_v=1.067  wall=   93.4s  eta= 45.1min
+step   120/3000  t= 0.120s  cube=(0.820,0.479,0.550)  max_v=2.353  wall=  110.8s  eta= 44.3min
+step   140/3000  t= 0.140s  cube=(0.820,0.453,0.550)  max_v=3.427  wall=  132.2s  eta= 45.0min
+step   160/3000  t= 0.160s  cube=(0.820,0.424,0.550)  max_v=5.423  wall=  157.2s  eta= 46.5min
+step   180/3000  t= 0.180s  cube=(0.820,0.390,0.550)  max_v=6.157  wall=  188.1s  eta= 49.1min
+step   200/3000  t= 0.200s  cube=(0.820,0.353,0.550)  max_v=6.716  wall=  230.1s  eta= 53.7min
+step   220/3000  t= 0.220s  cube=(0.820,0.312,0.550)  max_v=6.508  wall=  278.5s  eta= 58.7min
+step   240/3000  t= 0.240s  cube=(0.820,0.266,0.550)  max_v=6.679  wall=  338.5s  eta= 64.9min
+step   260/3000  t= 0.260s  cube=(0.820,0.217,0.550)  max_v=6.233  wall=  407.6s  eta= 71.6min
+step   280/3000  t= 0.280s  cube=(0.821,0.165,0.550)  max_v=7.168  wall=  487.6s  eta= 78.9min
+step   300/3000  t= 0.300s  cube=(0.834,0.136,0.550)  max_v=8.178  wall=  575.9s  eta= 86.4min
+step   320/3000  t= 0.320s  cube=(0.862,0.120,0.550)  max_v=11.092  wall=  673.6s  eta= 94.0min
+step   340/3000  t= 0.340s  cube=(0.904,0.116,0.550)  max_v=13.976  wall=  760.4s  eta= 99.2min
+step   360/3000  t= 0.360s  cube=(0.958,0.118,0.550)  max_v=14.241  wall=  832.2s  eta=101.7min
+step   380/3000  t= 0.380s  cube=(0.988,0.126,0.550)  max_v=16.900  wall=  903.9s  eta=103.9min
+step   400/3000  t= 0.400s  cube=(1.003,0.182,0.550)  max_v=17.835  wall=  976.7s  eta=105.8min
+step   420/3000  t= 0.420s  cube=(1.019,0.261,0.550)  max_v=24.134  wall= 1045.9s  eta=107.1min
+step   440/3000  t= 0.440s  cube=(1.031,0.340,0.551)  max_v=40.308  wall= 1114.5s  eta=108.1min
+step   460/3000  t= 0.460s  cube=(1.041,0.416,0.551)  max_v=40.175  wall= 1187.7s  eta=109.3min

@@ -1,0 +1,55 @@
+particles=212940 steps=1000 dt=0.002 sim_time=2.000s output_dir=outputs/dam_break_full
+step     1/1000  t= 0.002s  max_v=0.020  wall=   17.8s  eta=296.9min
+step    20/1000  t= 0.040s  max_v=0.392  wall=   25.6s  eta= 20.9min
+step    40/1000  t= 0.080s  max_v=0.785  wall=   34.1s  eta= 13.7min
+step    60/1000  t= 0.120s  max_v=2.475  wall=   44.8s  eta= 11.7min
+step    80/1000  t= 0.160s  max_v=6.196  wall=   57.3s  eta= 11.0min
+step   100/1000  t= 0.200s  max_v=6.603  wall=   76.1s  eta= 11.4min
+step   120/1000  t= 0.240s  max_v=7.108  wall=  104.6s  eta= 12.8min
+step   140/1000  t= 0.280s  max_v=6.647  wall=  137.5s  eta= 14.1min
+step   160/1000  t= 0.320s  max_v=6.306  wall=  174.0s  eta= 15.2min
+step   180/1000  t= 0.360s  max_v=13.339  wall=  209.9s  eta= 15.9min
+step   200/1000  t= 0.400s  max_v=12.953  wall=  247.7s  eta= 16.5min
+step   220/1000  t= 0.440s  max_v=10.506  wall=  284.5s  eta= 16.8min
+step   240/1000  t= 0.480s  max_v=7.482  wall=  321.3s  eta= 17.0min
+step   260/1000  t= 0.520s  max_v=6.457  wall=  354.7s  eta= 16.8min
+step   280/1000  t= 0.560s  max_v=7.268  wall=  386.4s  eta= 16.6min
+step   300/1000  t= 0.600s  max_v=9.219  wall=  418.2s  eta= 16.3min
+step   320/1000  t= 0.640s  max_v=8.545  wall=  448.3s  eta= 15.9min
+step   340/1000  t= 0.680s  max_v=8.616  wall=  476.6s  eta= 15.4min
+step   360/1000  t= 0.720s  max_v=7.989  wall=  506.5s  eta= 15.0min
+step   380/1000  t= 0.760s  max_v=6.796  wall=  536.1s  eta= 14.6min
+step   400/1000  t= 0.800s  max_v=6.355  wall=  563.7s  eta= 14.1min
+step   420/1000  t= 0.840s  max_v=5.871  wall=  591.1s  eta= 13.6min
+step   440/1000  t= 0.880s  max_v=5.553  wall=  619.3s  eta= 13.1min
+step   460/1000  t= 0.920s  max_v=5.239  wall=  647.1s  eta= 12.7min
+step   480/1000  t= 0.960s  max_v=5.106  wall=  676.8s  eta= 12.2min
+step   500/1000  t= 1.000s  max_v=5.281  wall=  708.5s  eta= 11.8min
+step   520/1000  t= 1.040s  max_v=5.045  wall=  742.7s  eta= 11.4min
+step   540/1000  t= 1.080s  max_v=4.813  wall=  778.5s  eta= 11.1min
+step   560/1000  t= 1.120s  max_v=4.923  wall=  815.8s  eta= 10.7min
+step   580/1000  t= 1.160s  max_v=4.839  wall=  857.1s  eta= 10.3min
+step   600/1000  t= 1.200s  max_v=4.713  wall=  898.3s  eta= 10.0min
+step   620/1000  t= 1.240s  max_v=4.106  wall=  935.8s  eta=  9.6min
+step   640/1000  t= 1.280s  max_v=4.281  wall=  969.4s  eta=  9.1min
+step   660/1000  t= 1.320s  max_v=8.380  wall= 1003.8s  eta=  8.6min
+step   680/1000  t= 1.360s  max_v=7.106  wall= 1040.9s  eta=  8.2min
+step   700/1000  t= 1.400s  max_v=6.800  wall= 1081.9s  eta=  7.7min
+step   720/1000  t= 1.440s  max_v=6.558  wall= 1120.7s  eta=  7.3min
+step   740/1000  t= 1.480s  max_v=5.791  wall= 1159.4s  eta=  6.8min
+step   760/1000  t= 1.520s  max_v=5.616  wall= 1199.7s  eta=  6.3min
+step   780/1000  t= 1.560s  max_v=3.553  wall= 1239.7s  eta=  5.8min
+step   800/1000  t= 1.600s  max_v=3.402  wall= 1275.4s  eta=  5.3min
+step   820/1000  t= 1.640s  max_v=3.298  wall= 1314.6s  eta=  4.8min
+step   840/1000  t= 1.680s  max_v=3.150  wall= 1352.8s  eta=  4.3min
+step   860/1000  t= 1.720s  max_v=3.218  wall= 1387.1s  eta=  3.8min
+step   880/1000  t= 1.760s  max_v=3.320  wall= 1421.4s  eta=  3.2min
+step   900/1000  t= 1.800s  max_v=3.352  wall= 1455.7s  eta=  2.7min
+step   920/1000  t= 1.840s  max_v=3.464  wall= 1491.2s  eta=  2.2min
+step   940/1000  t= 1.880s  max_v=3.520  wall= 1527.8s  eta=  1.6min
+step   960/1000  t= 1.920s  max_v=5.334  wall= 1567.5s  eta=  1.1min
+step   980/1000  t= 1.960s  max_v=3.934  wall= 1671.6s  eta=  0.6min
+step  1000/1000  t= 2.000s  max_v=3.772  wall= 1735.6s  eta=  0.0min
+
+=== done: 1000 steps, 28.9 min wall time ===
+wrote 1000 snapshots + config.json to outputs/dam_break_full

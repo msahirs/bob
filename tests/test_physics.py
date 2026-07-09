@@ -521,9 +521,10 @@ class TestBenderBoundaryXj:
     def _query_container(self, solver: DFSPH):
         container = solver._bender_bodies()[0]
         diag_aval = jax.ShapeDtypeStruct((32,), solver.dtype)
-        boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
+        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
             container,
             solver._positions,
+            solver._velocities,
             solver._active_mask,
             int(solver._params.active_count),
             position=solver._body_positions[0],

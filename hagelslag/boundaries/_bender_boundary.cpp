@@ -142,56 +142,103 @@ inline void BoundaryPointVelocity(const BenderBoundaryView& b, const Real* x, Re
 
 void ComputeBenderBoundaryState(
     const Real* positions,
+    const Real* velocities,
     const bool* active,
     int64_t capacity,
     int64_t active_count,
     const BenderBoundaryView& boundary,
+    Real* positions_out,
+    Real* velocities_out,
     Real* boundary_positions,
     Real* boundary_volumes,
     Real* boundary_velocities,
     Real* diagnostics) {
   const int64_t n = std::min<int64_t>(capacity, active_count);
   int64_t active_boundary_count = 0;
+  int64_t tunneled_count = 0;
   const double t0 = omp_get_wtime();
-  #pragma omp parallel for reduction(+:active_boundary_count) schedule(static)
+  #pragma omp parallel for reduction(+:active_boundary_count,tunneled_count) schedule(static)
   for (int64_t i = 0; i < n; ++i) {
+    // Copy through unless corrected below (positions_out may alias positions).
+    Real xi[3] = {positions[3 * i + 0], positions[3 * i + 1], positions[3 * i + 2]};
+    Real vi[3] = {velocities[3 * i + 0], velocities[3 * i + 1], velocities[3 * i + 2]};
     boundary_volumes[i] = Real{0};
-    boundary_positions[3 * i + 0] = positions[3 * i + 0];
-    boundary_positions[3 * i + 1] = positions[3 * i + 1];
-    boundary_positions[3 * i + 2] = positions[3 * i + 2];
+    boundary_positions[3 * i + 0] = xi[0];
+    boundary_positions[3 * i + 1] = xi[1];
+    boundary_positions[3 * i + 2] = xi[2];
     boundary_velocities[3 * i + 0] = Real{0};
     boundary_velocities[3 * i + 1] = Real{0};
     boundary_velocities[3 * i + 2] = Real{0};
-    if (!active[i]) continue;
-    Real local[3];
-    WorldToLocal(boundary, positions + 3 * i, local);
-    int cell_id = -1;
-    Real xi[3] = {Real{0}, Real{0}, Real{0}};
-    if (!CellCoordinates(boundary, local, cell_id, xi)) continue;
-    // The volume map's signed-distance field already encodes solid_inside
-    // (BoxVolumeMap negates raw phi at construction), so the sign must not be
-    // flipped again here. A positive distance is the fluid side for both a
-    // container (solid_inside=false) and a solid body (solid_inside=true).
-    const Real dist = QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, xi);
-    Real grad_local[3] = {Real{0}, Real{0}, Real{0}};
-    QueryFieldGradientAtCell(boundary, boundary.signed_distance_nodes, cell_id, xi, grad_local);
-    if (dist > Real{0} && dist < boundary.support_radius) {
-      const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, xi);
-      Real normal[3];
-      RotateVectorToWorld(boundary, grad_local, normal);
-      const Real normal_len = std::sqrt(Dot3(normal, normal));
-      if (volume <= Real{0} || !std::isfinite(static_cast<double>(volume)) || normal_len <= Real{1.0e-9}) continue;
-      normal[0] /= normal_len;
-      normal[1] /= normal_len;
-      normal[2] /= normal_len;
-      const Real d = std::max(dist + Real{0.5} * boundary.particle_radius, Real{2} * boundary.particle_radius);
-      boundary_positions[3 * i + 0] = positions[3 * i + 0] - d * normal[0];
-      boundary_positions[3 * i + 1] = positions[3 * i + 1] - d * normal[1];
-      boundary_positions[3 * i + 2] = positions[3 * i + 2] - d * normal[2];
-      BoundaryPointVelocity(boundary, boundary_positions + 3 * i, boundary_velocities + 3 * i);
-      boundary_volumes[i] = volume;
-      active_boundary_count += 1;
+    if (active[i]) {
+      Real local[3];
+      WorldToLocal(boundary, xi, local);
+      int cell_id = -1;
+      Real cell_xi[3] = {Real{0}, Real{0}, Real{0}};
+      const bool in_map = CellCoordinates(boundary, local, cell_id, cell_xi);
+      if (in_map) {
+        // The volume map's signed-distance field already encodes solid_inside
+        // (BoxVolumeMap negates raw phi at construction), so the sign must not
+        // be flipped again here. A positive distance is the fluid side for
+        // both a container (solid_inside=false) and a solid body
+        // (solid_inside=true).
+        const Real dist = QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi);
+        Real grad_local[3] = {Real{0}, Real{0}, Real{0}};
+        QueryFieldGradientAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi, grad_local);
+        if (dist > Real{0} && dist < boundary.support_radius) {
+          const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
+          Real normal[3];
+          RotateVectorToWorld(boundary, grad_local, normal);
+          const Real normal_len = std::sqrt(Dot3(normal, normal));
+          if (volume > Real{0} && std::isfinite(static_cast<double>(volume)) && normal_len > Real{1.0e-9}) {
+            normal[0] /= normal_len;
+            normal[1] /= normal_len;
+            normal[2] /= normal_len;
+            const Real d = std::max(dist + Real{0.5} * boundary.particle_radius, Real{2} * boundary.particle_radius);
+            boundary_positions[3 * i + 0] = xi[0] - d * normal[0];
+            boundary_positions[3 * i + 1] = xi[1] - d * normal[1];
+            boundary_positions[3 * i + 2] = xi[2] - d * normal[2];
+            BoundaryPointVelocity(boundary, boundary_positions + 3 * i, boundary_velocities + 3 * i);
+            boundary_volumes[i] = volume;
+            active_boundary_count += 1;
+          }
+        } else if (dist <= Real{0}) {
+          // Particle has tunneled through the boundary in one step (typically
+          // a high-velocity splash particle moving farther than the contact
+          // band in a single dt). Push it back toward the surface in small
+          // steps and kill its velocity -- exactly SPlisHSPlasH's "particle in
+          // boundary" fallback in TimeStep::computeVolumeAndBoundaryX:
+          //   delta = min(2*particleRadius - dist, 0.1*particleRadius)
+          //   position += delta * normal;  velocity = 0
+          Real normal[3];
+          RotateVectorToWorld(boundary, grad_local, normal);
+          const Real normal_len = std::sqrt(Dot3(normal, normal));
+          if (normal_len > Real{1.0e-5}) {
+            normal[0] /= normal_len;
+            normal[1] /= normal_len;
+            normal[2] /= normal_len;
+            Real delta = Real{2} * boundary.particle_radius - dist;
+            delta = std::min(delta, Real{0.1} * boundary.particle_radius);
+            xi[0] += delta * normal[0];
+            xi[1] += delta * normal[1];
+            xi[2] += delta * normal[2];
+          }
+          vi[0] = vi[1] = vi[2] = Real{0};
+          boundary_volumes[i] = Real{0};
+          tunneled_count += 1;
+        }
+      }
+      // If the particle is entirely outside the volume map's grid extent
+      // (!in_map), SPlisHSPlasH's dist stays at numeric_limits::max() and no
+      // correction is applied (their comment: "if dist is
+      // numeric_limits<double>::max(), then the particle is not close to the
+      // current boundary"). Match that: do nothing here too.
     }
+    positions_out[3 * i + 0] = xi[0];
+    positions_out[3 * i + 1] = xi[1];
+    positions_out[3 * i + 2] = xi[2];
+    velocities_out[3 * i + 0] = vi[0];
+    velocities_out[3 * i + 1] = vi[1];
+    velocities_out[3 * i + 2] = vi[2];
   }
   for (int64_t i = n; i < capacity; ++i) {
     boundary_volumes[i] = Real{0};
@@ -201,9 +248,16 @@ void ComputeBenderBoundaryState(
     boundary_velocities[3 * i + 0] = Real{0};
     boundary_velocities[3 * i + 1] = Real{0};
     boundary_velocities[3 * i + 2] = Real{0};
+    positions_out[3 * i + 0] = positions[3 * i + 0];
+    positions_out[3 * i + 1] = positions[3 * i + 1];
+    positions_out[3 * i + 2] = positions[3 * i + 2];
+    velocities_out[3 * i + 0] = velocities[3 * i + 0];
+    velocities_out[3 * i + 1] = velocities[3 * i + 1];
+    velocities_out[3 * i + 2] = velocities[3 * i + 2];
   }
   diagnostics[21] = static_cast<Real>(omp_get_wtime() - t0);
   diagnostics[22] = static_cast<Real>(active_boundary_count);
+  diagnostics[23] = static_cast<Real>(tunneled_count);
 }
 
 }  // namespace hagelslag

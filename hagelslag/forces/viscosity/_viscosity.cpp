@@ -1,5 +1,7 @@
 #include "hagelslag/forces/viscosity/_viscosity.h"
 
+#include <cmath>
+
 #include "hagelslag/solvers/dfsph/_kernels.h"
 #include "hagelslag/solvers/dfsph/_neighbor_iteration.h"
 
@@ -15,6 +17,29 @@
 
 namespace hagelslag {
 namespace {
+
+// Two orthonormal tangent vectors spanning the plane normal to `n` (unit).
+// Mirrors SPlisHSPlasH MathFunctions::getOrthogonalVectors.
+inline void OrthogonalVectors(const Real* n, Real* x, Real* y) {
+  Real v[3] = {Real{1}, Real{0}, Real{0}};
+  if (std::fabs(v[0] * n[0] + v[1] * n[1] + v[2] * n[2]) > Real{0.999}) {
+    v[0] = Real{0}; v[1] = Real{1}; v[2] = Real{0};
+  }
+  // x = n x v
+  x[0] = n[1] * v[2] - n[2] * v[1];
+  x[1] = n[2] * v[0] - n[0] * v[2];
+  x[2] = n[0] * v[1] - n[1] * v[0];
+  // y = n x x
+  y[0] = n[1] * x[2] - n[2] * x[1];
+  y[1] = n[2] * x[0] - n[0] * x[2];
+  y[2] = n[0] * x[1] - n[1] * x[0];
+  const Real xl = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
+  const Real yl = std::sqrt(y[0] * y[0] + y[1] * y[1] + y[2] * y[2]);
+  const Real xi = xl > Real{0} ? Real{1} / xl : Real{0};
+  const Real yi = yl > Real{0} ? Real{1} / yl : Real{0};
+  x[0] *= xi; x[1] *= xi; x[2] *= xi;
+  y[0] *= yi; y[1] *= yi; y[2] *= yi;
+}
 
 // Standard XSPH artificial viscosity (SPlisHSPlasH Viscosity_Standard): adds a
 // velocity-difference-projected force over fluid and boundary neighbors. accel
@@ -50,26 +75,58 @@ void ApplyStandardViscosity(
       ay += coeff * grad[1];
       az += coeff * grad[2];
     }
-    ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
-        Real dx[3], grad[3];
-        BoundaryDisplacement(fluid, i, j, dx);
-        CubicKernelGrad(dx, fluid.support_radius, grad);
-        const Real dist2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
-        const Real bv[3] = {
-            fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 0] : Real{0},
-            fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 1] : Real{0},
-            fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 2] : Real{0},
-        };
-        const Real projected =
-            (fluid.velocities[3 * i + 0] - bv[0]) * dx[0] +
-            (fluid.velocities[3 * i + 1] - bv[1]) * dx[1] +
-            (fluid.velocities[3 * i + 2] - bv[2]) * dx[2];
-        const Real coeff = (Real{10.0} * config.boundary_viscosity * fluid.density0 * fluid.boundary_volumes[j] * projected) /
-            ((fluid.densities[i] + Real{1.0e-9}) * (dist2 + Real{0.01} * h2));
-        ax += coeff * grad[0];
-        ay += coeff * grad[1];
-        az += coeff * grad[2];
-    });
+    if (config.boundary_viscosity != Real{0}) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
+          // No-slip via tangential spreading (SPlisHSPlasH Viscosity_Standard,
+          // volume-map branch): the boundary volume Vj is split into 4 virtual
+          // samples placed in the tangent plane at the contact xj, so the viscous
+          // force resists sliding (tangential) motion, not just normal approach.
+          const Real xi[3] = {fluid.positions[3 * i + 0], fluid.positions[3 * i + 1], fluid.positions[3 * i + 2]};
+          const Real xj[3] = {
+              fluid.boundary_positions[3 * j + 0],
+              fluid.boundary_positions[3 * j + 1],
+              fluid.boundary_positions[3 * j + 2],
+          };
+          Real normal[3] = {xj[0] - xi[0], xj[1] - xi[1], xj[2] - xi[2]};  // -(xi-xj)
+          const Real nl = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+          if (nl <= Real{0.0001}) return;
+          normal[0] /= nl; normal[1] /= nl; normal[2] /= nl;
+          Real t1[3], t2[3];
+          OrthogonalVectors(normal, t1, t2);
+          const Real dist = (Real{1.0} - nl / fluid.support_radius) * fluid.support_radius;
+          // Boundary point velocity (velocity at xj; reused for all 4 samples --
+          // exact for static walls, ~exact for slowly moving bodies).
+          const Real bv[3] = {
+              fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 0] : Real{0},
+              fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 1] : Real{0},
+              fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 2] : Real{0},
+          };
+          const Real vol = Real{0.25} * fluid.boundary_volumes[j];  // quarter volume per sample
+          const Real signs[4] = {-1, 1, -1, 1};
+          const Real* tangent[4] = {t1, t1, t2, t2};
+          for (int s = 0; s < 4; ++s) {
+            const Real* t = tangent[s];
+            const Real sgn = signs[s];
+            // sample xk = xj +/- t*dist; xixk = xi - xk.
+            Real xixk[3] = {
+                xi[0] - (xj[0] + sgn * dist * t[0]),
+                xi[1] - (xj[1] + sgn * dist * t[1]),
+                xi[2] - (xj[2] + sgn * dist * t[2]),
+            };
+            Real grad[3];
+            CubicKernelGrad(xixk, fluid.support_radius, grad);
+            const Real r2 = xixk[0] * xixk[0] + xixk[1] * xixk[1] + xixk[2] * xixk[2];
+            const Real projected =
+                (fluid.velocities[3 * i + 0] - bv[0]) * xixk[0] +
+                (fluid.velocities[3 * i + 1] - bv[1]) * xixk[1] +
+                (fluid.velocities[3 * i + 2] - bv[2]) * xixk[2];
+            const Real coeff = (Real{10.0} * config.boundary_viscosity * vol * projected) / (r2 + Real{0.01} * h2);
+            ax += coeff * grad[0];
+            ay += coeff * grad[1];
+            az += coeff * grad[2];
+          }
+      });
+    }
     accel[3 * i + 0] += ax;
     accel[3 * i + 1] += ay;
     accel[3 * i + 2] += az;
