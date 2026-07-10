@@ -84,6 +84,15 @@ class FluidFrame:
     positions: np.ndarray
     velocities: np.ndarray
     densities: np.ndarray
+    pressure: np.ndarray | None = None
+
+
+def _load_pressure(data) -> np.ndarray | None:
+    # Older snapshots (saved before pressure was recorded) have no "pressure"
+    # key -- treat that as absent rather than an error.
+    if "pressure" not in data:
+        return None
+    return data["pressure"].astype(np.float32)
 
 
 def load_frames(input_dir: Path, stride: int, max_frames: int) -> list[FluidFrame]:
@@ -97,13 +106,15 @@ def load_frames(input_dir: Path, stride: int, max_frames: int) -> list[FluidFram
     frames: list[FluidFrame] = []
     for path in snapshot_paths:
         with np.load(path) as data:
+            positions = data["positions"].astype(np.float32)
             frames.append(
                 FluidFrame(
                     step=int(data["step"]),
                     time=float(data["time"]),
-                    positions=data["positions"].astype(np.float32),
+                    positions=positions,
                     velocities=data["velocities"].astype(np.float32),
                     densities=data["densities"].astype(np.float32),
+                    pressure=_load_pressure(data),
                 )
             )
     return frames
@@ -114,12 +125,14 @@ def load_frame_by_step(input_dir: Path, step: int) -> FluidFrame:
     if not path.exists():
         raise FileNotFoundError(f"Snapshot not found: {path}")
     with np.load(path) as data:
+        positions = data["positions"].astype(np.float32)
         return FluidFrame(
             step=int(data["step"]),
             time=float(data["time"]),
-            positions=data["positions"].astype(np.float32),
+            positions=positions,
             velocities=data["velocities"].astype(np.float32),
             densities=data["densities"].astype(np.float32),
+            pressure=_load_pressure(data),
         )
 
 
@@ -130,13 +143,15 @@ def load_frames_until_step(input_dir: Path, step: int) -> list[FluidFrame]:
     frames: list[FluidFrame] = []
     for path in snapshot_paths:
         with np.load(path) as data:
+            positions = data["positions"].astype(np.float32)
             frames.append(
                 FluidFrame(
                     step=int(data["step"]),
                     time=float(data["time"]),
-                    positions=data["positions"].astype(np.float32),
+                    positions=positions,
                     velocities=data["velocities"].astype(np.float32),
                     densities=data["densities"].astype(np.float32),
+                    pressure=_load_pressure(data),
                 )
             )
     if frames[-1].step != step:

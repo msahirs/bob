@@ -31,17 +31,13 @@ class JaxExecution:
     """
 
     device: jax.Device
-    device_count: int = 1
 
     @classmethod
     def create(cls) -> "JaxExecution":
         devices = jax.devices("cpu")
         if not devices:
             devices = jax.devices()
-        return cls(device=devices[0], device_count=1)
+        return cls(device=devices[0])
 
     def put_particles(self, value):
-        return jax.device_put(value, self.device)
-
-    def put_replicated(self, value):
         return jax.device_put(value, self.device)

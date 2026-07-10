@@ -521,7 +521,7 @@ class TestBenderBoundaryXj:
     def _query_container(self, solver: DFSPH):
         container = solver._bender_bodies()[0]
         diag_aval = jax.ShapeDtypeStruct((32,), solver.dtype)
-        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
+        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_one(
             container,
             solver._positions,
             solver._velocities,
@@ -643,3 +643,176 @@ class TestMultiStepStability:
         assert ke < ke_ceiling, (
             f"[Bender] KE exploded: {ke:.4e} > ceiling {ke_ceiling:.4e}"
         )
+
+
+def _cube_rotation_angle_deg(rotation: np.ndarray) -> float:
+    """Angle (deg) of a 3x3 rotation matrix away from the identity."""
+    cos_angle = np.clip((np.trace(rotation) - 1.0) / 2.0, -1.0, 1.0)
+    return float(np.degrees(np.arccos(cos_angle)))
+
+
+class TestRigidBodyContactSolver:
+    """The native Gauss-Seidel no-slip contact solver + box-face container
+    contact solver (hagelslag/boundaries/_rigid_contact_solver.cpp and
+    time_step_dfsph._resolve_static_bender_surface_contacts) must keep a
+    dynamic floating cube's rotation physically bounded and symmetric, WITHOUT
+    requiring an artificially small dt. These encode the control experiments
+    that diagnosed (and now guard against) the coarse-dt explicit-integration
+    spin instability that a single-shot explicit-Euler coupling exhibited."""
+
+    def test_symmetric_drop_no_spurious_rotation(self):
+        # A cube dropped dead-centre into a symmetric fluid pool has zero net
+        # torque by symmetry; the solver must not manufacture any spin.
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(1.0, 1.0, 1.0),
+            fluid_min=(0.05, 0.05, 0.05),
+            fluid_max=(0.95, 0.3, 0.95),
+            fluid_counts=(18, 5, 18),
+            boundary_method="bender2019",
+            dt=0.001,
+            cfl_min_time_step_size=0.001,
+            cfl_max_time_step_size=0.001,
+            rigid_cubes=({"center": (0.5, 0.40, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+        )
+        solver = DFSPH(cfg)
+        max_angle = 0.0
+        for _ in range(200):
+            solver.step()
+            max_angle = max(max_angle, _cube_rotation_angle_deg(np.asarray(solver._body_rotations[1])))
+        assert max_angle < 1.0, f"symmetric drop produced spurious rotation: {max_angle:.3f} deg"
+
+    def test_coarse_dt_spin_bounded(self):
+        # Asymmetric wave impact at a COARSE dt=0.01. The pre-fix single-shot
+        # explicit coupling spun the cube geometrically (100 -> 1286 deg/s and
+        # still climbing, unbounded). The iterated contact solver must keep the
+        # spin BOUNDED and NON-DIVERGING. The true anti-runaway signal is that
+        # the spin rate does not keep growing step over step: we compare the
+        # peak rate in the first half of the impact window to the second half.
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(2.0, 1.0, 1.0),
+            fluid_min=(0.05, 0.05, 0.05),
+            fluid_max=(0.55, 0.5, 0.95),
+            fluid_counts=(30, 27, 51),
+            boundary_method="bender2019",
+            dt=0.01,
+            cfl_min_time_step_size=0.01,
+            cfl_max_time_step_size=0.01,
+            bender_constraint_tolerance=1.0e-6,
+            bender_constraint_max_iterations=20,
+            rigid_cubes=({"center": (1.0, 0.075, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+        )
+        solver = DFSPH(cfg)
+        prev = None
+        rates = []
+        max_iterations_seen = 0.0
+        for _ in range(120):
+            solver.step()
+            max_iterations_seen = max(
+                max_iterations_seen, solver.last_step_stats["native_noslip_iterations"]
+            )
+            rot = np.asarray(solver._body_rotations[1])
+            if prev is not None:
+                rel = rot @ prev.T
+                rates.append(_cube_rotation_angle_deg(rel) / cfg.dt)
+            prev = rot
+        rates = np.asarray(rates)
+        # (1) Bounded well below the pre-fix runaway (which exceeded 1000 deg/s
+        #     and kept climbing).
+        assert rates.max() < 800.0, f"coarse-dt spin not bounded: {rates.max():.1f} deg/s"
+        # (2) Not diverging: the last quarter's peak must not exceed the first
+        #     post-impact quarter's peak (a runaway would grow monotonically).
+        q = len(rates) // 4
+        assert rates[-q:].max() <= rates[q : 2 * q].max() * 1.5 + 50.0, (
+            f"spin appears to be diverging: early peak {rates[q:2*q].max():.1f} -> "
+            f"late peak {rates[-q:].max():.1f} deg/s"
+        )
+        # (3) The no-slip solve actually converged within the iteration cap
+        #     (did not silently max out every step).
+        assert max_iterations_seen < 20, (
+            f"no-slip solve hit the iteration cap ({max_iterations_seen:.0f}); not converging"
+        )
+
+    def test_cube_does_not_penetrate_floor(self):
+        # The box-face container contact solver must keep the cube above the
+        # floor (centre y >= half-extent, within a small tolerance).
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(2.0, 1.0, 1.0),
+            fluid_min=(0.05, 0.05, 0.05),
+            fluid_max=(0.55, 0.5, 0.95),
+            fluid_counts=(24, 22, 40),
+            boundary_method="bender2019",
+            dt=0.01,
+            cfl_min_time_step_size=0.01,
+            cfl_max_time_step_size=0.01,
+            rigid_cubes=({"center": (1.0, 0.075, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+        )
+        solver = DFSPH(cfg)
+        half = 0.075
+        min_y = 1e9
+        for _ in range(80):
+            solver.step()
+            min_y = min(min_y, float(np.asarray(solver.rigid_body_positions[1])[1]))
+        assert min_y > half - 0.02, f"cube penetrated floor: centre y={min_y:.4f} < {half}"
+
+    def test_no_slip_conserves_linear_momentum(self):
+        # With zero external force/torque and zero gravity, the no-slip solver
+        # only exchanges equal/opposite impulses between fluid and rigid body,
+        # so total linear momentum (fluid + cube) must be conserved exactly
+        # (to float precision). This is the core correctness guarantee of the
+        # momentum-conserving contact coupling.
+        import jax
+        import jax.numpy as jnp
+        from hagelslag.solvers.dfsph import time_step_dfsph as tsm
+
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(1.0, 1.0, 1.0),
+            fluid_min=(0.05, 0.05, 0.05),
+            fluid_max=(0.95, 0.8, 0.95),
+            fluid_counts=(18, 14, 18),
+            boundary_method="bender2019",
+            density0=1000.0,
+            dt=0.002,
+            cfl_min_time_step_size=0.002,
+            cfl_max_time_step_size=0.002,
+            gravity=(0.0, 0.0, 0.0),
+            rigid_cubes=({"center": (0.5, 0.4, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+        )
+        solver = DFSPH(cfg)
+        params = solver._params
+        m_fluid = float(solver.config.particle_mass)
+        rb_mass = float(solver._bender_bodies()[1].rigid_body.mass)
+        n = solver.positions.shape[0]
+
+        rng = np.random.RandomState(0)
+        fluid_vel = jnp.asarray((rng.randn(n, 3) * 0.1).astype(np.float32))
+        body_vel = solver._body_velocities.at[1].set(jnp.asarray([0.3, 0.1, -0.2], dtype=jnp.float32))
+        body_angvel = solver._body_angular_velocities.at[1].set(
+            jnp.asarray([0.5, -0.3, 0.4], dtype=jnp.float32)
+        )
+        body_force = jnp.zeros_like(solver._body_velocities)  # isolate the no-slip exchange
+        body_torque = jnp.zeros_like(solver._body_angular_velocities)
+        diag_aval = jax.ShapeDtypeStruct((32,), jnp.float32)
+
+        _pos, _vel2, bpos, bvol, _bvel, bnorm, _bdiag = tsm._boundary_buffers(
+            params, solver._positions, fluid_vel, solver._active_mask,
+            solver.boundary_positions, solver.boundary_volumes,
+            solver._body_positions, solver._body_rotations, body_vel, body_angvel,
+            dtype=jnp.float32, diag_aval=diag_aval,
+        )
+        v_out, bv_out, _bw_out, _diag = tsm._solve_rigid_contacts(
+            params, fluid_vel, solver._active_mask, bpos, bnorm, bvol,
+            solver._body_positions, solver._body_rotations, body_vel, body_angvel,
+            body_force, body_torque, jnp.asarray(cfg.dt, dtype=jnp.float32),
+            dtype=jnp.float32, diag_aval=diag_aval,
+        )
+        v_out = np.asarray(v_out)
+        dp_fluid = m_fluid * (v_out.sum(0) - np.asarray(fluid_vel).sum(0))
+        dp_cube = rb_mass * (np.asarray(bv_out)[1] - np.asarray(body_vel[1]))
+        total_dp = np.linalg.norm(dp_fluid + dp_cube)
+        # There IS real exchange (both sides move), and it cancels to ~0.
+        assert np.linalg.norm(dp_cube) > 1e-3, "test did not exercise real momentum exchange"
+        assert total_dp < 1e-4, f"no-slip solver did not conserve linear momentum: |drift|={total_dp:.2e}"

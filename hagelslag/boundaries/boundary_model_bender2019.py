@@ -82,6 +82,24 @@ def _cached_box_volume_map(
     return volume_map.clone_with_fresh_query_buffers()
 
 
+def volume_map_surface_samples(volume_map: BoxVolumeMap, dtype: jnp.dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
+    """Zero-isosurface sample points (local frame) and their contact weights,
+    computed once from the volume-map node grid: project each node onto the
+    surface along its SDF normal, weighting nodes near the surface most. Used by
+    the rigid-vs-static-container face-contact solver (restored from the pre-C++
+    bender2019.py)."""
+    grid = volume_map.m_map
+    node_positions = jnp.asarray(grid.m_node_positions, dtype=dtype)
+    signed_distance, normal = volume_map.signed_distance_and_normal(node_positions)
+    signed_distance = jnp.asarray(signed_distance, dtype=dtype)
+    normal = jnp.asarray(normal, dtype=dtype)
+    surface_points = node_positions - signed_distance[:, None] * normal
+    band = jnp.asarray(jnp.max(grid.m_cell_size), dtype=dtype)
+    cell_volume = jnp.asarray(jnp.prod(grid.m_cell_size), dtype=dtype)
+    shell_weight = jnp.maximum(1.0 - jnp.abs(signed_distance) / jnp.maximum(band, 1.0e-12), 0.0)
+    return surface_points, shell_weight * cell_volume / jnp.maximum(band, 1.0e-12)
+
+
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, slots=True)
 class Bender2019RuntimeData:
@@ -96,6 +114,11 @@ class Bender2019RuntimeData:
     map_cells: jnp.ndarray
     signed_distance_nodes: jnp.ndarray
     boundary_volume_nodes: jnp.ndarray
+    # Surface sample points (local frame) on the body's zero-isosurface and
+    # their per-sample weights, precomputed once from the volume-map node grid.
+    # Used by the rigid-vs-static-container face-contact solver.
+    surface_local_points: jnp.ndarray
+    surface_weights: jnp.ndarray
     support_radius: float
     particle_radius: float
     map_thickness: float
@@ -118,6 +141,8 @@ class Bender2019RuntimeData:
                 self.map_cells,
                 self.signed_distance_nodes,
                 self.boundary_volume_nodes,
+                self.surface_local_points,
+                self.surface_weights,
             ),
             (self.support_radius, self.particle_radius, self.map_thickness, self.solid_inside, self.closed_faces),
         )
@@ -129,6 +154,13 @@ class Bender2019RuntimeData:
         children: tuple[jnp.ndarray, ...],
     ) -> "Bender2019RuntimeData":
         return cls(*children, *aux_data)
+
+    def with_rigid_body(self, rigid_body: RigidBodyState) -> "Bender2019RuntimeData":
+        """Returns a copy with the rigid body pose replaced (all volume-map /
+        surface-sample fields shared)."""
+        from dataclasses import replace
+
+        return replace(self, rigid_body=rigid_body)
 
     @classmethod
     def from_boundary_model(
@@ -160,6 +192,7 @@ class Bender2019RuntimeData:
         dtype: jnp.dtype,
     ) -> "Bender2019RuntimeData":
         grid = volume_map.m_map
+        surface_local_points, surface_weights = volume_map_surface_samples(volume_map, dtype)
         return cls(
             rigid_body=rigid_body,
             box_min=jnp.asarray(volume_map.box_min, dtype=dtype),
@@ -172,6 +205,8 @@ class Bender2019RuntimeData:
             map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
             signed_distance_nodes=jnp.asarray(grid.m_nodes[volume_map.m_signed_distance_field_id], dtype=dtype),
             boundary_volume_nodes=jnp.asarray(grid.m_nodes[volume_map.m_boundary_volume_field_id], dtype=dtype),
+            surface_local_points=surface_local_points,
+            surface_weights=surface_weights,
             support_radius=float(volume_map.support_radius),
             particle_radius=float(volume_map.particle_radius),
             map_thickness=float(volume_map.map_thickness),

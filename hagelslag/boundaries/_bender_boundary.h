@@ -47,6 +47,7 @@ void ComputeBenderBoundaryState(
     Real* boundary_positions,
     Real* boundary_volumes,
     Real* boundary_velocities,
+    Real* boundary_normals,
     Real* diagnostics);
 
 }  // namespace hagelslag

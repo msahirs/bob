@@ -16,8 +16,8 @@ from ...boundaries.boundary_model_bender2019 import (
     bender_bodies,
     build_bender_boundary_set,
 )
-from ...boundaries.jax_interface import BoundaryParticleData
-from ...boundaries.rigid_body import RigidBodyState, resolve_containment_from_sdf, stack_kinematics
+from ...boundaries.rigid_body import RigidBodyState, stack_kinematics
+from ...boundaries.volume_map import box_signed_distance_and_normal, open_box_signed_distance_and_normal
 from ...forces.viscosity import create_viscosity
 from ...search.compact_nsearch import register_ffi_targets, target_name
 from ...geometry.fluid_block import make_fluid_block
@@ -79,8 +79,8 @@ class DFSPH:
         else:
             boundary_positions = jnp.zeros((capacity, 3), dtype=self.dtype)
             boundary_volumes = jnp.zeros((capacity,), dtype=self.dtype)
-        self.boundary_positions = self.execution.put_replicated(boundary_positions)
-        self.boundary_volumes = self.execution.put_replicated(boundary_volumes)
+        self.boundary_positions = self.execution.put_particles(boundary_positions)
+        self.boundary_volumes = self.execution.put_particles(boundary_volumes)
         self.neighbor_search = create_neighbor_search(self.config)
         self.grid = self.neighbor_search.grid
 
@@ -91,12 +91,6 @@ class DFSPH:
         self._params = DFSPHParameters(
             neighbor_search=self.neighbor_search,
             bender=self._bender_data,
-            boundary_particles=BoundaryParticleData(
-                positions=self.boundary_positions,
-                volumes=self.boundary_volumes,
-                table=None,
-                has_particles=int(self.boundary_positions.shape[0]) > 0,
-            ),
             particle_count=self.particle_capacity,
             dtype=self.dtype,
             density0=float(self.config.density0),
@@ -136,7 +130,6 @@ class DFSPH:
         )
         self._step_fn = make_step_function(
             self._params,
-            self.execution,
             sort_interval=int(self.config.steps_per_z_sort),
         )
         self._density_fn = make_density_function(self._params)
@@ -217,6 +210,19 @@ class DFSPH:
     @densities.setter
     def densities(self, value: jax.Array) -> None:
         self._densities = self.execution.put_particles(self._pad_particle_array(value, fill_value=self.config.density0))
+
+    @property
+    def pressure(self) -> jax.Array:
+        """Per-particle physical pressure (Pa) from the constant-density solve.
+
+        The solver's carried state (simulation_data.pressure_rho2) is DFSPH's
+        internal p/rho^2 variable -- SPlisHSPlasH exports this same quantity
+        unconverted (labeled "p / rho^2"), since it never needs raw Pa
+        internally. Multiplying by rho^2 recovers actual pressure.
+        """
+        pressure_rho2 = self._trim_particles(self.simulation_data.pressure_rho2)
+        densities = self.densities
+        return pressure_rho2 * densities * densities
 
     def compute_densities(self) -> jax.Array:
         return self.densities
@@ -375,6 +381,9 @@ class DFSPH:
         stats["native_bender_boundary_particles"] = float(diagnostics[22])
         stats["native_sorted"] = float(diagnostics[11])
         stats["native_boundary_particles"] = float(diagnostics[12])
+        # Rigid-body no-slip contact solve convergence (Gauss-Seidel).
+        stats["native_noslip_iterations"] = float(diagnostics[24])
+        stats["native_noslip_residual"] = float(diagnostics[25])
         self.last_step_report = report
         self.last_step_stats = stats
         self.last_step_diagnostics = report.as_diagnostics() | {
@@ -402,6 +411,7 @@ class DFSPH:
             positions=self.positions,
             velocities=self.velocities,
             densities=self.densities,
+            pressure=self.pressure,
             time=dt_used,
             step=step,
         )
@@ -458,10 +468,13 @@ def _boundary_update_one(
     explicitly (from the carry) so a moving body uses its current pose.
 
     Returns (positions_out, velocities_out, boundary_positions, boundary_volumes,
-    boundary_velocities, diagnostics). positions_out/velocities_out are the fluid
-    particle positions/velocities, corrected in place for any particle that
-    tunneled through this boundary in one step (SPlisHSPlasH's "particle in
-    boundary" push-back-and-zero-velocity fallback, _bender_boundary.cpp).
+    boundary_velocities, boundary_normals, diagnostics). positions_out/
+    velocities_out are the fluid particle positions/velocities, corrected in
+    place for any particle that tunneled through this boundary in one step
+    (SPlisHSPlasH's "particle in boundary" push-back-and-zero-velocity fallback,
+    _bender_boundary.cpp). boundary_normals is the world-space outward
+    (fluid-side) unit normal at each contact point (zero where no contact),
+    consumed by the rigid-body no-slip contact solver.
     """
     return _ffi_call(
         target_name("hagelslag_bender_boundary_update", dtype),
@@ -470,6 +483,7 @@ def _boundary_update_one(
             jax.ShapeDtypeStruct(positions.shape, dtype),
             jax.ShapeDtypeStruct(positions.shape, dtype),
             jax.ShapeDtypeStruct((positions.shape[0],), dtype),
+            jax.ShapeDtypeStruct(positions.shape, dtype),
             jax.ShapeDtypeStruct(positions.shape, dtype),
             diag_aval,
         ),
@@ -530,6 +544,7 @@ def _boundary_update_one(
             _ROW_MAJOR_VEC,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
             _ROW_MAJOR_SCALAR,
         ),
         input_output_aliases={0: 0, 1: 1},
@@ -550,8 +565,8 @@ def _boundary_buffers(
     *,
     dtype,
     diag_aval,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Computes the per-body boundary contact points/volumes/velocities.
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Computes the per-body boundary contact points/volumes/velocities/normals.
 
     Also returns the fluid positions/velocities, corrected for any particle
     that tunneled through a boundary in one step (SPlisHSPlasH's "particle in
@@ -560,8 +575,10 @@ def _boundary_buffers(
     `for pid < nBoundaries` loop over the same fluid particle state.
 
     Returns stacked [B*N, .] buffers laid out body-major so the native solve can
-    index body b, particle i at slot b*N + i. For the static (Akinci) path the
-    externally supplied boundary particle buffers are returned unchanged.
+    index body b, particle i at slot b*N + i. boundary_normals is the world-space
+    outward contact normal per (body, particle), consumed by the rigid-body
+    no-slip contact solver. For the static (Akinci) path the externally supplied
+    boundary particle buffers are returned unchanged.
     """
     if not params.use_bender_boundary:
         return (
@@ -570,15 +587,17 @@ def _boundary_buffers(
             boundary_positions,
             boundary_volumes,
             jnp.zeros(boundary_positions.shape, dtype=dtype),
+            jnp.zeros(boundary_positions.shape, dtype=dtype),
             jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype),
         )
     bodies = _params_bender_bodies(params)
     positions_list: list[jax.Array] = []
     volumes_list: list[jax.Array] = []
     velocities_list: list[jax.Array] = []
+    normals_list: list[jax.Array] = []
     diag_total = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
     for b, body in enumerate(bodies):
-        positions, velocities, pos_b, vol_b, vel_b, diag_b = _boundary_update_one(
+        positions, velocities, pos_b, vol_b, vel_b, nrm_b, diag_b = _boundary_update_one(
             body,
             positions,
             velocities,
@@ -594,11 +613,13 @@ def _boundary_buffers(
         positions_list.append(pos_b)
         volumes_list.append(vol_b)
         velocities_list.append(vel_b)
+        normals_list.append(nrm_b)
         diag_total = diag_total + diag_b
     boundary_positions = jnp.concatenate(positions_list, axis=0)
     boundary_volumes = jnp.concatenate(volumes_list, axis=0)
     boundary_velocities = jnp.concatenate(velocities_list, axis=0)
-    return positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, diag_total
+    boundary_normals = jnp.concatenate(normals_list, axis=0)
+    return positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_normals, diag_total
 
 
 def _ffi_call(
@@ -624,8 +645,168 @@ def _ffi_call(
     )(*args, **attrs)
 
 
-def _integrate_rigid_bodies(
+def _world_inertia_inverse(body_inertia_inverse: jax.Array, rotation: jax.Array) -> jax.Array:
+    """World-frame inverse inertia = R.T @ I_body^-1 @ R, matching
+    RigidBodyState.world_inertia_inverse (local_to_world = rotation.T)."""
+    local_to_world = rotation.T
+    return local_to_world @ body_inertia_inverse @ local_to_world.T
+
+
+def _solve_until_converged(initial_state, solve_iteration, tolerance, max_iterations, dtype):
+    """Runs solve_iteration(state)->(state, residual) until residual <= tolerance
+    or max_iterations is reached, via jax.lax.while_loop. Restored from the
+    deleted rigid_dynamics.py; drives bender_constraint_tolerance/_max_iterations."""
+    tolerance = jnp.asarray(tolerance, dtype=dtype)
+    max_iterations = jnp.asarray(max_iterations, dtype=jnp.int32)
+
+    def cond_fn(carry):
+        iteration, residual, _ = carry
+        return jnp.logical_and(iteration < max_iterations, residual > tolerance)
+
+    def body_fn(carry):
+        iteration, _, state = carry
+        state, residual = solve_iteration(state)
+        return iteration + 1, residual, state
+
+    _, _, final_state = jax.lax.while_loop(
+        cond_fn,
+        body_fn,
+        (jnp.asarray(0, dtype=jnp.int32), jnp.asarray(jnp.inf, dtype=dtype), initial_state),
+    )
+    return final_state
+
+
+def _query_bender_box_signed_distance_and_normal(body, local_x):
+    """Signed distance + outward normal of local point(s) against a body's box,
+    honoring closed_faces and solid_inside. Restored from rigid_dynamics.py."""
+    if all(body.closed_faces):
+        dist, normal = box_signed_distance_and_normal(local_x, body.box_min, body.box_max, body.map_thickness)
+    else:
+        dist, normal = open_box_signed_distance_and_normal(
+            local_x,
+            body.box_min,
+            body.box_max,
+            jnp.asarray(body.closed_faces, dtype=jnp.bool_),
+            body.map_thickness,
+        )
+    if body.solid_inside:
+        dist = -dist
+        normal = -normal
+    return dist, normal
+
+
+def _apply_static_surface_contact_impulses(
+    rigid_body,
+    contact_points,
+    normals,
+    static_velocities,
+    contact_mask,
+    tolerance,
+    max_iterations,
+    distances,
+    dt,
+):
+    """Impulse-based non-penetration contact between a dynamic body's surface
+    samples and a static body, solved PER SAMPLE (not lumped per face).
+
+    Each penetrating surface sample is an independent unilateral normal
+    constraint applied at its own contact point ``rel = sample - com``. A
+    Gauss-Seidel sweep (jax.lax.scan) accumulates a non-negative normal impulse
+    lambda_i per sample that drives each sample's contact-point separating
+    velocity to zero (v_n >= 0). Because the sweep is sequential, once the
+    leading samples cancel the body's approach velocity the remaining coincident
+    samples see v_n = 0 and add no further impulse -- a redundant distributed
+    contact does not over-correct. The contact being distributed across the
+    whole patch is exactly what holds a body resting flat on a surface: the
+    reaction spreads over the contact area, the net torque about the centre of
+    mass is zero for a symmetric contact, and a genuinely off-centre/tilted
+    contact produces the correct restoring torque. Every impulse acts at its
+    true lever arm ``inertia_inverse @ (rel x impulse)``, so linear and angular
+    momentum stay consistent. This is the pure velocity-level non-penetration
+    constraint (v_n -> 0): no per-face lumping, no gating on approach velocity,
+    no empirical stabilization factor."""
+    del dt
+    inv_mass = jnp.where(rigid_body.dynamic, 1.0 / jnp.maximum(rigid_body.mass, 1.0e-12), 0.0)
+    inertia_inverse = rigid_body.world_inertia_inverse()
+    rel = contact_points - rigid_body.position[None, :]
+    active = contact_mask & (distances <= 0.0)
+    # Effective normal mass per sample: k = inv_mass + n . ((I^-1 (r x n)) x r).
+    rel_cross_n = jnp.cross(rel, normals)
+    ang = rel_cross_n @ inertia_inverse.T
+    eff = inv_mass + jnp.sum(normals * jnp.cross(ang, rel), axis=1)
+    eff = jnp.where(active, eff, 1.0)
+    n_samples = contact_points.shape[0]
+    indices = jnp.arange(n_samples, dtype=jnp.int32)
+
+    def solve_sample(carry, i):
+        velocity, angular_velocity, lambdas = carry
+        n = normals[i]
+        r = rel[i]
+        contact_v = velocity + jnp.cross(angular_velocity, r)
+        v_n = jnp.dot(contact_v - static_velocities[i], n)
+        delta = jnp.where(active[i], -v_n / eff[i], 0.0)
+        new_lambda = jnp.maximum(lambdas[i] + delta, 0.0)
+        delta = new_lambda - lambdas[i]
+        impulse = delta * n
+        velocity = velocity + inv_mass * impulse
+        angular_velocity = angular_velocity + inertia_inverse @ jnp.cross(r, impulse)
+        lambdas = lambdas.at[i].set(new_lambda)
+        return (velocity, angular_velocity, lambdas), None
+
+    def solve_iteration(state):
+        velocity, angular_velocity, lambdas = state
+        (velocity, angular_velocity, lambdas), _ = jax.lax.scan(
+            solve_sample, (velocity, angular_velocity, lambdas), indices
+        )
+        # Residual: worst remaining inward (penetrating) contact velocity.
+        contact_v = velocity[None, :] + jnp.cross(
+            jnp.broadcast_to(angular_velocity, rel.shape), rel
+        )
+        v_n = jnp.sum((contact_v - static_velocities) * normals, axis=1)
+        residual = jnp.max(jnp.where(active, jnp.maximum(-v_n, 0.0), 0.0))
+        return (velocity, angular_velocity, lambdas), residual
+
+    velocity, angular_velocity, _ = _solve_until_converged(
+        (rigid_body.velocity, rigid_body.angular_velocity, jnp.zeros(n_samples, dtype=rigid_body.position.dtype)),
+        solve_iteration,
+        tolerance=tolerance,
+        max_iterations=max_iterations,
+        dtype=rigid_body.position.dtype,
+    )
+    return rigid_body.with_kinematics(velocity=velocity, angular_velocity=angular_velocity)
+
+
+def _resolve_static_bender_surface_contacts(dynamic_body, static_bodies, tolerance, max_iterations, dt):
+    """Resolves a dynamic body's surface samples against each static body as
+    per-sample impulse-based non-penetration contacts (distributed contact, no
+    per-face lumping). Restored/generalized from rigid_dynamics.py."""
+    rigid_body = dynamic_body.rigid_body
+    world_points = rigid_body.local_to_world(dynamic_body.surface_local_points)
+    for static_body in static_bodies:
+        local_points = static_body.rigid_body.world_to_local(world_points)
+        distances, normals_local = _query_bender_box_signed_distance_and_normal(static_body, local_points)
+        normals_world = static_body.rigid_body.rotate_local_to_world(normals_local)
+        rigid_body = _apply_static_surface_contact_impulses(
+            rigid_body,
+            world_points,
+            normals_world,
+            static_body.rigid_body.point_velocity(world_points),
+            dynamic_body.surface_weights > 0.0,
+            tolerance=tolerance,
+            max_iterations=max_iterations,
+            distances=distances,
+            dt=dt,
+        )
+    return rigid_body
+
+
+def _solve_rigid_contacts(
     params: DFSPHParameters,
+    fluid_velocities: jax.Array,
+    active: jax.Array,
+    boundary_positions: jax.Array,
+    boundary_normals: jax.Array,
+    boundary_volumes: jax.Array,
     body_positions: jax.Array,
     body_rotations: jax.Array,
     body_velocities: jax.Array,
@@ -633,30 +814,120 @@ def _integrate_rigid_bodies(
     body_force: jax.Array,
     body_torque: jax.Array,
     dt: jax.Array,
+    *,
+    dtype,
+    diag_aval,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Advances each dynamic Bender body one step: applies the fluid reaction
-    force+torque impulse, gravity, container-wall contact, then integrates pose.
-    Static bodies are returned unchanged. Mirrors the SPlisHSPlasH rigid body
-    update (reaction force from the pressure solve + external gravity)."""
+    """Native Gauss-Seidel no-slip contact solve (SolveNoSlipContacts). Seeds the
+    dynamic bodies from the accumulated fluid reaction force/torque + gravity,
+    then iteratively corrects both the fluid particle velocities and the rigid
+    body velocity/angular velocity to enforce no-slip at each fluid<->body
+    contact, converging to bender_constraint_tolerance / _max_iterations.
+
+    Returns (fluid_velocities, body_velocities, body_angular_velocities,
+    diagnostics). diagnostics[24] holds the outer-iteration count and [25] the
+    final tangential residual for this step's no-slip solve.
+    """
+    bodies = _params_bender_bodies(params)
+    body_count = len(bodies)
+    inv_mass = jnp.asarray(
+        [1.0 / max(float(b.rigid_body.mass), 1.0e-12) if b.rigid_body.dynamic else 0.0 for b in bodies],
+        dtype=dtype,
+    )
+    dynamic = jnp.asarray([bool(b.rigid_body.dynamic) for b in bodies], dtype=jnp.bool_)
+    # World-frame inverse inertia per body, flattened [B, 9].
+    world_inertia = jnp.stack(
+        [
+            _world_inertia_inverse(
+                jnp.asarray(b.rigid_body.body_inertia_inverse, dtype=dtype), body_rotations[i]
+            ).reshape(9)
+            for i, b in enumerate(bodies)
+        ],
+        axis=0,
+    )
+    gravity = jnp.asarray(params.gravity, dtype=dtype)
+    n = fluid_velocities.shape[0]
+    fluid_inv_mass = 1.0 / (float(params.density0) * float(params.fluid_volume))
+    velocities_out, body_v_out, body_w_out, _diag = _ffi_call(
+        target_name("hagelslag_bender_rigid_contact_solve", dtype),
+        (
+            jax.ShapeDtypeStruct((n, 3), dtype),
+            jax.ShapeDtypeStruct((body_count, 3), dtype),
+            jax.ShapeDtypeStruct((body_count, 3), dtype),
+            diag_aval,
+        ),
+        fluid_velocities,
+        boundary_positions,
+        boundary_normals,
+        boundary_volumes,
+        active,
+        body_positions,
+        body_velocities,
+        body_angular_velocities,
+        inv_mass,
+        world_inertia,
+        dynamic,
+        body_force,
+        body_torque,
+        gravity,
+        dt,
+        dtype=dtype,
+        attrs={
+            "active_count": int(params.active_count),
+            "boundary_body_count": body_count,
+            "fluid_inv_mass": float(fluid_inv_mass),
+            "tolerance": float(params.bender_constraint_tolerance),
+            "max_iterations": int(params.bender_constraint_max_iterations),
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_VEC,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_DT,
+        ),
+        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
+        input_output_aliases={0: 0},
+    )
+    return velocities_out, body_v_out, body_w_out, _diag
+
+
+def _integrate_rigid_bodies(
+    params: DFSPHParameters,
+    body_positions: jax.Array,
+    body_rotations: jax.Array,
+    body_velocities: jax.Array,
+    body_angular_velocities: jax.Array,
+    dt: jax.Array,
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Advances each dynamic Bender body's pose one step, given velocities that
+    the native contact solver (_solve_rigid_contacts) has already corrected
+    (fluid reaction force/torque + gravity seeding and the no-slip impulse solve
+    happen there). This function runs the rigid-vs-static-container box-face
+    contact solve and then integrates the pose. Static bodies unchanged."""
     bodies = _params_bender_bodies(params)
     # No dynamic body (e.g. static container only) -> nothing to integrate.
     if not any(body.rigid_body.dynamic for body in bodies):
         return body_positions, body_rotations, body_velocities, body_angular_velocities
 
     dtype = body_positions.dtype
-    gravity = jnp.asarray(params.gravity, dtype=dtype)
-    # Body 0 is the container. Its containment check reuses the same C++
-    # boundary-update FFI the fluid coupling uses (ComputeBenderBoundaryState),
-    # querying the body's centre of mass as a single point.
-    container = bodies[0]
-    single_active = jnp.ones((1,), dtype=jnp.bool_)
-    single_diag = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
+    tolerance = float(params.bender_constraint_tolerance)
+    max_iterations = int(params.bender_constraint_max_iterations)
 
-    new_positions = []
-    new_rotations = []
-    new_velocities = []
-    new_angular = []
-    for b, body in enumerate(bodies):
+    # Per-body runtime data carrying the current-step pose, so the box-face
+    # contact solve sees each body's live position/orientation.
+    def posed(b: int, body: Bender2019RuntimeData) -> Bender2019RuntimeData:
         rb = RigidBodyState(
             position=body_positions[b],
             rotation=body_rotations[b],
@@ -666,36 +937,24 @@ def _integrate_rigid_bodies(
             body_inertia_inverse=body.rigid_body.body_inertia_inverse,
             dynamic=bool(body.rigid_body.dynamic),
         )
-        if body.rigid_body.dynamic:
-            # Fluid force+torque impulse (add_force/add_torque already divide by
-            # mass / apply the world inertia inverse).
-            rb = rb.add_force(body_force[b], dt).add_torque(body_torque[b], dt)
-            # External gravity impulse on the centre of mass.
-            rb = rb.with_kinematics(velocity=rb.velocity + dt * gravity)
-            # Rigid contact with the container: query its boundary contact point
-            # at the body centre via the real C++ FFI (same kernel the fluid
-            # coupling uses), then push out along contact_point -> centre.
-            half_extent = 0.5 * (jnp.asarray(body.box_max, dtype=dtype) - jnp.asarray(body.box_min, dtype=dtype))
-            bounding_radius = jnp.linalg.norm(half_extent)
-            _pos_out, _vel_out, contact_pos, contact_vol, _, _ = _boundary_update_one(
-                container,
-                rb.position[None, :],
-                jnp.zeros((1, 3), dtype=dtype),
-                single_active,
-                1,
-                position=body_positions[0],
-                rotation=body_rotations[0],
-                velocity=body_velocities[0],
-                angular_velocity=body_angular_velocities[0],
-                dtype=dtype,
-                diag_aval=single_diag,
-            )
-            direction = rb.position - contact_pos[0]
-            distance = jnp.linalg.norm(direction)
-            is_active = contact_vol[0] > 0.0
-            signed_distance = jnp.where(is_active, distance, jnp.inf)
-            normal = jnp.where(is_active, direction / jnp.maximum(distance, 1.0e-12), jnp.zeros_like(direction))
-            rb = resolve_containment_from_sdf(rb, signed_distance, normal, bounding_radius)
+        return body.with_rigid_body(rb)
+
+    posed_bodies = [posed(b, body) for b, body in enumerate(bodies)]
+    static_bodies = [pb for pb in posed_bodies if not pb.rigid_body.dynamic]
+
+    new_positions = []
+    new_rotations = []
+    new_velocities = []
+    new_angular = []
+    for pb in posed_bodies:
+        rb = pb.rigid_body
+        if rb.dynamic:
+            # velocity/angular_velocity already carry the fluid reaction +
+            # gravity + no-slip corrections from _solve_rigid_contacts. Resolve
+            # non-penetration against the static container walls with the
+            # box-face sequential-impulse contact solver (converges to
+            # bender_constraint_tolerance/_max_iterations), then integrate pose.
+            rb = _resolve_static_bender_surface_contacts(pb, static_bodies, tolerance, max_iterations, dt)
             rb = rb.integrate(dt)
         new_positions.append(rb.position)
         new_rotations.append(rb.rotation)
@@ -746,7 +1005,7 @@ def step(
     bool_aval = jax.ShapeDtypeStruct((n,), jnp.bool_)
     dt_aval = jax.ShapeDtypeStruct((), dtype)
     body_vec_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
-    positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_diag = _boundary_buffers(
+    positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_normals, boundary_diag = _boundary_buffers(
         params,
         positions,
         velocities,
@@ -972,6 +1231,34 @@ def step(
     # Advance rigid bodies from the total fluid reaction (divergence + pressure).
     body_force = body_force_div + body_force_p
     body_torque = body_torque_div + body_torque_p
+    # Native no-slip contact solve: seeds the dynamic bodies from the reaction
+    # force/torque + gravity, then iteratively corrects both fluid particle
+    # velocities and rigid body velocity/angular velocity to enforce no-slip
+    # (bender_constraint_tolerance / _max_iterations). Only runs when a dynamic
+    # Bender body is present -- the no-cube path is untouched (branch skips the
+    # extra FFI call entirely so it isn't even traced into the step graph).
+    velocities_for_integrate = velocities_pressure
+    noslip_diag = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
+    if params.use_bender_boundary and any(
+        b.rigid_body.dynamic for b in _params_bender_bodies(params)
+    ):
+        velocities_for_integrate, body_velocities, body_angular_velocities, noslip_diag = _solve_rigid_contacts(
+            params,
+            velocities_pressure,
+            active,
+            boundary_positions,
+            boundary_normals,
+            boundary_volumes,
+            body_positions,
+            body_rotations,
+            body_velocities,
+            body_angular_velocities,
+            body_force,
+            body_torque,
+            dt,
+            dtype=dtype,
+            diag_aval=diag_aval,
+        )
     (
         body_positions,
         body_rotations,
@@ -983,8 +1270,6 @@ def step(
         body_rotations,
         body_velocities,
         body_angular_velocities,
-        body_force,
-        body_torque,
         dt,
     )
 
@@ -1003,7 +1288,7 @@ def step(
         target_name("hagelslag_integrate_emit_sort", dtype),
         (vec_aval, vec_aval, scal_aval, scal_aval, scal_aval, scal_aval, scal_aval, scal_aval, bool_aval, diag_aval),
         positions,
-        velocities_pressure,
+        velocities_for_integrate,
         densities,
         masses,
         volumes,
@@ -1049,7 +1334,7 @@ def step(
         input_output_aliases={0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8},
     )
 
-    diagnostics = boundary_diag + search_diag + density_diag + div_diag + force_diag + cfl_diag + pressure_diag + sort_diag
+    diagnostics = boundary_diag + search_diag + density_diag + div_diag + force_diag + cfl_diag + pressure_diag + sort_diag + noslip_diag
     velocity_sq = jnp.sum(velocities * velocities, axis=1)
     max_velocity = jnp.sqrt(jnp.max(jnp.where(active, velocity_sq, 0.0)))
     diagnostics = diagnostics.at[13].set(max_velocity)
@@ -1074,9 +1359,7 @@ def step(
     )
 
 
-def make_step_function(params: DFSPHParameters, execution=None, *, sort_interval: int = 0):
-    del execution
-
+def make_step_function(params: DFSPHParameters, *, sort_interval: int = 0):
     def fn(
         positions,
         velocities,
@@ -1147,7 +1430,7 @@ def make_density_function(params: DFSPHParameters):
         dtype = positions.dtype
         diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
         scal_aval = jax.ShapeDtypeStruct((n,), dtype)
-        positions, _velocities_now, boundary_positions_now, boundary_volumes_now, _, boundary_diag = _boundary_buffers(
+        positions, _velocities_now, boundary_positions_now, boundary_volumes_now, _, _, boundary_diag = _boundary_buffers(
             params,
             positions,
             velocities,

@@ -8,6 +8,7 @@
 #include "hagelslag/search/_compact_ffi.h"
 #include "hagelslag/search/_ffi_common.h"
 #include "hagelslag/boundaries/_bender_boundary.h"
+#include "hagelslag/boundaries/_rigid_contact_solver.h"
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "nanobind/nanobind.h"
 #include "xla/ffi/api/c_api.h"
@@ -115,6 +116,7 @@ xffi::Error BenderBoundaryUpdateImpl(
     xffi::ResultBufferR2<XffiReal> boundary_positions,
     xffi::ResultBufferR1<XffiReal> boundary_volumes,
     xffi::ResultBufferR2<XffiReal> boundary_velocities,
+    xffi::ResultBufferR2<XffiReal> boundary_normals,
     xffi::ResultBufferR1<XffiReal> diagnostics,
     int64_t active_count,
     double support_radius,
@@ -169,6 +171,7 @@ xffi::Error BenderBoundaryUpdateImpl(
       boundary_positions->typed_data(),
       boundary_volumes->typed_data(),
       boundary_velocities->typed_data(),
+      boundary_normals->typed_data(),
       diagnostics->typed_data());
   return xffi::Error::Success();
 }
@@ -497,6 +500,106 @@ xffi::Error PressureSolveImpl(
   return xffi::Error::Success();
 }
 
+// Seeds the dynamic bodies' velocity/angular velocity from the accumulated
+// fluid reaction force/torque + gravity (mirrors the deleted
+// apply_bender_rigid_body_forces done BEFORE the no-slip solve), then runs the
+// Gauss-Seidel no-slip contact solve, correcting both fluid particle velocities
+// and rigid body velocity/angular velocity in place. Position/orientation
+// integration stays on the JAX side. Static bodies (dynamic[b]==false) are
+// untouched. body_inertia_inverse is world-frame, flattened [B,9].
+xffi::Error BenderRigidContactSolveImpl(
+    xffi::BufferR2<XffiReal> velocities,               // [N,3] fluid, in (aliased out)
+    xffi::BufferR2<XffiReal> boundary_positions,        // [B*N,3]
+    xffi::BufferR2<XffiReal> boundary_normals,          // [B*N,3]
+    xffi::BufferR1<XffiReal> boundary_volumes,          // [B*N]
+    xffi::BufferR1<xffi::PRED> active,                  // [N]
+    xffi::BufferR2<XffiReal> body_position,             // [B,3]
+    xffi::BufferR2<XffiReal> body_velocity,             // [B,3] in
+    xffi::BufferR2<XffiReal> body_angular_velocity,     // [B,3] in
+    xffi::BufferR1<XffiReal> body_inv_mass,             // [B]
+    xffi::BufferR2<XffiReal> body_inertia_inverse,      // [B,9] world-frame
+    xffi::BufferR1<xffi::PRED> body_dynamic,            // [B]
+    xffi::BufferR2<XffiReal> body_force,                // [B,3] accumulated fluid reaction
+    xffi::BufferR2<XffiReal> body_torque,               // [B,3]
+    xffi::BufferR1<XffiReal> gravity,                   // [3]
+    xffi::BufferR0<XffiReal> dt_buf,
+    xffi::ResultBufferR2<XffiReal> velocities_out,       // [N,3] fluid, aliased to velocities
+    xffi::ResultBufferR2<XffiReal> body_velocity_out,    // [B,3]
+    xffi::ResultBufferR2<XffiReal> body_angular_velocity_out,  // [B,3]
+    xffi::ResultBufferR1<XffiReal> diagnostics,
+    int64_t active_count,
+    int64_t boundary_body_count,
+    double fluid_inv_mass,
+    double tolerance,
+    int64_t max_iterations) {
+  ZeroDiagnostics(diagnostics);
+  const int64_t capacity = velocities.dimensions()[0];
+  const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
+  const Real dt = dt_buf.typed_data()[0];
+  const Real* g = gravity.typed_data();
+
+  // velocities_out aliases velocities (copy-through already guaranteed by the
+  // alias); solve mutates it in place.
+  Real* vel_out = velocities_out->typed_data();
+
+  // Seed body velocities: v += (dt/mass)*force + dt*gravity; w += dt*(wI @ torque).
+  // Output buffers are separate [B,3] arrays we fill from the inputs then mutate.
+  Real* bv = body_velocity_out->typed_data();
+  Real* bw = body_angular_velocity_out->typed_data();
+  const Real* bv_in = body_velocity.typed_data();
+  const Real* bw_in = body_angular_velocity.typed_data();
+  const Real* inv_mass = body_inv_mass.typed_data();
+  const Real* wI_all = body_inertia_inverse.typed_data();
+  const Real* bforce = body_force.typed_data();
+  const Real* btorque = body_torque.typed_data();
+  const bool* bdyn = body_dynamic.typed_data();
+  for (int64_t b = 0; b < body_count; ++b) {
+    const Real* wI = wI_all + 9 * b;
+    for (int c = 0; c < 3; ++c) {
+      bv[3 * b + c] = bv_in[3 * b + c];
+      bw[3 * b + c] = bw_in[3 * b + c];
+    }
+    if (!bdyn[b]) continue;
+    for (int c = 0; c < 3; ++c) {
+      bv[3 * b + c] += dt * inv_mass[b] * bforce[3 * b + c] + dt * g[c];
+    }
+    // w += dt * (wI @ torque)
+    const Real* tq = btorque + 3 * b;
+    for (int r = 0; r < 3; ++r) {
+      const Real wr = wI[3 * r + 0] * tq[0] + wI[3 * r + 1] * tq[1] + wI[3 * r + 2] * tq[2];
+      bw[3 * b + r] += dt * wr;
+    }
+  }
+
+  FluidModelView fluid;
+  fluid.velocities = velocities.typed_data();
+  fluid.active = active.typed_data();
+  fluid.boundary_positions = boundary_positions.typed_data();
+  fluid.boundary_normals = boundary_normals.typed_data();
+  fluid.boundary_volumes = boundary_volumes.typed_data();
+  fluid.capacity = capacity;
+  fluid.active_count = std::min<int64_t>(active_count, capacity);
+  fluid.boundary_body_count = body_count;
+  fluid.boundary_count = boundary_positions.dimensions()[0] / body_count;
+  fluid.boundary_mode = 1;  // aligned/Bender path
+
+  RigidBodyContactView bodies;
+  bodies.velocity = bv;
+  bodies.angular_velocity = bw;
+  bodies.position = body_position.typed_data();
+  bodies.inv_mass = inv_mass;
+  bodies.world_inertia_inverse = wI_all;
+  bodies.dynamic = bdyn;
+  bodies.body_count = body_count;
+
+  const double t0 = omp_get_wtime();
+  SolveNoSlipContacts(fluid, bodies, vel_out, static_cast<Real>(fluid_inv_mass),
+                      static_cast<Real>(tolerance), static_cast<int>(max_iterations),
+                      diagnostics->typed_data());
+  diagnostics->typed_data()[26] = static_cast<Real>(omp_get_wtime() - t0);
+  return xffi::Error::Success();
+}
+
 xffi::Error IntegrateEmitSortImpl(
     xffi::BufferR2<XffiReal> positions,
     xffi::BufferR2<XffiReal> velocities,
@@ -606,12 +709,13 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR2<xffi::S32>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
-        .Ret<xffi::BufferR2<XffiReal>>()
-        .Ret<xffi::BufferR2<XffiReal>>()
-        .Ret<xffi::BufferR2<XffiReal>>()
-        .Ret<xffi::BufferR1<XffiReal>>()
-        .Ret<xffi::BufferR2<XffiReal>>()
-        .Ret<xffi::BufferR1<XffiReal>>()
+        .Ret<xffi::BufferR2<XffiReal>>()  // positions_out
+        .Ret<xffi::BufferR2<XffiReal>>()  // velocities_out
+        .Ret<xffi::BufferR2<XffiReal>>()  // boundary_positions
+        .Ret<xffi::BufferR1<XffiReal>>()  // boundary_volumes
+        .Ret<xffi::BufferR2<XffiReal>>()  // boundary_velocities
+        .Ret<xffi::BufferR2<XffiReal>>()  // boundary_normals
+        .Ret<xffi::BufferR1<XffiReal>>()  // diagnostics
         .Attr<int64_t>("active_count")
         .Attr<double>("support_radius")
         .Attr<double>("particle_radius")
@@ -623,6 +727,34 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("closed_face_3")
         .Attr<int64_t>("closed_face_4")
         .Attr<int64_t>("closed_face_5"));
+
+XLA_FFI_DEFINE_HANDLER_SYMBOL(
+    HagelslagBenderRigidContactSolve, BenderRigidContactSolveImpl,
+    xffi::Ffi::Bind()
+        .Arg<xffi::BufferR2<XffiReal>>()    // velocities
+        .Arg<xffi::BufferR2<XffiReal>>()    // boundary_positions
+        .Arg<xffi::BufferR2<XffiReal>>()    // boundary_normals
+        .Arg<xffi::BufferR1<XffiReal>>()    // boundary_volumes
+        .Arg<xffi::BufferR1<xffi::PRED>>()  // active
+        .Arg<xffi::BufferR2<XffiReal>>()    // body_position
+        .Arg<xffi::BufferR2<XffiReal>>()    // body_velocity
+        .Arg<xffi::BufferR2<XffiReal>>()    // body_angular_velocity
+        .Arg<xffi::BufferR1<XffiReal>>()    // body_inv_mass
+        .Arg<xffi::BufferR2<XffiReal>>()    // body_inertia_inverse [B,9]
+        .Arg<xffi::BufferR1<xffi::PRED>>()  // body_dynamic
+        .Arg<xffi::BufferR2<XffiReal>>()    // body_force
+        .Arg<xffi::BufferR2<XffiReal>>()    // body_torque
+        .Arg<xffi::BufferR1<XffiReal>>()    // gravity
+        .Arg<xffi::BufferR0<XffiReal>>()    // dt
+        .Ret<xffi::BufferR2<XffiReal>>()    // velocities_out
+        .Ret<xffi::BufferR2<XffiReal>>()    // body_velocity_out
+        .Ret<xffi::BufferR2<XffiReal>>()    // body_angular_velocity_out
+        .Ret<xffi::BufferR1<XffiReal>>()    // diagnostics
+        .Attr<int64_t>("active_count")
+        .Attr<int64_t>("boundary_body_count")
+        .Attr<double>("fluid_inv_mass")
+        .Attr<double>("tolerance")
+        .Attr<int64_t>("max_iterations"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagDensityFactor, DensityFactorImpl,
@@ -789,6 +921,7 @@ nb::capsule Capsule(T* fn) {
 NB_MODULE(HAGELSLAG_FFI_MODULE_NAME, m) {
   m.def("hagelslag_search_update", []() { return Capsule(HagelslagSearchUpdate); });
   m.def("hagelslag_bender_boundary_update", []() { return Capsule(HagelslagBenderBoundaryUpdate); });
+  m.def("hagelslag_bender_rigid_contact_solve", []() { return Capsule(HagelslagBenderRigidContactSolve); });
   m.def("hagelslag_dfsph_density_factor", []() { return Capsule(HagelslagDensityFactor); });
   m.def("hagelslag_dfsph_divergence_solve", []() { return Capsule(HagelslagDivergenceSolve); });
   m.def("hagelslag_nonpressure_forces", []() { return Capsule(HagelslagNonpressure); });

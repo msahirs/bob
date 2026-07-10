@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from hagelslag.boundaries.boundary_model_bender2019 import Bender2019RuntimeData
+from hagelslag.boundaries.boundary_model_bender2019 import Bender2019RuntimeData, volume_map_surface_samples
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.volume_map import BoxVolumeMap
 from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
@@ -14,6 +14,7 @@ _DIAGNOSTIC_SIZE = 32
 
 def _runtime_from_map(volume_map: BoxVolumeMap, body: RigidBodyState) -> Bender2019RuntimeData:
     grid = volume_map.m_map
+    surface_local_points, surface_weights = volume_map_surface_samples(volume_map, jnp.float32)
     return Bender2019RuntimeData(
         rigid_body=body,
         box_min=jnp.asarray(volume_map.box_min, dtype=jnp.float32),
@@ -26,6 +27,8 @@ def _runtime_from_map(volume_map: BoxVolumeMap, body: RigidBodyState) -> Bender2
         map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
         signed_distance_nodes=jnp.asarray(grid.m_nodes[volume_map.m_signed_distance_field_id], dtype=jnp.float32),
         boundary_volume_nodes=jnp.asarray(grid.m_nodes[volume_map.m_boundary_volume_field_id], dtype=jnp.float32),
+        surface_local_points=surface_local_points,
+        surface_weights=surface_weights,
         support_radius=float(volume_map.support_radius),
         particle_radius=float(volume_map.particle_radius),
         map_thickness=float(volume_map.map_thickness),
@@ -40,7 +43,7 @@ def _query_boundary(body: Bender2019RuntimeData, fluid_positions: jax.Array):
     active = jnp.ones((n,), dtype=jnp.bool_)
     velocities = jnp.zeros_like(fluid_positions)
     diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), fluid_positions.dtype)
-    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_one(
+    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_one(
         body,
         fluid_positions,
         velocities,

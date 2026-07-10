@@ -6,7 +6,6 @@ import jax
 import jax.numpy as jnp
 
 from ...boundaries.boundary_model_bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
-from ...boundaries.jax_interface import BoundaryParticleData
 from ...search.neighbors import NeighborSearchBackend
 from ...search.utils import JaxSearchGrid
 
@@ -16,7 +15,6 @@ from ...search.utils import JaxSearchGrid
 class DFSPHParameters:
     neighbor_search: NeighborSearchBackend
     bender: Bender2019RuntimeData | Bender2019BoundarySet | None
-    boundary_particles: BoundaryParticleData
     particle_count: int
     dtype: jnp.dtype
     density0: float
@@ -64,7 +62,6 @@ class DFSPHParameters:
             (
                 self.neighbor_search,
                 self.bender,
-                self.boundary_particles,
             ),
             (
                 self.particle_count,
@@ -99,7 +96,7 @@ class DFSPHParameters:
 
     @classmethod
     def tree_unflatten(cls, aux_data: tuple[object, ...], children: tuple[object, ...]) -> "DFSPHParameters":
-        neighbor_search, bender, boundary_particles = children
+        neighbor_search, bender = children
         (
             particle_count,
             dtype,
@@ -132,7 +129,6 @@ class DFSPHParameters:
         return cls(
             neighbor_search=neighbor_search,
             bender=bender,
-            boundary_particles=boundary_particles,
             particle_count=particle_count,
             dtype=dtype,
             density0=density0,

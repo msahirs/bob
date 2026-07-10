@@ -152,6 +152,7 @@ void ComputeBenderBoundaryState(
     Real* boundary_positions,
     Real* boundary_volumes,
     Real* boundary_velocities,
+    Real* boundary_normals,
     Real* diagnostics) {
   const int64_t n = std::min<int64_t>(capacity, active_count);
   int64_t active_boundary_count = 0;
@@ -169,6 +170,12 @@ void ComputeBenderBoundaryState(
     boundary_velocities[3 * i + 0] = Real{0};
     boundary_velocities[3 * i + 1] = Real{0};
     boundary_velocities[3 * i + 2] = Real{0};
+    // World-space outward (fluid-side) contact normal, zero unless a valid
+    // contact is registered below. Consumed by the rigid-body no-slip contact
+    // solver, which needs the surface normal at each fluid<->body contact.
+    boundary_normals[3 * i + 0] = Real{0};
+    boundary_normals[3 * i + 1] = Real{0};
+    boundary_normals[3 * i + 2] = Real{0};
     if (active[i]) {
       Real local[3];
       WorldToLocal(boundary, xi, local);
@@ -182,8 +189,15 @@ void ComputeBenderBoundaryState(
         // both a container (solid_inside=false) and a solid body
         // (solid_inside=true).
         const Real dist = QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi);
+        // The SDF gradient (the boundary normal) is only needed for particles
+        // within the contact band (dist < support_radius) and for tunneled
+        // particles (dist <= 0). It costs 6x the 32-node interpolation, so skip
+        // it for the deep interior (dist >= support_radius), which is the
+        // majority of in-map particles.
         Real grad_local[3] = {Real{0}, Real{0}, Real{0}};
-        QueryFieldGradientAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi, grad_local);
+        if (dist < boundary.support_radius) {
+          QueryFieldGradientAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi, grad_local);
+        }
         if (dist > Real{0} && dist < boundary.support_radius) {
           const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
           Real normal[3];
@@ -197,6 +211,9 @@ void ComputeBenderBoundaryState(
             boundary_positions[3 * i + 0] = xi[0] - d * normal[0];
             boundary_positions[3 * i + 1] = xi[1] - d * normal[1];
             boundary_positions[3 * i + 2] = xi[2] - d * normal[2];
+            boundary_normals[3 * i + 0] = normal[0];
+            boundary_normals[3 * i + 1] = normal[1];
+            boundary_normals[3 * i + 2] = normal[2];
             BoundaryPointVelocity(boundary, boundary_positions + 3 * i, boundary_velocities + 3 * i);
             boundary_volumes[i] = volume;
             active_boundary_count += 1;
@@ -248,6 +265,9 @@ void ComputeBenderBoundaryState(
     boundary_velocities[3 * i + 0] = Real{0};
     boundary_velocities[3 * i + 1] = Real{0};
     boundary_velocities[3 * i + 2] = Real{0};
+    boundary_normals[3 * i + 0] = Real{0};
+    boundary_normals[3 * i + 1] = Real{0};
+    boundary_normals[3 * i + 2] = Real{0};
     positions_out[3 * i + 0] = positions[3 * i + 0];
     positions_out[3 * i + 1] = positions[3 * i + 1];
     positions_out[3 * i + 2] = positions[3 * i + 2];

@@ -35,7 +35,6 @@ class DamBreakConfig:
     solver_method: str = "dfsph"
     steps_per_z_sort: int = 1000
     support_radius: float | None = None
-    neighbor_cell_size_factor: float | None = None
     density0: float = 1000.0
     dt: float = 0.0015
     gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
@@ -62,7 +61,7 @@ class DamBreakConfig:
     cfl_min_time_step_size: float = 0.0001
     cfl_max_time_step_size: float = 0.005
     bender_constraint_tolerance: float = 1.0e-6
-    bender_constraint_max_iterations: int = 20
+    bender_constraint_max_iterations: int = 100
     # Optional dynamic rigid cubes (Bender2019 boundary bodies, fluid-outside).
     # Each entry: {"center": (x,y,z), "size": (x,y,z), "density": float}. Empty
     # by default so the solver behaves exactly as the single-container case.
@@ -123,8 +122,6 @@ class DamBreakConfig:
             raise ValueError("boundary_map_thickness must be >= 0")
         if self.steps_per_z_sort < 0:
             raise ValueError("steps_per_z_sort must be >= 0")
-        if self.neighbor_cell_size_factor is not None and self.neighbor_cell_size_factor <= 0.0:
-            raise ValueError("neighbor_cell_size_factor must be > 0")
         if self.jax_persistent_cache_min_compile_time_secs < 0.0:
             raise ValueError("jax_persistent_cache_min_compile_time_secs must be >= 0")
         if self.fluid_min is None:
