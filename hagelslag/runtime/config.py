@@ -100,6 +100,9 @@ class DamBreakConfig:
                 raise ValueError("rigid cube size components must be > 0")
             if density <= 0.0:
                 raise ValueError("rigid cube density must be > 0")
+            half_size = 0.5 * np.asarray(size, dtype=np.float64)
+            if np.any(np.asarray(center) - half_size < domain_min) or np.any(np.asarray(center) + half_size > domain_max):
+                raise ValueError("rigid cube must start fully inside the boundary domain")
             normalized_cubes.append({"center": center, "size": size, "density": density})
         if normalized_cubes and boundary_method != "bender2019":
             raise ValueError("rigid_cubes requires boundary_method='bender2019'")

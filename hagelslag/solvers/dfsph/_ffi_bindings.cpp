@@ -600,6 +600,53 @@ xffi::Error BenderRigidContactSolveImpl(
   return xffi::Error::Success();
 }
 
+// Coupled impulse-based contact of ONE dynamic body against ONE static box
+// container (SolveStaticBoxContacts, projected Gauss-Seidel). Corrects the dynamic
+// body's velocity / angular velocity in place.
+xffi::Error BenderStaticContactSolveImpl(
+    xffi::BufferR2<XffiReal> surface_local,      // [S,3] dynamic-body-local samples
+    xffi::BufferR1<XffiReal> surface_weights,    // [S] volume-map quadrature weights
+    xffi::BufferR1<XffiReal> dyn_position,       // [3]
+    xffi::BufferR2<XffiReal> dyn_rotation,       // [3,3] world-to-local
+    xffi::BufferR2<XffiReal> dyn_inertia_inverse, // [3,3] world-frame
+    xffi::BufferR1<XffiReal> dyn_velocity,       // [3] in
+    xffi::BufferR1<XffiReal> dyn_angular_velocity, // [3] in
+    xffi::BufferR1<XffiReal> box_min,            // [3] container local
+    xffi::BufferR1<XffiReal> box_max,            // [3]
+    xffi::BufferR1<XffiReal> con_position,       // [3]
+    xffi::BufferR2<XffiReal> con_rotation,       // [3,3] world-to-local
+    xffi::BufferR0<XffiReal> dt,                 // scalar
+    xffi::ResultBufferR1<XffiReal> dyn_velocity_out,          // [3]
+    xffi::ResultBufferR1<XffiReal> dyn_angular_velocity_out,  // [3]
+    xffi::ResultBufferR1<XffiReal> diagnostics,
+    double dyn_inv_mass,
+    double map_thickness,
+    double tolerance,
+    int64_t max_iterations) {
+  ZeroDiagnostics(diagnostics);
+  const int64_t sample_count = surface_local.dimensions()[0];
+  Real* v = dyn_velocity_out->typed_data();
+  Real* w = dyn_angular_velocity_out->typed_data();
+  for (int c = 0; c < 3; ++c) {
+    v[c] = dyn_velocity.typed_data()[c];
+    w[c] = dyn_angular_velocity.typed_data()[c];
+  }
+  const double t0 = omp_get_wtime();
+  SolveStaticBoxContacts(
+      surface_local.typed_data(), surface_weights.typed_data(), sample_count,
+      dyn_position.typed_data(), dyn_rotation.typed_data(),
+      static_cast<Real>(dyn_inv_mass), dyn_inertia_inverse.typed_data(),
+      v, w,
+      box_min.typed_data(), box_max.typed_data(),
+      con_position.typed_data(), con_rotation.typed_data(),
+      static_cast<Real>(map_thickness),
+      dt.typed_data()[0],
+      static_cast<Real>(tolerance), static_cast<int>(max_iterations),
+      diagnostics->typed_data());
+  diagnostics->typed_data()[29] = static_cast<Real>(omp_get_wtime() - t0);
+  return xffi::Error::Success();
+}
+
 xffi::Error IntegrateEmitSortImpl(
     xffi::BufferR2<XffiReal> positions,
     xffi::BufferR2<XffiReal> velocities,
@@ -753,6 +800,29 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("active_count")
         .Attr<int64_t>("boundary_body_count")
         .Attr<double>("fluid_inv_mass")
+        .Attr<double>("tolerance")
+        .Attr<int64_t>("max_iterations"));
+
+XLA_FFI_DEFINE_HANDLER_SYMBOL(
+    HagelslagBenderStaticContactSolve, BenderStaticContactSolveImpl,
+    xffi::Ffi::Bind()
+        .Arg<xffi::BufferR2<XffiReal>>()    // surface_local [S,3]
+        .Arg<xffi::BufferR1<XffiReal>>()    // surface_weights [S]
+        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_position
+        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_rotation [3,3]
+        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_inertia_inverse [3,3]
+        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_velocity
+        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_angular_velocity
+        .Arg<xffi::BufferR1<XffiReal>>()    // box_min
+        .Arg<xffi::BufferR1<XffiReal>>()    // box_max
+        .Arg<xffi::BufferR1<XffiReal>>()    // con_position
+        .Arg<xffi::BufferR2<XffiReal>>()    // con_rotation [3,3]
+        .Arg<xffi::BufferR0<XffiReal>>()    // dt
+        .Ret<xffi::BufferR1<XffiReal>>()    // dyn_velocity_out
+        .Ret<xffi::BufferR1<XffiReal>>()    // dyn_angular_velocity_out
+        .Ret<xffi::BufferR1<XffiReal>>()    // diagnostics
+        .Attr<double>("dyn_inv_mass")
+        .Attr<double>("map_thickness")
         .Attr<double>("tolerance")
         .Attr<int64_t>("max_iterations"));
 
@@ -922,6 +992,7 @@ NB_MODULE(HAGELSLAG_FFI_MODULE_NAME, m) {
   m.def("hagelslag_search_update", []() { return Capsule(HagelslagSearchUpdate); });
   m.def("hagelslag_bender_boundary_update", []() { return Capsule(HagelslagBenderBoundaryUpdate); });
   m.def("hagelslag_bender_rigid_contact_solve", []() { return Capsule(HagelslagBenderRigidContactSolve); });
+  m.def("hagelslag_bender_static_contact_solve", []() { return Capsule(HagelslagBenderStaticContactSolve); });
   m.def("hagelslag_dfsph_density_factor", []() { return Capsule(HagelslagDensityFactor); });
   m.def("hagelslag_dfsph_divergence_solve", []() { return Capsule(HagelslagDivergenceSolve); });
   m.def("hagelslag_nonpressure_forces", []() { return Capsule(HagelslagNonpressure); });

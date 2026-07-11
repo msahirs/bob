@@ -187,6 +187,7 @@ def register_ffi_targets(dtype=jnp.float32) -> None:
         "hagelslag_search_update",
         "hagelslag_bender_boundary_update",
         "hagelslag_bender_rigid_contact_solve",
+        "hagelslag_bender_static_contact_solve",
         "hagelslag_dfsph_density_factor",
         "hagelslag_dfsph_divergence_solve",
         "hagelslag_nonpressure_forces",
