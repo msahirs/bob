@@ -19,9 +19,8 @@ struct FluidModelView {
   const Real* boundary_positions = nullptr;
   const Real* boundary_velocities = nullptr;
   const Real* boundary_volumes = nullptr;
-  // World-space outward (fluid-side) unit contact normal per (body, particle),
-  // same [boundary_body_count, boundary_count, 3] layout as boundary_positions;
-  // zero where there is no contact. Consumed by the rigid-body no-slip solver.
+  // World-space outward unit normal per mapped boundary point, with the same
+  // [boundary_body_count, boundary_count, 3] layout as boundary_positions.
   const Real* boundary_normals = nullptr;
   int64_t capacity = 0;
   int64_t active_count = 0;
@@ -47,6 +46,10 @@ struct FluidModelView {
   Real* body_force = nullptr;
   Real* body_torque = nullptr;
   const Real* body_position = nullptr;
+  const Real* body_inv_mass = nullptr;
+  const Real* body_world_inertia_inverse = nullptr;
+  const bool* body_dynamic = nullptr;
+  const Real* body_angular_velocity = nullptr;
   int64_t force_thread_stride = 0;
 
   // Offset (in elements) of body b's boundary volume for fluid particle i.

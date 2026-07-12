@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <algorithm>
+#include <parallel/algorithm>
 
 
 namespace CompactNSearch
@@ -62,9 +63,11 @@ NeighborhoodSearch::z_sort()
 	for (PointSet& d : m_point_sets)
 	{
 		d.m_sort_table.resize(d.n_points());
-		std::iota(d.m_sort_table.begin(), d.m_sort_table.end(), 0);
+		#pragma omp parallel for schedule(static)
+		for (std::size_t i = 0; i < d.m_sort_table.size(); ++i)
+			d.m_sort_table[i] = static_cast<unsigned int>(i);
 
-		std::sort(d.m_sort_table.begin(), d.m_sort_table.end(),
+		__gnu_parallel::sort(d.m_sort_table.begin(), d.m_sort_table.end(),
 			[&](unsigned int a, unsigned int b)
 		{
 			return z_value(cell_index(d.point(a))) < z_value(cell_index(d.point(b)));
@@ -386,8 +389,10 @@ NeighborhoodSearch::query()
 		{
 			auto &n = d.m_neighbors[j];
 			n.resize(d.n_points());
-			for (auto& n_ : n)
+			#pragma omp parallel for schedule(static)
+			for (std::size_t point = 0; point < n.size(); ++point)
 			{
+				auto& n_ = n[point];
 				n_.clear();
 				if (m_activation_table.is_active(i, j))
 					n_.reserve(INITIAL_NUMBER_OF_NEIGHBORS);
@@ -735,4 +740,3 @@ NeighborhoodSearch::query(Real const* xa, std::vector<std::vector<unsigned int>>
 
 
 }
-

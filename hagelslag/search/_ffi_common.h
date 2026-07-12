@@ -55,22 +55,26 @@ inline xffi::Error CheckVec3(xffi::BufferR2<XffiReal> x, const char* name) {
 }
 
 inline int64_t CountActive(const bool* active, int64_t capacity, int64_t requested) {
-  int64_t n = std::min<int64_t>(capacity, requested);
-  while (n > 0 && !active[n - 1]) {
-    --n;
+  const int64_t n = std::min<int64_t>(capacity, requested);
+  int64_t last = -1;
+  #pragma omp parallel for reduction(max:last) schedule(static)
+  for (int64_t i = 0; i < n; ++i) {
+    if (active[i]) last = i;
   }
-  return n;
+  return last + 1;
 }
 
 template <typename T>
 inline void Copy1(const T* in, T* out, int64_t n) {
   if (in == out) return;
-  std::copy(in, in + n, out);
+  #pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < n; ++i) out[i] = in[i];
 }
 
 inline void Copy3(const Real* in, Real* out, int64_t n) {
   if (in == out) return;
-  std::copy(in, in + 3 * n, out);
+  #pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < 3 * n; ++i) out[i] = in[i];
 }
 
 }  // namespace hagelslag

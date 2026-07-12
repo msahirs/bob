@@ -28,6 +28,18 @@
 namespace hagelslag {
 namespace {
 
+inline void Cross3(const Real* a, const Real* b, Real* out) {
+  out[0] = a[1] * b[2] - a[2] * b[1];
+  out[1] = a[2] * b[0] - a[0] * b[2];
+  out[2] = a[0] * b[1] - a[1] * b[0];
+}
+
+inline void Mat3Vec(const Real* matrix, const Real* vector, Real* out) {
+  out[0] = matrix[0] * vector[0] + matrix[1] * vector[1] + matrix[2] * vector[2];
+  out[1] = matrix[3] * vector[0] + matrix[4] * vector[1] + matrix[5] * vector[2];
+  out[2] = matrix[6] * vector[0] + matrix[7] * vector[1] + matrix[8] * vector[2];
+}
+
 struct DfsphScratch {
   std::vector<Real> density_change;
   std::vector<Real> density_adv;
@@ -35,6 +47,8 @@ struct DfsphScratch {
   std::vector<Real> accel;
   std::vector<Real> aij;
   std::vector<Real> residual;
+  std::vector<Real> body_linear_accel;
+  std::vector<Real> body_angular_accel;
 };
 
 thread_local DfsphScratch g_scratch;
@@ -48,6 +62,39 @@ inline DfsphScratch& Scratch(int64_t n) {
   scratch.aij.resize(n);
   scratch.residual.resize(n);
   return scratch;
+}
+
+void ClearBodyReaction(const FluidModelView& fluid) {
+  if (fluid.body_force == nullptr || fluid.body_torque == nullptr) return;
+  const int64_t count = fluid.boundary_body_count * fluid.force_thread_stride * 3;
+  std::fill(fluid.body_force, fluid.body_force + count, Real{0});
+  std::fill(fluid.body_torque, fluid.body_torque + count, Real{0});
+}
+
+void ComputeTrialBodyAcceleration(const FluidModelView& fluid, DfsphScratch& scratch) {
+  const int64_t body_count = fluid.boundary_body_count;
+  scratch.body_linear_accel.assign(static_cast<size_t>(body_count) * 3, Real{0});
+  scratch.body_angular_accel.assign(static_cast<size_t>(body_count) * 3, Real{0});
+  if (fluid.body_force == nullptr || fluid.body_inv_mass == nullptr ||
+      fluid.body_world_inertia_inverse == nullptr || fluid.body_dynamic == nullptr) return;
+  #pragma omp parallel for schedule(static)
+  for (int64_t b = 0; b < body_count; ++b) {
+    if (!fluid.body_dynamic[b]) continue;
+    Real force[3] = {0, 0, 0};
+    Real torque[3] = {0, 0, 0};
+    for (int64_t t = 0; t < fluid.force_thread_stride; ++t) {
+      const int64_t base = 3 * (b * fluid.force_thread_stride + t);
+      for (int c = 0; c < 3; ++c) {
+        force[c] += fluid.body_force[base + c];
+        torque[c] += fluid.body_torque[base + c];
+      }
+    }
+    for (int c = 0; c < 3; ++c) {
+      scratch.body_linear_accel[3 * b + c] = fluid.body_inv_mass[b] * force[c];
+    }
+    Mat3Vec(fluid.body_world_inertia_inverse + 9 * b, torque,
+            scratch.body_angular_accel.data() + 3 * b);
+  }
 }
 
 
@@ -174,6 +221,8 @@ void ComputeAijPj(
     CompactNSearch::PointSet const& ps,
     const FluidModelView& fluid,
     const Real* accel,
+    const Real* body_linear_accel,
+    const Real* body_angular_accel,
     Real* out) {
   const int64_t n = fluid.active_count;
   HAGELSLAG_GATHER_PARALLEL_FOR
@@ -190,7 +239,7 @@ void ComputeAijPj(
                   (accel[3 * i + 1] - accel[3 * j + 1]) * vg[1] +
                   (accel[3 * i + 2] - accel[3 * j + 2]) * vg[2]);
       }
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t body) {
           Real dx[3], grad[3];
           BoundaryDisplacement(fluid, i, j, dx);
           CubicKernelGrad(dx, fluid.support_radius, grad);
@@ -199,7 +248,20 @@ void ComputeAijPj(
               fluid.boundary_volumes[j] * grad[1],
               fluid.boundary_volumes[j] * grad[2],
           };
-          value += accel[3 * i + 0] * vg[0] + accel[3 * i + 1] * vg[1] + accel[3 * i + 2] * vg[2];
+          Real boundary_accel[3] = {0, 0, 0};
+          if (body_linear_accel != nullptr && body_angular_accel != nullptr) {
+            const Real* xj = fluid.boundary_positions + 3 * j;
+            const Real* center = fluid.body_position + 3 * body;
+            const Real r[3] = {xj[0] - center[0], xj[1] - center[1], xj[2] - center[2]};
+            Real angular_point[3];
+            Cross3(body_angular_accel + 3 * body, r, angular_point);
+            for (int c = 0; c < 3; ++c) {
+              boundary_accel[c] = body_linear_accel[3 * body + c] + angular_point[c];
+            }
+          }
+          value += (accel[3 * i + 0] - boundary_accel[0]) * vg[0]
+              + (accel[3 * i + 1] - boundary_accel[1]) * vg[1]
+              + (accel[3 * i + 2] - boundary_accel[2]) * vg[2];
       });
     }
     out[i] = value;
@@ -232,10 +294,39 @@ void ComputeDensitiesAndFactors(
     int64_t* pair_offsets) {
   const int64_t n = fluid.active_count;
   const Real w0 = CubicKernel(Real{0.0}, fluid.support_radius);
-  // CSR row offsets for the precomputed V_j*gradW written in this same pass.
-  pair_offsets[0] = 0;
+  // Parallel blocked prefix sum for the CSR row offsets of precomputed
+  // V_j*gradW. Every size-dependent phase is distributed across the OpenMP
+  // team; only the prefix over the team-sized block totals is scalar.
+  const int thread_count = std::max(1, omp_get_max_threads());
+  std::vector<int64_t> block_sums(static_cast<size_t>(thread_count), 0);
+  std::vector<int64_t> block_offsets(static_cast<size_t>(thread_count), 0);
+  #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
-    pair_offsets[i + 1] = pair_offsets[i] + static_cast<int64_t>(ps.neighbor_list(0, static_cast<unsigned int>(i)).size());
+    pair_offsets[i + 1] = static_cast<int64_t>(ps.neighbor_list(0, static_cast<unsigned int>(i)).size());
+  }
+  #pragma omp parallel for schedule(static)
+  for (int t = 0; t < thread_count; ++t) {
+    const int64_t begin = n * t / thread_count;
+    const int64_t end = n * (t + 1) / thread_count;
+    int64_t sum = 0;
+    for (int64_t i = begin; i < end; ++i) sum += pair_offsets[i + 1];
+    block_sums[static_cast<size_t>(t)] = sum;
+  }
+  for (int t = 1; t < thread_count; ++t) {
+    block_offsets[static_cast<size_t>(t)] =
+        block_offsets[static_cast<size_t>(t - 1)] + block_sums[static_cast<size_t>(t - 1)];
+  }
+  #pragma omp parallel for schedule(static)
+  for (int t = 0; t < thread_count; ++t) {
+    const int64_t begin = n * t / thread_count;
+    const int64_t end = n * (t + 1) / thread_count;
+    int64_t offset = block_offsets[static_cast<size_t>(t)];
+    for (int64_t i = begin; i < end; ++i) {
+      const int64_t count = pair_offsets[i + 1];
+      pair_offsets[i] = offset;
+      offset += count;
+    }
+    if (t == thread_count - 1) pair_offsets[n] = offset;
   }
   HAGELSLAG_GATHER_PARALLEL_FOR
   for (int64_t i = 0; i < n; ++i) {
@@ -292,6 +383,7 @@ void ComputeDensitiesAndFactors(
     neighbor_counts[i] = count;
     boundary_kernel_sums[i] = boundary_kernel_sum;
   }
+  #pragma omp parallel for schedule(static)
   for (int64_t i = n; i < fluid.capacity; ++i) {
     densities[i] = fluid.density0;
     factors[i] = Real{0.0};
@@ -332,8 +424,11 @@ void SolveDivergence(
   int iterations = 0;
   Real avg_error = std::numeric_limits<Real>::infinity();
   while ((iterations < config.min_iterations || avg_error > eta) && iterations < config.max_iterations) {
-    ComputePressureAccel(ps, fluid, pressure, accel);
-    ComputeAijPj(ps, fluid, accel, aij);
+    ClearBodyReaction(fluid);
+    ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
+    ComputeTrialBodyAcceleration(fluid, scratch);
+    ComputeAijPj(ps, fluid, accel, scratch.body_linear_accel.data(),
+                 scratch.body_angular_accel.data(), aij);
     #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n; ++i) {
       Real value = std::min(-density_change[i] - dt * aij[i], Real{0.0});
@@ -347,6 +442,7 @@ void SolveDivergence(
     ++iterations;
   }
   // Final acceleration pass applies the fluid->rigid reaction forces.
+  ClearBodyReaction(fluid);
   ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
   #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
@@ -359,6 +455,7 @@ void SolveDivergence(
       pressure_out[i] = Real{0.0};
     }
   }
+  #pragma omp parallel for schedule(static)
   for (int64_t i = n; i < fluid.capacity; ++i) pressure_out[i] = Real{0.0};
   diagnostics[4] = static_cast<Real>(iterations);
   diagnostics[5] = avg_error;
@@ -382,6 +479,7 @@ void ComputeNonPressureForces(
     accelerations[3 * i + 1] = a ? config.gravity[1] : Real{0.0};
     accelerations[3 * i + 2] = a ? config.gravity[2] : Real{0.0};
   }
+  #pragma omp parallel for schedule(static)
   for (int64_t i = n; i < fluid.capacity; ++i) {
     accelerations[3 * i + 0] = Real{0.0};
     accelerations[3 * i + 1] = Real{0.0};
@@ -445,8 +543,11 @@ void SolvePressure(
   int iterations = 0;
   Real avg_error = std::numeric_limits<Real>::infinity();
   while ((iterations < config.min_iterations || avg_error > eta) && iterations < config.max_iterations) {
-    ComputePressureAccel(ps, fluid, pressure, accel);
-    ComputeAijPj(ps, fluid, accel, aij);
+    ClearBodyReaction(fluid);
+    ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
+    ComputeTrialBodyAcceleration(fluid, scratch);
+    ComputeAijPj(ps, fluid, accel, scratch.body_linear_accel.data(),
+                 scratch.body_angular_accel.data(), aij);
     #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n; ++i) {
       const Real value = std::min(Real{1.0} - density_adv[i] - dt * dt * aij[i], Real{0.0});
@@ -459,6 +560,7 @@ void SolvePressure(
     ++iterations;
   }
   // Final acceleration pass applies the fluid->rigid reaction forces.
+  ClearBodyReaction(fluid);
   ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
   #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
@@ -471,6 +573,7 @@ void SolvePressure(
       pressure_out[i] = Real{0.0};
     }
   }
+  #pragma omp parallel for schedule(static)
   for (int64_t i = n; i < fluid.capacity; ++i) pressure_out[i] = Real{0.0};
   diagnostics[8] = static_cast<Real>(iterations);
   diagnostics[9] = avg_error;

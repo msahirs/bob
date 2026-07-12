@@ -2,6 +2,8 @@
 
 #include <cmath>
 
+#include <omp.h>
+
 #include "hagelslag/solvers/dfsph/_kernels.h"
 #include "hagelslag/solvers/dfsph/_neighbor_iteration.h"
 
@@ -76,7 +78,7 @@ void ApplyStandardViscosity(
       az += coeff * grad[2];
     }
     if (config.boundary_viscosity != Real{0}) {
-      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
+      ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t body) {
           // No-slip via tangential spreading (SPlisHSPlasH Viscosity_Standard,
           // volume-map branch): the boundary volume Vj is split into 4 virtual
           // samples placed in the tangent plane at the contact xj, so the viscous
@@ -94,9 +96,7 @@ void ApplyStandardViscosity(
           Real t1[3], t2[3];
           OrthogonalVectors(normal, t1, t2);
           const Real dist = (Real{1.0} - nl / fluid.support_radius) * fluid.support_radius;
-          // Boundary point velocity (velocity at xj; reused for all 4 samples --
-          // exact for static walls, ~exact for slowly moving bodies).
-          const Real bv[3] = {
+          const Real bv_xj[3] = {
               fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 0] : Real{0},
               fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 1] : Real{0},
               fluid.boundary_velocities ? fluid.boundary_velocities[3 * j + 2] : Real{0},
@@ -108,11 +108,21 @@ void ApplyStandardViscosity(
             const Real* t = tangent[s];
             const Real sgn = signs[s];
             // sample xk = xj +/- t*dist; xixk = xi - xk.
-            Real xixk[3] = {
-                xi[0] - (xj[0] + sgn * dist * t[0]),
-                xi[1] - (xj[1] + sgn * dist * t[1]),
-                xi[2] - (xj[2] + sgn * dist * t[2]),
-            };
+            const Real xk[3] = {
+                xj[0] + sgn * dist * t[0],
+                xj[1] + sgn * dist * t[1],
+                xj[2] + sgn * dist * t[2]};
+            const Real xixk[3] = {xi[0] - xk[0], xi[1] - xk[1], xi[2] - xk[2]};
+            Real bv[3] = {bv_xj[0], bv_xj[1], bv_xj[2]};
+            if (fluid.body_angular_velocity != nullptr) {
+              const Real offset[3] = {xk[0] - xj[0], xk[1] - xj[1], xk[2] - xj[2]};
+              const Real* omega = fluid.body_angular_velocity + 3 * body;
+              const Real angular_velocity[3] = {
+                  omega[1] * offset[2] - omega[2] * offset[1],
+                  omega[2] * offset[0] - omega[0] * offset[2],
+                  omega[0] * offset[1] - omega[1] * offset[0]};
+              for (int c = 0; c < 3; ++c) bv[c] += angular_velocity[c];
+            }
             Real grad[3];
             CubicKernelGrad(xixk, fluid.support_radius, grad);
             const Real r2 = xixk[0] * xixk[0] + xixk[1] * xixk[1] + xixk[2] * xixk[2];
@@ -121,9 +131,23 @@ void ApplyStandardViscosity(
                 (fluid.velocities[3 * i + 1] - bv[1]) * xixk[1] +
                 (fluid.velocities[3 * i + 2] - bv[2]) * xixk[2];
             const Real coeff = (Real{10.0} * config.boundary_viscosity * vol * projected) / (r2 + Real{0.01} * h2);
-            ax += coeff * grad[0];
-            ay += coeff * grad[1];
-            az += coeff * grad[2];
+            const Real sample_accel[3] = {coeff * grad[0], coeff * grad[1], coeff * grad[2]};
+            ax += sample_accel[0];
+            ay += sample_accel[1];
+            az += sample_accel[2];
+            if (fluid.body_force != nullptr && fluid.body_torque != nullptr &&
+                fluid.body_position != nullptr) {
+              const Real mass = fluid.density0 * fluid.volumes[i];
+              const Real force[3] = {
+                  -mass * sample_accel[0], -mass * sample_accel[1], -mass * sample_accel[2]};
+              const Real* center = fluid.body_position + 3 * body;
+              const Real arm[3] = {xk[0] - center[0], xk[1] - center[1], xk[2] - center[2]};
+              const int64_t base = 3 * (body * fluid.force_thread_stride + omp_get_thread_num());
+              for (int c = 0; c < 3; ++c) fluid.body_force[base + c] += force[c];
+              fluid.body_torque[base + 0] += arm[1] * force[2] - arm[2] * force[1];
+              fluid.body_torque[base + 1] += arm[2] * force[0] - arm[0] * force[2];
+              fluid.body_torque[base + 2] += arm[0] * force[1] - arm[1] * force[0];
+            }
           }
       });
     }

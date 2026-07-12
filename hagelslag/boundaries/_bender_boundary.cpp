@@ -170,9 +170,8 @@ void ComputeBenderBoundaryState(
     boundary_velocities[3 * i + 0] = Real{0};
     boundary_velocities[3 * i + 1] = Real{0};
     boundary_velocities[3 * i + 2] = Real{0};
-    // World-space outward (fluid-side) contact normal, zero unless a valid
-    // contact is registered below. Consumed by the rigid-body no-slip contact
-    // solver, which needs the surface normal at each fluid<->body contact.
+    // World-space outward boundary normal, zero unless a valid mapped boundary
+    // point is registered below.
     boundary_normals[3 * i + 0] = Real{0};
     boundary_normals[3 * i + 1] = Real{0};
     boundary_normals[3 * i + 2] = Real{0};
@@ -219,13 +218,8 @@ void ComputeBenderBoundaryState(
             active_boundary_count += 1;
           }
         } else if (dist <= Real{0}) {
-          // Particle has tunneled through the boundary in one step (typically
-          // a high-velocity splash particle moving farther than the contact
-          // band in a single dt). Push it back toward the surface in small
-          // steps and kill its velocity -- exactly SPlisHSPlasH's "particle in
-          // boundary" fallback in TimeStep::computeVolumeAndBoundaryX:
-          //   delta = min(2*particleRadius - dist, 0.1*particleRadius)
-          //   position += delta * normal;  velocity = 0
+          // Preserve particle momentum and keep a penetrated query coupled to
+          // the boundary. Nonpenetration belongs to the interface solve.
           Real normal[3];
           RotateVectorToWorld(boundary, grad_local, normal);
           const Real normal_len = std::sqrt(Dot3(normal, normal));
@@ -233,22 +227,22 @@ void ComputeBenderBoundaryState(
             normal[0] /= normal_len;
             normal[1] /= normal_len;
             normal[2] /= normal_len;
-            Real delta = Real{2} * boundary.particle_radius - dist;
-            delta = std::min(delta, Real{0.1} * boundary.particle_radius);
-            xi[0] += delta * normal[0];
-            xi[1] += delta * normal[1];
-            xi[2] += delta * normal[2];
+            const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
+            boundary_positions[3 * i + 0] = xi[0] - dist * normal[0];
+            boundary_positions[3 * i + 1] = xi[1] - dist * normal[1];
+            boundary_positions[3 * i + 2] = xi[2] - dist * normal[2];
+            boundary_normals[3 * i + 0] = normal[0];
+            boundary_normals[3 * i + 1] = normal[1];
+            boundary_normals[3 * i + 2] = normal[2];
+            BoundaryPointVelocity(boundary, boundary_positions + 3 * i, boundary_velocities + 3 * i);
+            boundary_volumes[i] = std::max(volume, Real{0});
+            if (boundary_volumes[i] > Real{0}) active_boundary_count += 1;
           }
-          vi[0] = vi[1] = vi[2] = Real{0};
-          boundary_volumes[i] = Real{0};
           tunneled_count += 1;
         }
       }
-      // If the particle is entirely outside the volume map's grid extent
-      // (!in_map), SPlisHSPlasH's dist stays at numeric_limits::max() and no
-      // correction is applied (their comment: "if dist is
-      // numeric_limits<double>::max(), then the particle is not close to the
-      // current boundary"). Match that: do nothing here too.
+      // The map includes eight support radii of padding; out-of-map particles
+      // have no kernel interaction with this boundary in the current step.
     }
     positions_out[3 * i + 0] = xi[0];
     positions_out[3 * i + 1] = xi[1];
@@ -257,6 +251,7 @@ void ComputeBenderBoundaryState(
     velocities_out[3 * i + 1] = vi[1];
     velocities_out[3 * i + 2] = vi[2];
   }
+  #pragma omp parallel for schedule(static)
   for (int64_t i = n; i < capacity; ++i) {
     boundary_volumes[i] = Real{0};
     boundary_positions[3 * i + 0] = positions[3 * i + 0];

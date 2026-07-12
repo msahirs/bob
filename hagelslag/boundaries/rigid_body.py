@@ -96,8 +96,7 @@ class RigidBodyState:
         return self.dynamic
 
     def world_inertia_inverse(self) -> jax.Array:
-        local_to_world = self.rotation.T
-        return local_to_world @ self.body_inertia_inverse @ local_to_world.T
+        return self.rotation @ self.body_inertia_inverse @ self.rotation.T
 
     def local_to_world(self, points: jax.Array) -> jax.Array:
         """Maps body-local point(s) [.,3] to world space. Matches the C++
@@ -171,8 +170,7 @@ class RigidBodyState:
         if not self.dynamic:
             return self
         position = self.position + dt * self.velocity
-        local_to_world = _rotation_delta(self.angular_velocity, dt) @ self.rotation.T
-        rotation = _orthonormalize(local_to_world).T
+        rotation = _orthonormalize(_rotation_delta(self.angular_velocity, dt) @ self.rotation)
         return RigidBodyState(
             position=position,
             rotation=rotation,

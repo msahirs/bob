@@ -8,7 +8,7 @@ import jax.numpy as jnp
 from ..runtime.config import DamBreakConfig
 from .base import BoundaryModel
 from .rigid_body import RigidBodyState
-from .volume_map import BoxVolumeMap
+from .volume_map import BoxVolumeMap, _legendre_gauss
 
 
 _VOLUME_MAP_CACHE: dict[
@@ -83,21 +83,34 @@ def _cached_box_volume_map(
 
 
 def volume_map_surface_samples(volume_map: BoxVolumeMap, dtype: jnp.dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Zero-isosurface sample points (local frame) and their contact weights,
-    computed once from the volume-map node grid: project each node onto the
-    surface along its SDF normal, weighting nodes near the surface most. Used by
-    the rigid-vs-static-container face-contact solver (restored from the pre-C++
-    bender2019.py)."""
-    grid = volume_map.m_map
-    node_positions = jnp.asarray(grid.m_node_positions, dtype=dtype)
-    signed_distance, normal = volume_map.signed_distance_and_normal(node_positions)
-    signed_distance = jnp.asarray(signed_distance, dtype=dtype)
-    normal = jnp.asarray(normal, dtype=dtype)
-    surface_points = node_positions - signed_distance[:, None] * normal
-    band = jnp.asarray(jnp.max(grid.m_cell_size), dtype=dtype)
-    cell_volume = jnp.asarray(jnp.prod(grid.m_cell_size), dtype=dtype)
-    shell_weight = jnp.maximum(1.0 - jnp.abs(signed_distance) / jnp.maximum(band, 1.0e-12), 0.0)
-    return surface_points, shell_weight * cell_volume / jnp.maximum(band, 1.0e-12)
+    """Exact tensor-product quadrature on all six geometric box faces.
+
+    The volume map's thickness belongs to the SPH boundary-volume field; rigid
+    contact uses the configured solid geometry itself.  Gauss points avoid
+    duplicated edge/corner area and integrate the surface pressure moments
+    needed for force and torque exactly for a box.
+    """
+    lo = jnp.asarray(volume_map.box_min, dtype=dtype)
+    hi = jnp.asarray(volume_map.box_max, dtype=dtype)
+    nodes, line_weights = _legendre_gauss(8, dtype)
+    u = 0.5 * (nodes + 1.0)
+    a, b = jnp.meshgrid(u, u, indexing="ij")
+    wa, wb = jnp.meshgrid(line_weights, line_weights, indexing="ij")
+    uv = jnp.stack((a.reshape(-1), b.reshape(-1)), axis=1)
+    unit_weights = 0.25 * (wa * wb).reshape(-1)
+    points = []
+    weights = []
+    for axis in range(3):
+        other = tuple(i for i in range(3) if i != axis)
+        area = (hi[other[0]] - lo[other[0]]) * (hi[other[1]] - lo[other[1]])
+        for side in range(2):
+            face = jnp.broadcast_to(0.5 * (lo + hi), (uv.shape[0], 3))
+            face = face.at[:, axis].set((lo if side == 0 else hi)[axis])
+            face = face.at[:, other[0]].set(lo[other[0]] + uv[:, 0] * (hi[other[0]] - lo[other[0]]))
+            face = face.at[:, other[1]].set(lo[other[1]] + uv[:, 1] * (hi[other[1]] - lo[other[1]]))
+            points.append(face)
+            weights.append(area * unit_weights)
+    return jnp.concatenate(points, axis=0), jnp.concatenate(weights, axis=0)
 
 
 @jax.tree_util.register_pytree_node_class
@@ -114,8 +127,8 @@ class Bender2019RuntimeData:
     map_cells: jnp.ndarray
     signed_distance_nodes: jnp.ndarray
     boundary_volume_nodes: jnp.ndarray
-    # Surface sample points (local frame) on the body's zero-isosurface and
-    # their per-sample weights, precomputed once from the volume-map node grid.
+    # Surface quadrature points (local frame) on the body's geometric surface
+    # and their area weights, precomputed once for the box.
     # Used by the rigid-vs-static-container face-contact solver.
     surface_local_points: jnp.ndarray
     surface_weights: jnp.ndarray

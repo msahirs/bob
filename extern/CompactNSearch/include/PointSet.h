@@ -165,14 +165,12 @@ PointSet::sort_field(T* lst) const
 		return;
 	}
 
-	std::vector<T> tmp(lst, lst + m_sort_table.size());
-	std::transform(m_sort_table.begin(), m_sort_table.end(), 
-#ifdef _MSC_VER
-		stdext::unchecked_array_iterator<T*>(lst),
-#else
-		lst,
-#endif
-		[&](int i){ return tmp[i]; });
+	std::vector<T> tmp(m_sort_table.size());
+	#pragma omp parallel for schedule(static)
+	for (std::size_t i = 0; i < m_sort_table.size(); ++i)
+		tmp[i] = lst[i];
+	#pragma omp parallel for schedule(static)
+	for (std::size_t i = 0; i < m_sort_table.size(); ++i)
+		lst[i] = tmp[m_sort_table[i]];
 }
 }
-
