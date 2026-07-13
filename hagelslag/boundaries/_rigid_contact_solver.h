@@ -6,18 +6,11 @@
 
 namespace hagelslag {
 
-// One dynamic rigid body's non-penetration contact against one static box
-// container, solved as a coupled implicit interface complementarity problem.
-//
-// Each of the dynamic body's body-local surface samples is mapped to the
-// container's local frame, where all six planar box inequalities define the
-// exact end-step gap constraints. Each surface sample carries a non-negative normal
-// pressure-impulse density enforcing the discrete non-penetration velocity
-// required to eliminate penetration after this time step. Per
-// iteration all
-// samples are updated simultaneously and their quadrature-integrated impulse
-// and torque are applied to the body. Momentum is
-// conserved (the static container has infinite mass and absorbs the reaction).
+// Batched non-penetration for arbitrary rigid-body contact rows. Every row
+// carries body indices, a world contact point/normal, gap, and surface area.
+// All rows update simultaneously; their area-integrated equal-and-opposite
+// impulses and torques are applied to every body before one global residual is
+// evaluated.
 //
 // The solve is impulse/velocity only. Penetration receives the exact discrete
 // target penetration / dt, with no Baumgarte gain,
@@ -26,29 +19,22 @@ namespace hagelslag {
 // drops below `tolerance` or `max_iterations` is reached; the body velocity /
 // angular velocity are corrected in place.
 //
-// Buffers (all body-local for the surface samples, world for the container pose):
-//   surface_local     [S,3]  dynamic-body-local surface sample points
-//   dyn_position/rotation      dynamic body world pose (rotation row-major 3x3,
-//                              world-to-local convention matching WorldToLocal)
-//   box_min/box_max   [3]     container box half-extents in ITS local frame
-//   con_position/rotation      container world pose
-// The dynamic body's inverse mass / world inverse inertia are supplied directly.
 // Returns the number of outer iterations run.
-int SolveStaticBoxContacts(
-    const Real* surface_local,       // [S,3]
-    const Real* surface_weights,     // [S]
-    int64_t sample_count,
-    const Real* dyn_position,        // [3]
-    const Real* dyn_rotation,        // [9] world-to-local (row major)
-    Real dyn_inv_mass,
-    const Real* dyn_world_inertia_inverse,  // [9]
-    Real* dyn_velocity,              // [3] read-write
-    Real* dyn_angular_velocity,      // [3] read-write
-    const Real* box_min,             // [3] container local
-    const Real* box_max,             // [3] container local
-    const bool* closed_faces,        // [6] container face mask
-    const Real* con_position,        // [3]
-    const Real* con_rotation,        // [9] world-to-local (row major)
+int SolveRigidContactsBatched(
+    const Real* contact_points,      // [C,3] world
+    const Real* contact_normals,     // [C,3], points from body B toward body A
+    const Real* contact_gaps,        // [C]
+    const Real* contact_weights,     // [C]
+    const int32_t* contact_body_a,   // [C]
+    const int32_t* contact_body_b,   // [C], -1 for static world
+    int64_t contact_count,
+    int64_t body_count,
+    const Real* dyn_position,        // [B,3]
+    const Real* dyn_rotation,        // [B,3,3]
+    const Real* dyn_inv_mass,        // [B]
+    const Real* dyn_world_inertia_inverse,  // [B,3,3]
+    Real* dyn_velocity,              // [B,3] read-write
+    Real* dyn_angular_velocity,      // [B,3] read-write
     Real dt,
     Real tolerance,
     int max_iterations,

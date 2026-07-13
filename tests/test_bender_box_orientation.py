@@ -6,6 +6,7 @@ import numpy as np
 
 from hagelslag.boundaries.boundary_model_bender2019 import Bender2019RuntimeData, volume_map_surface_samples
 from hagelslag.boundaries.rigid_body import RigidBodyState
+from hagelslag.boundaries.rigid_geometry import BoxGeometry
 from hagelslag.boundaries.volume_map import BoxVolumeMap
 from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
 
@@ -62,10 +63,11 @@ def _query_boundary(body: Bender2019RuntimeData, fluid_positions: jax.Array):
 
 def test_solid_inside_box_uses_exterior_fluid_side():
     size = jnp.asarray((0.1, 0.1, 0.1), dtype=jnp.float32)
-    body = RigidBodyState.dynamic_box(
+    mass, inertia_inverse = BoxGeometry(tuple(float(v) for v in size)).mass_properties(500.0, jnp.float32)
+    body = RigidBodyState.from_mass_properties(
         center=jnp.asarray((0.0, 0.0, 0.0), dtype=jnp.float32),
-        size=size,
-        density=500.0,
+        mass=mass,
+        body_inertia_inverse=inertia_inverse,
     )
     volume_map = BoxVolumeMap(
         box_min=-0.5 * size,

@@ -11,12 +11,13 @@ import jax
 import jax.numpy as jnp
 
 from ...boundaries.registry import create_boundary_model
+from ...boundaries.contact_constraints import build_rigid_contact_constraints
 from ...boundaries.boundary_model_bender2019 import (
     Bender2019RuntimeData,
     bender_bodies,
     build_bender_boundary_set,
 )
-from ...boundaries.rigid_body import RigidBodyState, stack_kinematics
+from ...boundaries.rigid_body import integrate_kinematics_batch, stack_kinematics
 from ...forces.viscosity import create_viscosity
 from ...search.compact_nsearch import register_ffi_targets, target_name
 from ...geometry.fluid_block import make_fluid_block
@@ -381,9 +382,9 @@ class DFSPH:
         stats["native_sorted"] = float(diagnostics[11])
         stats["native_boundary_particles"] = float(diagnostics[12])
         # Rigid-body vs static-container contact solve convergence.
-        stats["native_static_contact_iterations"] = float(diagnostics[27])
-        stats["native_static_contact_residual"] = float(diagnostics[28])
-        stats["native_static_contact_count"] = float(diagnostics[30])
+        stats["native_rigid_contact_iterations"] = float(diagnostics[27])
+        stats["native_rigid_contact_residual"] = float(diagnostics[28])
+        stats["native_rigid_contact_count"] = float(diagnostics[30])
         self.last_step_report = report
         self.last_step_stats = stats
         self.last_step_diagnostics = report.as_diagnostics() | {
@@ -642,77 +643,6 @@ def _world_inertia_inverse(body_inertia_inverse: jax.Array, rotation: jax.Array)
     return rotation @ body_inertia_inverse @ rotation.T
 
 
-def _solve_static_contacts(
-    dynamic_body: Bender2019RuntimeData,
-    static_body: Bender2019RuntimeData,
-    shell_local: jax.Array,
-    shell_weights: jax.Array,
-    dyn_position: jax.Array,
-    dyn_rotation: jax.Array,
-    dyn_velocity: jax.Array,
-    dyn_angular_velocity: jax.Array,
-    con_position: jax.Array,
-    con_rotation: jax.Array,
-    *,
-    inv_mass: float,
-    dt: jax.Array,
-    tolerance: float,
-    max_iterations: int,
-    dtype,
-    diag_aval,
-) -> tuple[jax.Array, jax.Array, jax.Array]:
-    """Native distributed complementarity contact of the dynamic body against the
-    static container box (SolveStaticBoxContacts). Returns corrected
-    (velocity, angular_velocity, diagnostics). diagnostics[27] holds the outer
-    iteration count, [28] the end-step gap residual, [30] the contact count for this
-    body's container-contact solve. The constraint is the implicit end-step
-    inequality g + dt*J*v >= 0."""
-    world_inertia = _world_inertia_inverse(
-        jnp.asarray(dynamic_body.rigid_body.body_inertia_inverse, dtype=dtype), dyn_rotation
-    )
-    vec3 = jax.ShapeDtypeStruct((3,), dtype)
-    v_out, w_out, _diag = _ffi_call(
-        target_name("hagelslag_bender_static_contact_solve", dtype),
-        (vec3, vec3, diag_aval),
-        shell_local,
-        shell_weights,
-        dyn_position,
-        dyn_rotation,
-        world_inertia,
-        dyn_velocity,
-        dyn_angular_velocity,
-        jnp.asarray(static_body.box_min, dtype=dtype),
-        jnp.asarray(static_body.box_max, dtype=dtype),
-        con_position,
-        con_rotation,
-        dt,
-        dtype=dtype,
-        attrs={
-            "dyn_inv_mass": float(inv_mass),
-            "tolerance": float(tolerance),
-            "max_iterations": int(max_iterations),
-            **{f"closed_face_{i}": int(closed) for i, closed in enumerate(static_body.closed_faces)},
-        },
-        has_side_effect=True,
-        input_layouts=(
-            _ROW_MAJOR_VEC,     # surface_local [S,3]
-            _ROW_MAJOR_SCALAR,  # surface_weights [S]
-            _ROW_MAJOR_SCALAR,  # dyn_position [3]
-            _ROW_MAJOR_VEC,     # dyn_rotation [3,3]
-            _ROW_MAJOR_VEC,     # world_inertia [3,3]
-            _ROW_MAJOR_SCALAR,  # dyn_velocity [3]
-            _ROW_MAJOR_SCALAR,  # dyn_angular_velocity [3]
-            _ROW_MAJOR_SCALAR,  # box_min [3]
-            _ROW_MAJOR_SCALAR,  # box_max [3]
-            _ROW_MAJOR_SCALAR,  # con_position [3]
-            _ROW_MAJOR_VEC,     # con_rotation [3,3]
-            _ROW_MAJOR_DT,      # dt
-        ),
-        output_layouts=(_ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR),
-    )
-    return v_out, w_out, _diag
-
-
 def _integrate_rigid_bodies(
     params: DFSPHParameters,
     body_positions: jax.Array,
@@ -724,74 +654,51 @@ def _integrate_rigid_bodies(
     dtype,
     diag_aval,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Advances each dynamic Bender body's pose one step. Each dynamic body's
-    non-penetration against the static container is resolved
-    by the native distributed complementarity contact solve (_solve_static_
-    contacts), then the pose is integrated. Static bodies unchanged. Returns the
-    updated (positions, rotations, velocities, angular_velocities, static_diag)
-    where static_diag carries the container-contact convergence diagnostics."""
+    """Solves all body/container contacts together, then integrates all poses."""
     bodies = _params_bender_bodies(params)
     static_indices = [b for b, body in enumerate(bodies) if not body.rigid_body.dynamic]
     if not any(body.rigid_body.dynamic for body in bodies) or not static_indices:
         zero_diag = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
         return body_positions, body_rotations, body_velocities, body_angular_velocities, zero_diag
 
-    tolerance = float(params.bender_constraint_tolerance)
-    max_iterations = int(params.bender_constraint_max_iterations)
-    container_idx = static_indices[0]  # single static box container
-    container = bodies[container_idx]
-
-    new_positions = []
-    new_rotations = []
-    new_velocities = []
-    new_angular = []
-    static_diag = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
-    for b, body in enumerate(bodies):
-        velocity = body_velocities[b]
-        angular_velocity = body_angular_velocities[b]
-        if body.rigid_body.dynamic:
-            inv_mass = 1.0 / max(float(body.rigid_body.mass), 1.0e-12)
-            velocity, angular_velocity, diag_b = _solve_static_contacts(
-                body,
-                container,
-                jnp.asarray(body.surface_local_points, dtype=dtype),
-                jnp.asarray(body.surface_weights, dtype=dtype),
-                body_positions[b],
-                body_rotations[b],
-                velocity,
-                angular_velocity,
-                body_positions[container_idx],
-                body_rotations[container_idx],
-                inv_mass=inv_mass,
-                dt=dt,
-                tolerance=tolerance,
-                max_iterations=max_iterations,
-                dtype=dtype,
-                diag_aval=diag_aval,
-            )
-            static_diag = static_diag + diag_b
-        rb = RigidBodyState(
-            position=body_positions[b],
-            rotation=body_rotations[b],
-            velocity=velocity,
-            angular_velocity=angular_velocity,
-            mass=body.rigid_body.mass,
-            body_inertia_inverse=body.rigid_body.body_inertia_inverse,
-            dynamic=bool(body.rigid_body.dynamic),
-        )
-        if body.rigid_body.dynamic:
-            rb = rb.integrate(dt)
-        new_positions.append(rb.position)
-        new_rotations.append(rb.rotation)
-        new_velocities.append(rb.velocity)
-        new_angular.append(rb.angular_velocity)
-    return (
-        jnp.stack(new_positions, axis=0),
-        jnp.stack(new_rotations, axis=0),
-        jnp.stack(new_velocities, axis=0),
-        jnp.stack(new_angular, axis=0),
-        static_diag,
+    body_count = len(bodies)
+    contact_points, contact_normals, contact_gaps, contact_weights, contact_body_a, contact_body_b = (
+        build_rigid_contact_constraints(bodies, body_positions, body_rotations, dtype)
     )
+    inv_mass = jnp.asarray(
+        [1.0 / float(body.rigid_body.mass) if body.rigid_body.dynamic else 0.0 for body in bodies], dtype=dtype
+    )
+    world_inertia = jnp.stack([
+        _world_inertia_inverse(jnp.asarray(body.rigid_body.body_inertia_inverse, dtype=dtype), body_rotations[b])
+        for b, body in enumerate(bodies)
+    ])
+    body_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
+    body_velocities, body_angular_velocities, static_diag = _ffi_call(
+        target_name("hagelslag_rigid_contact_solve", dtype),
+        (body_aval, body_aval, diag_aval),
+        contact_points, contact_normals, contact_gaps, contact_weights, contact_body_a, contact_body_b,
+        body_positions, body_rotations,
+        inv_mass, world_inertia, body_velocities, body_angular_velocities,
+        dt,
+        dtype=dtype,
+        attrs={
+            "tolerance": float(params.bender_constraint_tolerance),
+            "max_iterations": int(params.bender_constraint_max_iterations),
+        },
+        has_side_effect=True,
+        input_layouts=(
+            _ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR, _ROW_MAJOR_VEC, _ROW_MAJOR_BATCH_MATRIX,
+            _ROW_MAJOR_SCALAR, _ROW_MAJOR_BATCH_MATRIX, _ROW_MAJOR_VEC, _ROW_MAJOR_VEC,
+            _ROW_MAJOR_DT,
+        ),
+        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
+    )
+    dynamic = jnp.asarray([body.rigid_body.dynamic for body in bodies], dtype=jnp.bool_)
+    body_positions, body_rotations = integrate_kinematics_batch(
+        body_positions, body_rotations, body_velocities, body_angular_velocities, dynamic, dt
+    )
+    return body_positions, body_rotations, body_velocities, body_angular_velocities, static_diag
 
 
 def step(

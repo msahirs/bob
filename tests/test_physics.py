@@ -22,6 +22,7 @@ from hagelslag.kernels import (
     cubic_kernel_gradient_and_value,
 )
 from hagelslag.runtime.config import DamBreakConfig
+from hagelslag.boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
 from hagelslag.solvers.dfsph import DFSPH
 from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
 
@@ -704,7 +705,7 @@ def _run_cube_scenario(cfg: DamBreakConfig, n_steps: int) -> _Trajectory:
 
 class TestRigidBodyContactSolver:
     """The native rigid-body contact solver (hagelslag/boundaries/
-    _rigid_contact_solver.cpp: SolveStaticBoxContacts) must keep a
+    _rigid_contact_solver.cpp: SolveRigidContactsBatched) must keep a
     dynamic floating cube's motion physically correct -- bounded/symmetric
     rotation, momentum-conserving fluid coupling, and a body resting or dropped
     flat that stays level -- WITHOUT an artificially small dt. These encode the
@@ -726,7 +727,7 @@ class TestRigidBodyContactSolver:
             dt=0.001,
             cfl_min_time_step_size=0.001,
             cfl_max_time_step_size=0.001,
-            rigid_cubes=({"center": (0.5, 0.40, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+            rigid_bodies=(RigidBodyDefinition(BoxGeometry((0.15, 0.15, 0.15)), (0.5, 0.40, 0.5), 500.0),),
         )
         traj = _run_cube_scenario(cfg, 120)
         max_angle = max(_cube_rotation_angle_deg(R) for R in traj.rotations)
@@ -748,7 +749,7 @@ class TestRigidBodyContactSolver:
             cfl_max_time_step_size=0.01,
             bender_constraint_tolerance=1.0e-6,
             bender_constraint_max_iterations=20,
-            rigid_cubes=({"center": (1.0, 0.075, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+            rigid_bodies=(RigidBodyDefinition(BoxGeometry((0.15, 0.15, 0.15)), (1.0, 0.075, 0.5), 500.0),),
         )
         traj = _run_cube_scenario(cfg, 80)
         rots = traj.rotations
@@ -776,7 +777,7 @@ class TestRigidBodyContactSolver:
             cfl_max_time_step_size=0.01,
             bender_constraint_tolerance=1.0e-6,
             bender_constraint_max_iterations=20,
-            rigid_cubes=({"center": (1.0, 0.075, 0.5), "size": (0.15, 0.15, 0.15), "density": 500.0},),
+            rigid_bodies=(RigidBodyDefinition(BoxGeometry((0.15, 0.15, 0.15)), (1.0, 0.075, 0.5), 500.0),),
         )
         half = 0.075
         traj = _run_cube_scenario(cfg, 80)
@@ -802,7 +803,7 @@ class TestRigidBodyContactSolver:
             dt=0.005,
             cfl_min_time_step_size=0.005,
             cfl_max_time_step_size=0.005,
-            rigid_cubes=({"center": (1.0, cube / 2, 0.5), "size": (cube,) * 3, "density": 500.0},),
+            rigid_bodies=(RigidBodyDefinition(BoxGeometry((cube,) * 3), (1.0, cube / 2, 0.5), 500.0),),
         )
         traj = _run_cube_scenario(cfg, 40)
         pos0 = traj.positions[0]
@@ -811,6 +812,95 @@ class TestRigidBodyContactSolver:
         max_rot = max(_cube_rotation_angle_deg(R @ rot0.T) for R in traj.rotations)
         assert max_disp < 1e-4, f"resting cube drifted: {max_disp:.2e}"
         assert max_rot < 1e-3, f"resting cube spuriously rotated: {max_rot:.3e} deg"
+
+    def test_multiple_resting_bodies_share_one_contact_solve(self):
+        cube = 0.15
+        definitions = tuple(
+            RigidBodyDefinition(BoxGeometry((cube,) * 3), (x, cube / 2, 0.5), 500.0)
+            for x in (0.5, 1.0, 1.5)
+        )
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(2.0, 1.0, 1.0),
+            fluid_min=(0.05, 0.9, 0.05),
+            fluid_max=(0.15, 0.98, 0.15),
+            fluid_counts=(2, 2, 2),
+            boundary_method="bender2019",
+            dt=0.005,
+            cfl_min_time_step_size=0.005,
+            cfl_max_time_step_size=0.005,
+            rigid_bodies=definitions,
+        )
+        solver = DFSPH(cfg)
+        initial_positions = np.asarray(solver.rigid_body_positions[1:], dtype=np.float64)
+        initial_rotations = np.asarray(solver._body_rotations[1:], dtype=np.float64)
+        max_residual = 0.0
+        for _ in range(40):
+            solver.step()
+            max_residual = max(max_residual, solver.last_step_stats["native_rigid_contact_residual"])
+        positions = np.asarray(solver.rigid_body_positions[1:], dtype=np.float64)
+        rotations = np.asarray(solver._body_rotations[1:], dtype=np.float64)
+        assert float(np.max(np.abs(positions - initial_positions))) < 2.0e-6
+        assert float(np.max(np.abs(rotations - initial_rotations))) < 1.0e-6
+        assert max_residual <= cfg.bender_constraint_tolerance
+        assert solver.last_step_stats["native_rigid_contact_count"] >= 3 * 64
+
+    def test_stacked_bodies_solve_container_and_body_contacts_together(self):
+        cube = 0.15
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(1.0, 1.0, 1.0),
+            fluid_min=(0.05, 0.9, 0.05),
+            fluid_max=(0.15, 0.98, 0.15),
+            fluid_counts=(2, 2, 2),
+            boundary_method="bender2019",
+            dt=0.005,
+            cfl_min_time_step_size=0.005,
+            cfl_max_time_step_size=0.005,
+            rigid_bodies=(
+                RigidBodyDefinition(BoxGeometry((cube,) * 3), (0.5, 0.5 * cube, 0.5), 500.0),
+                RigidBodyDefinition(BoxGeometry((cube,) * 3), (0.5, 1.5 * cube, 0.5), 500.0),
+            ),
+        )
+        solver = DFSPH(cfg)
+        initial = np.asarray(solver.rigid_body_positions[1:], dtype=np.float64)
+        max_residual = 0.0
+        for _ in range(40):
+            solver.step()
+            max_residual = max(max_residual, solver.last_step_stats["native_rigid_contact_residual"])
+        final = np.asarray(solver.rigid_body_positions[1:], dtype=np.float64)
+        assert float(np.max(np.abs(final - initial))) < 2.0e-5
+        separation = float(final[1, 1] - final[0, 1])
+        assert separation >= cube - 2.0e-5
+        assert max_residual <= cfg.bender_constraint_tolerance
+
+    def test_two_bodies_receive_fluid_coupling_simultaneously(self):
+        size = 0.1
+        cfg = DamBreakConfig(
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(1.0, 1.0, 1.0),
+            fluid_min=(0.1, 0.05, 0.1),
+            fluid_max=(0.9, 0.25, 0.9),
+            fluid_counts=(12, 4, 12),
+            boundary_method="bender2019",
+            dt=0.001,
+            cfl_min_time_step_size=0.001,
+            cfl_max_time_step_size=0.001,
+            rigid_bodies=(
+                RigidBodyDefinition(BoxGeometry((size,) * 3), (0.35, 0.28, 0.5), 500.0),
+                RigidBodyDefinition(BoxGeometry((size,) * 3), (0.65, 0.28, 0.5), 500.0),
+            ),
+        )
+        solver = DFSPH(cfg)
+        for _ in range(20):
+            solver.step()
+        positions = np.asarray(solver.rigid_body_positions[1:], dtype=np.float64)
+        velocities = np.asarray(solver._body_velocities[1:], dtype=np.float64)
+        assert solver.last_step_stats["native_bender_boundary_particles"] > 0
+        np.testing.assert_allclose(positions[0, 1:], positions[1, 1:], atol=2.0e-5, rtol=0.0)
+        np.testing.assert_allclose(positions[0, 0] + positions[1, 0], 1.0, atol=2.0e-5, rtol=0.0)
+        assert np.isfinite(velocities).all()
+        assert np.all(velocities[:, 1] > 0.0), "both bodies must receive the upward fluid-pressure reaction"
 
     def test_flat_drop_does_not_rotate(self):
         # A cube dropped flat from a small height onto the floor (no fluid) must
@@ -828,14 +918,14 @@ class TestRigidBodyContactSolver:
             dt=0.005,
             cfl_min_time_step_size=0.005,
             cfl_max_time_step_size=0.005,
-            rigid_cubes=({"center": (1.0, cube / 2 + 0.15, 0.5), "size": (cube,) * 3, "density": 500.0},),
+            rigid_bodies=(RigidBodyDefinition(BoxGeometry((cube,) * 3), (1.0, cube / 2 + 0.15, 0.5), 500.0),),
         )
         tol = cfg.bender_constraint_tolerance
         traj = _run_cube_scenario(cfg, 120)
         rot0 = traj.rotations[0]
         max_rot = max(_cube_rotation_angle_deg(R @ rot0.T) for R in traj.rotations)
-        contact_stats = [s for s in traj.stats if s["native_static_contact_count"] > 0]
-        converged = [s for s in contact_stats if s["native_static_contact_residual"] <= tol]
+        contact_stats = [s for s in traj.stats if s["native_rigid_contact_count"] > 0]
+        converged = [s for s in contact_stats if s["native_rigid_contact_residual"] <= tol]
         assert max_rot < 1e-3, f"flat drop rotated: {max_rot:.3e} deg"
         # Once the cube is in contact, the solve must converge to the configured
         # tolerance (bender_constraint_tolerance) within max_iterations.

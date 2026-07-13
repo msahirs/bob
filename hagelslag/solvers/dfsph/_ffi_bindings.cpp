@@ -535,53 +535,43 @@ xffi::Error PressureSolveImpl(
   return xffi::Error::Success();
 }
 
-// Coupled impulse-based contact of ONE dynamic body against ONE static box
-// container (SolveStaticBoxContacts, projected interface solve). Corrects the dynamic
-// body's velocity / angular velocity in place.
-xffi::Error BenderStaticContactSolveImpl(
-    xffi::BufferR2<XffiReal> surface_local,      // [S,3] dynamic-body-local samples
-    xffi::BufferR1<XffiReal> surface_weights,    // [S] volume-map quadrature weights
-    xffi::BufferR1<XffiReal> dyn_position,       // [3]
-    xffi::BufferR2<XffiReal> dyn_rotation,       // [3,3] world-to-local
-    xffi::BufferR2<XffiReal> dyn_inertia_inverse, // [3,3] world-frame
-    xffi::BufferR1<XffiReal> dyn_velocity,       // [3] in
-    xffi::BufferR1<XffiReal> dyn_angular_velocity, // [3] in
-    xffi::BufferR1<XffiReal> box_min,            // [3] container local
-    xffi::BufferR1<XffiReal> box_max,            // [3]
-    xffi::BufferR1<XffiReal> con_position,       // [3]
-    xffi::BufferR2<XffiReal> con_rotation,       // [3,3] world-to-local
+// One coupled projected solve for every dynamic body against the static box.
+xffi::Error RigidContactSolveImpl(
+    xffi::BufferR2<XffiReal> contact_points,
+    xffi::BufferR2<XffiReal> contact_normals,
+    xffi::BufferR1<XffiReal> contact_gaps,
+    xffi::BufferR1<XffiReal> contact_weights,
+    xffi::BufferR1<xffi::S32> contact_body_a,
+    xffi::BufferR1<xffi::S32> contact_body_b,
+    xffi::BufferR2<XffiReal> dyn_position,
+    xffi::BufferR3<XffiReal> dyn_rotation,
+    xffi::BufferR1<XffiReal> dyn_inv_mass,
+    xffi::BufferR3<XffiReal> dyn_inertia_inverse,
+    xffi::BufferR2<XffiReal> dyn_velocity,
+    xffi::BufferR2<XffiReal> dyn_angular_velocity,
     xffi::BufferR0<XffiReal> dt,                 // scalar
-    xffi::ResultBufferR1<XffiReal> dyn_velocity_out,          // [3]
-    xffi::ResultBufferR1<XffiReal> dyn_angular_velocity_out,  // [3]
+    xffi::ResultBufferR2<XffiReal> dyn_velocity_out,
+    xffi::ResultBufferR2<XffiReal> dyn_angular_velocity_out,
     xffi::ResultBufferR1<XffiReal> diagnostics,
-    double dyn_inv_mass,
     double tolerance,
-    int64_t max_iterations,
-    int64_t closed_face_0,
-    int64_t closed_face_1,
-    int64_t closed_face_2,
-    int64_t closed_face_3,
-    int64_t closed_face_4,
-    int64_t closed_face_5) {
+    int64_t max_iterations) {
   ZeroDiagnostics(diagnostics);
-  const int64_t sample_count = surface_local.dimensions()[0];
+  const int64_t contact_count = contact_points.dimensions()[0];
+  const int64_t body_count = dyn_position.dimensions()[0];
   Real* v = dyn_velocity_out->typed_data();
   Real* w = dyn_angular_velocity_out->typed_data();
-  for (int c = 0; c < 3; ++c) {
-    v[c] = dyn_velocity.typed_data()[c];
-    w[c] = dyn_angular_velocity.typed_data()[c];
+  #pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < 3 * body_count; ++i) {
+    v[i] = dyn_velocity.typed_data()[i];
+    w[i] = dyn_angular_velocity.typed_data()[i];
   }
   const double t0 = omp_get_wtime();
-  const bool closed_faces[6] = {
-      closed_face_0 != 0, closed_face_1 != 0, closed_face_2 != 0,
-      closed_face_3 != 0, closed_face_4 != 0, closed_face_5 != 0};
-  SolveStaticBoxContacts(
-      surface_local.typed_data(), surface_weights.typed_data(), sample_count,
-      dyn_position.typed_data(), dyn_rotation.typed_data(),
-      static_cast<Real>(dyn_inv_mass), dyn_inertia_inverse.typed_data(),
+  SolveRigidContactsBatched(
+      contact_points.typed_data(), contact_normals.typed_data(), contact_gaps.typed_data(),
+      contact_weights.typed_data(), contact_body_a.typed_data(), contact_body_b.typed_data(),
+      contact_count, body_count, dyn_position.typed_data(), dyn_rotation.typed_data(),
+      dyn_inv_mass.typed_data(), dyn_inertia_inverse.typed_data(),
       v, w,
-      box_min.typed_data(), box_max.typed_data(), closed_faces,
-      con_position.typed_data(), con_rotation.typed_data(),
       dt.typed_data()[0],
       static_cast<Real>(tolerance), static_cast<int>(max_iterations),
       diagnostics->typed_data());
@@ -718,32 +708,26 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("closed_face_5"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    HagelslagBenderStaticContactSolve, BenderStaticContactSolveImpl,
+    HagelslagRigidContactSolve, RigidContactSolveImpl,
     xffi::Ffi::Bind()
         .Arg<xffi::BufferR2<XffiReal>>()    // surface_local [S,3]
-        .Arg<xffi::BufferR1<XffiReal>>()    // surface_weights [S]
-        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_position
-        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_rotation [3,3]
-        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_inertia_inverse [3,3]
-        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_velocity
-        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_angular_velocity
-        .Arg<xffi::BufferR1<XffiReal>>()    // box_min
-        .Arg<xffi::BufferR1<XffiReal>>()    // box_max
-        .Arg<xffi::BufferR1<XffiReal>>()    // con_position
-        .Arg<xffi::BufferR2<XffiReal>>()    // con_rotation [3,3]
+        .Arg<xffi::BufferR2<XffiReal>>()    // contact_normals [C,3]
+        .Arg<xffi::BufferR1<XffiReal>>()    // contact_gaps [C]
+        .Arg<xffi::BufferR1<XffiReal>>()    // contact_weights [C]
+        .Arg<xffi::BufferR1<xffi::S32>>()   // contact_body_a [C]
+        .Arg<xffi::BufferR1<xffi::S32>>()   // contact_body_b [C]
+        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_position [B,3]
+        .Arg<xffi::BufferR3<XffiReal>>()    // dyn_rotation [B,3,3]
+        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_inv_mass [B]
+        .Arg<xffi::BufferR3<XffiReal>>()    // dyn_inertia_inverse [B,3,3]
+        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_velocity [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_angular_velocity [B,3]
         .Arg<xffi::BufferR0<XffiReal>>()    // dt
-        .Ret<xffi::BufferR1<XffiReal>>()    // dyn_velocity_out
-        .Ret<xffi::BufferR1<XffiReal>>()    // dyn_angular_velocity_out
+        .Ret<xffi::BufferR2<XffiReal>>()    // dyn_velocity_out
+        .Ret<xffi::BufferR2<XffiReal>>()    // dyn_angular_velocity_out
         .Ret<xffi::BufferR1<XffiReal>>()    // diagnostics
-        .Attr<double>("dyn_inv_mass")
         .Attr<double>("tolerance")
-        .Attr<int64_t>("max_iterations")
-        .Attr<int64_t>("closed_face_0")
-        .Attr<int64_t>("closed_face_1")
-        .Attr<int64_t>("closed_face_2")
-        .Attr<int64_t>("closed_face_3")
-        .Attr<int64_t>("closed_face_4")
-        .Attr<int64_t>("closed_face_5"));
+        .Attr<int64_t>("max_iterations"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagDensityFactor, DensityFactorImpl,
@@ -924,7 +908,7 @@ nb::capsule Capsule(T* fn) {
 NB_MODULE(HAGELSLAG_FFI_MODULE_NAME, m) {
   m.def("hagelslag_search_update", []() { return Capsule(HagelslagSearchUpdate); });
   m.def("hagelslag_bender_boundary_update", []() { return Capsule(HagelslagBenderBoundaryUpdate); });
-  m.def("hagelslag_bender_static_contact_solve", []() { return Capsule(HagelslagBenderStaticContactSolve); });
+  m.def("hagelslag_rigid_contact_solve", []() { return Capsule(HagelslagRigidContactSolve); });
   m.def("hagelslag_dfsph_density_factor", []() { return Capsule(HagelslagDensityFactor); });
   m.def("hagelslag_dfsph_divergence_solve", []() { return Capsule(HagelslagDivergenceSolve); });
   m.def("hagelslag_nonpressure_forces", []() { return Capsule(HagelslagNonpressure); });

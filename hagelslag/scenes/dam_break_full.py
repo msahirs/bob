@@ -28,6 +28,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
 from ..runtime.config import DamBreakConfig
 from ..sim import Simulation
 
@@ -52,8 +53,8 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
     volume = extents[0] * extents[1] * extents[2]
     spacing = (volume / target_particles) ** (1.0 / 3.0)
     fluid_counts = tuple(max(round(extents[i] / spacing), 1) for i in range(3))
-    rigid_cubes = (
-        ({"center": CUBE_CENTER, "size": CUBE_SIZE, "density": CUBE_DENSITY},)
+    rigid_bodies = (
+        (RigidBodyDefinition(BoxGeometry(CUBE_SIZE), CUBE_CENTER, CUBE_DENSITY),)
         if with_cube
         else ()
     )
@@ -68,7 +69,7 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         dt=dt,
         cfl_min_time_step_size=dt,
         cfl_max_time_step_size=dt,
-        rigid_cubes=rigid_cubes,
+        rigid_bodies=rigid_bodies,
         output_dir=output_dir,
     )
 

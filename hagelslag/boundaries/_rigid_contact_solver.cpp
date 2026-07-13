@@ -27,59 +27,35 @@ inline void Mat3Vec(const Real* m, const Real* v, Real* out) {
   out[2] = m[6] * v[0] + m[7] * v[1] + m[8] * v[2];
 }
 
-// World point -> body local, using the WorldToLocal convention shared with
-// _bender_boundary.cpp: rotation is stored world-to-local (row major), so
-// local[j] = sum_i (x-position)[i] * rotation[i*3+j].
-inline void WorldToLocalPoint(const Real* rotation, const Real* position, const Real* x, Real* local) {
-  const Real rel[3] = {x[0] - position[0], x[1] - position[1], x[2] - position[2]};
-  local[0] = rel[0] * rotation[0] + rel[1] * rotation[3] + rel[2] * rotation[6];
-  local[1] = rel[0] * rotation[1] + rel[1] * rotation[4] + rel[2] * rotation[7];
-  local[2] = rel[0] * rotation[2] + rel[1] * rotation[5] + rel[2] * rotation[8];
-}
-
-// Body local point -> world (inverse of WorldToLocalPoint).
-inline void LocalToWorldPoint(const Real* rotation, const Real* position, const Real* local, Real* x) {
-  x[0] = local[0] * rotation[0] + local[1] * rotation[1] + local[2] * rotation[2] + position[0];
-  x[1] = local[0] * rotation[3] + local[1] * rotation[4] + local[2] * rotation[5] + position[1];
-  x[2] = local[0] * rotation[6] + local[1] * rotation[7] + local[2] * rotation[8] + position[2];
-}
-
-// Rotate a body-local vector into world (no translation).
-inline void RotateLocalToWorld(const Real* rotation, const Real* v, Real* out) {
-  out[0] = v[0] * rotation[0] + v[1] * rotation[1] + v[2] * rotation[2];
-  out[1] = v[0] * rotation[3] + v[1] * rotation[4] + v[2] * rotation[5];
-  out[2] = v[0] * rotation[6] + v[1] * rotation[7] + v[2] * rotation[8];
-}
-
 }  // namespace
 
-int SolveStaticBoxContacts(
-    const Real* surface_local,
-    const Real* surface_weights,
-    int64_t sample_count,
+int SolveRigidContactsBatched(
+    const Real* contact_points,
+    const Real* contact_normals,
+    const Real* contact_gaps,
+    const Real* contact_weights,
+    const int32_t* contact_body_a,
+    const int32_t* contact_body_b,
+    int64_t contact_count,
+    int64_t body_count,
     const Real* dyn_position,
     const Real* dyn_rotation,
-    Real dyn_inv_mass,
+    const Real* dyn_inv_mass,
     const Real* dyn_wI,
     Real* dyn_velocity,
     Real* dyn_angular_velocity,
-    const Real* box_min,
-    const Real* box_max,
-    const bool* closed_faces,
-    const Real* con_position,
-    const Real* con_rotation,
     Real dt,
     Real tolerance,
     int max_iterations,
     Real* diagnostics) {
-  // Each box face is a separate half-space constraint. This preserves the
-  // correct normal cone at edges/corners and uses the implicit end-step gap
-  // g + dt*J*u >= 0, so a crossing is handled before penetration occurs.
   struct Contact {
-    Real r[3];  // contact point relative to the dynamic body's centre of mass
-    Real n[3];  // world outward normal (points from the wall into the interior)
-    Real weight;  // surface quadrature area assigned to this contact
-    Real effective_mass_inverse;  // J M^-1 J^T at this surface sample
+    int32_t body_a;
+    int32_t body_b;
+    Real r_a[3];
+    Real r_b[3];
+    Real n[3];
+    Real weight;
+    Real effective_mass_inverse;
     Real target_vn;
   };
   const int nthreads = std::max(1, omp_get_max_threads());
@@ -89,46 +65,46 @@ int SolveStaticBoxContacts(
     const int tid = omp_get_thread_num();
     auto& mine = local[static_cast<size_t>(tid)];
     #pragma omp for schedule(static) nowait
-    for (int64_t i = 0; i < sample_count; ++i) {
-      if (!(surface_weights[i] > Real{0})) continue;
-      Real world[3];
-      LocalToWorldPoint(dyn_rotation, dyn_position, surface_local + 3 * i, world);
-      Real con_local[3];
-      WorldToLocalPoint(con_rotation, con_position, world, con_local);
-      const Real r[3] = {
-          world[0] - dyn_position[0],
-          world[1] - dyn_position[1],
-          world[2] - dyn_position[2]};
-      Real wxr[3];
-      Cross3(dyn_angular_velocity, r, wxr);
-      const Real point_velocity[3] = {
-          dyn_velocity[0] + wxr[0],
-          dyn_velocity[1] + wxr[1],
-          dyn_velocity[2] + wxr[2]};
-      const Real gaps[6] = {
-          con_local[0] - box_min[0], box_max[0] - con_local[0],
-          con_local[1] - box_min[1], box_max[1] - con_local[1],
-          con_local[2] - box_min[2], box_max[2] - con_local[2]};
-      for (int face = 0; face < 6; ++face) {
-        if (!closed_faces[face]) continue;
-        Contact c;
-        Real n_local[3] = {0, 0, 0};
-        const int axis = face / 2;
-        n_local[axis] = (face % 2 == 0) ? Real{1} : Real{-1};
-        RotateLocalToWorld(con_rotation, n_local, c.n);
-        const Real free_normal_velocity = Dot3(point_velocity, c.n);
-        if (gaps[face] + dt * free_normal_velocity >= Real{0}) continue;
-        c.r[0] = r[0];
-        c.r[1] = r[1];
-        c.r[2] = r[2];
-        c.target_vn = -gaps[face] / dt;
-        c.weight = surface_weights[i];
-        Real rxn[3], wIrxn[3];
-        Cross3(c.r, c.n, rxn);
-        Mat3Vec(dyn_wI, rxn, wIrxn);
-        c.effective_mass_inverse = dyn_inv_mass + Dot3(rxn, wIrxn);
-        if (c.effective_mass_inverse > Real{1.0e-12}) mine.push_back(c);
+    for (int64_t i = 0; i < contact_count; ++i) {
+      const int32_t a = contact_body_a[i];
+      const int32_t b = contact_body_b[i];
+      if (a < 0 || a >= body_count || b >= body_count || a == b ||
+          !(contact_weights[i] > Real{0}) || !(dyn_inv_mass[a] > Real{0})) continue;
+      Contact c;
+      c.body_a = a;
+      c.body_b = b;
+      const Real* point = contact_points + 3 * i;
+      const Real* normal = contact_normals + 3 * i;
+      for (int k = 0; k < 3; ++k) {
+        c.n[k] = normal[k];
+        c.r_a[k] = point[k] - dyn_position[3 * a + k];
+        c.r_b[k] = b >= 0 ? point[k] - dyn_position[3 * b + k] : Real{0};
       }
+      Real wa_cross_ra[3];
+      Cross3(dyn_angular_velocity + 3 * a, c.r_a, wa_cross_ra);
+      Real relative_velocity[3] = {
+          dyn_velocity[3 * a] + wa_cross_ra[0],
+          dyn_velocity[3 * a + 1] + wa_cross_ra[1],
+          dyn_velocity[3 * a + 2] + wa_cross_ra[2]};
+      if (b >= 0) {
+        Real wb_cross_rb[3];
+        Cross3(dyn_angular_velocity + 3 * b, c.r_b, wb_cross_rb);
+        for (int k = 0; k < 3; ++k) relative_velocity[k] -= dyn_velocity[3 * b + k] + wb_cross_rb[k];
+      }
+      const Real free_normal_velocity = Dot3(relative_velocity, c.n);
+      if (contact_gaps[i] > Real{0} && contact_gaps[i] + dt * free_normal_velocity >= Real{0}) continue;
+      c.target_vn = -contact_gaps[i] / dt;
+      c.weight = contact_weights[i];
+      Real rxn[3], wIrxn[3];
+      Cross3(c.r_a, c.n, rxn);
+      Mat3Vec(dyn_wI + 9 * a, rxn, wIrxn);
+      c.effective_mass_inverse = dyn_inv_mass[a] + Dot3(rxn, wIrxn);
+      if (b >= 0 && dyn_inv_mass[b] > Real{0}) {
+        Cross3(c.r_b, c.n, rxn);
+        Mat3Vec(dyn_wI + 9 * b, rxn, wIrxn);
+        c.effective_mass_inverse += dyn_inv_mass[b] + Dot3(rxn, wIrxn);
+      }
+      if (c.effective_mass_inverse > Real{1.0e-12}) mine.push_back(c);
     }
   }
   std::vector<size_t> offsets(static_cast<size_t>(nthreads) + 1, 0);
@@ -151,9 +127,6 @@ int SolveStaticBoxContacts(
   // Its quadrature integral gives the body's linear/angular impulse.
   std::vector<double> pressure_impulse(static_cast<size_t>(nc), 0.0);
   std::vector<double> delta_pressure(static_cast<size_t>(nc), 0.0);
-  Real* v = dyn_velocity;
-  Real* w = dyn_angular_velocity;
-
   // Projected solve of the discrete interface complementarity problem.  All
   // surface samples read the same rigid velocity, then their integrated
   // impulse is applied once.  This makes the result independent of contact
@@ -162,13 +135,42 @@ int SolveStaticBoxContacts(
   // H = W J M^-1 J^T W is the dual Hessian.  trace(H) bounds its largest
   // eigenvalue because H is positive semidefinite, so 1/trace(H) is the
   // non-tuned stable step for projected gradient on this convex problem.
-  double hessian_trace = 0.0;
-  #pragma omp parallel for reduction(+:hessian_trace) schedule(static)
-  for (int64_t c = 0; c < nc; ++c) {
-    const Contact& contact = contacts[static_cast<size_t>(c)];
-    hessian_trace += static_cast<double>(contact.weight) * contact.weight * contact.effective_mass_inverse;
+  // The dual Hessian is block diagonal across disconnected body-contact
+  // components. Use the trace bound of each exact component so adding
+  // independent bodies does not slow convergence, while all components still
+  // advance in the same iteration and share one global residual.
+  std::vector<int32_t> parent(static_cast<size_t>(body_count));
+  for (int32_t b = 0; b < body_count; ++b) parent[static_cast<size_t>(b)] = b;
+  auto find_root = [&](int32_t body) {
+    int32_t root = body;
+    while (parent[static_cast<size_t>(root)] != root) root = parent[static_cast<size_t>(root)];
+    while (parent[static_cast<size_t>(body)] != body) {
+      const int32_t next = parent[static_cast<size_t>(body)];
+      parent[static_cast<size_t>(body)] = root;
+      body = next;
+    }
+    return root;
+  };
+  for (const Contact& contact : contacts) {
+    if (contact.body_b < 0) continue;
+    const int32_t root_a = find_root(contact.body_a);
+    const int32_t root_b = find_root(contact.body_b);
+    if (root_a != root_b) parent[static_cast<size_t>(root_b)] = root_a;
   }
-  if (!(hessian_trace > 1.0e-20)) {
+  for (int32_t b = 0; b < body_count; ++b) parent[static_cast<size_t>(b)] = find_root(b);
+  std::vector<double> component_trace(static_cast<size_t>(body_count), 0.0);
+  for (const Contact& contact : contacts) {
+    component_trace[static_cast<size_t>(parent[static_cast<size_t>(contact.body_a)])] +=
+        static_cast<double>(contact.weight) * contact.weight * contact.effective_mass_inverse;
+  }
+  std::vector<double> inverse_component_trace(static_cast<size_t>(body_count), 0.0);
+  double total_hessian_trace = 0.0;
+  for (int32_t b = 0; b < body_count; ++b) {
+    const double trace = component_trace[static_cast<size_t>(b)];
+    total_hessian_trace += trace;
+    if (trace > 1.0e-20) inverse_component_trace[static_cast<size_t>(b)] = 1.0 / trace;
+  }
+  if (!(total_hessian_trace > 1.0e-20)) {
     if (diagnostics != nullptr) {
       diagnostics[27] = 0;
       diagnostics[28] = 0;
@@ -176,7 +178,6 @@ int SolveStaticBoxContacts(
     }
     return 0;
   }
-  const double inverse_hessian_trace = 1.0 / hessian_trace;
   int iterations = 0;
   Real residual = std::numeric_limits<Real>::infinity();
 
@@ -184,58 +185,89 @@ int SolveStaticBoxContacts(
     #pragma omp parallel for schedule(static)
     for (int64_t c = 0; c < nc; ++c) {
       const Contact& contact = contacts[static_cast<size_t>(c)];
-      const Real* r = contact.r;
+      const Real* v = dyn_velocity + 3 * contact.body_a;
+      const Real* w = dyn_angular_velocity + 3 * contact.body_a;
       const Real* n = contact.n;
       Real wxr[3];
-      Cross3(w, r, wxr);
-      const Real vn = (v[0] + wxr[0]) * n[0] + (v[1] + wxr[1]) * n[1] + (v[2] + wxr[2]) * n[2];
+      Cross3(w, contact.r_a, wxr);
+      Real relative[3] = {v[0] + wxr[0], v[1] + wxr[1], v[2] + wxr[2]};
+      if (contact.body_b >= 0) {
+        const Real* vb = dyn_velocity + 3 * contact.body_b;
+        Real wb_cross_rb[3];
+        Cross3(dyn_angular_velocity + 3 * contact.body_b, contact.r_b, wb_cross_rb);
+        for (int k = 0; k < 3; ++k) relative[k] -= vb[k] + wb_cross_rb[k];
+      }
+      const Real vn = Dot3(relative, n);
       const Real deficit = contact.target_vn - vn;
       const double old_pressure = pressure_impulse[static_cast<size_t>(c)];
       const double new_pressure = std::max(
-          old_pressure + inverse_hessian_trace * contact.weight * deficit,
+          old_pressure + inverse_component_trace[static_cast<size_t>(
+              parent[static_cast<size_t>(contact.body_a)])] * contact.weight * deficit,
           0.0);
       pressure_impulse[static_cast<size_t>(c)] = new_pressure;
       delta_pressure[static_cast<size_t>(c)] = new_pressure - old_pressure;
     }
 
-    double linear_x = 0, linear_y = 0, linear_z = 0;
-    double angular_x = 0, angular_y = 0, angular_z = 0;
-    #pragma omp parallel for reduction(+:linear_x,linear_y,linear_z,angular_x,angular_y,angular_z) schedule(static)
-    for (int64_t c = 0; c < nc; ++c) {
-      const Contact& contact = contacts[static_cast<size_t>(c)];
-      const double integrated_pressure = contact.weight * delta_pressure[static_cast<size_t>(c)];
-      const double impulse[3] = {
-          integrated_pressure * contact.n[0],
-          integrated_pressure * contact.n[1],
-          integrated_pressure * contact.n[2]};
-      linear_x += impulse[0];
-      linear_y += impulse[1];
-      linear_z += impulse[2];
-      angular_x += contact.r[1] * impulse[2] - contact.r[2] * impulse[1];
-      angular_y += contact.r[2] * impulse[0] - contact.r[0] * impulse[2];
-      angular_z += contact.r[0] * impulse[1] - contact.r[1] * impulse[0];
+    std::vector<double> impulse_scratch(
+        static_cast<size_t>(nthreads) * static_cast<size_t>(body_count) * 6, 0.0);
+    #pragma omp parallel
+    {
+      const int tid = omp_get_thread_num();
+      #pragma omp for schedule(static)
+      for (int64_t c = 0; c < nc; ++c) {
+        const Contact& contact = contacts[static_cast<size_t>(c)];
+        const double integrated_pressure = contact.weight * delta_pressure[static_cast<size_t>(c)];
+        const double impulse[3] = {
+            integrated_pressure * contact.n[0], integrated_pressure * contact.n[1],
+            integrated_pressure * contact.n[2]};
+        double* out = impulse_scratch.data() + 6 * (static_cast<int64_t>(tid) * body_count + contact.body_a);
+        out[0] += impulse[0]; out[1] += impulse[1]; out[2] += impulse[2];
+        out[3] += contact.r_a[1] * impulse[2] - contact.r_a[2] * impulse[1];
+        out[4] += contact.r_a[2] * impulse[0] - contact.r_a[0] * impulse[2];
+        out[5] += contact.r_a[0] * impulse[1] - contact.r_a[1] * impulse[0];
+        if (contact.body_b >= 0) {
+          out = impulse_scratch.data() + 6 * (static_cast<int64_t>(tid) * body_count + contact.body_b);
+          out[0] -= impulse[0]; out[1] -= impulse[1]; out[2] -= impulse[2];
+          out[3] -= contact.r_b[1] * impulse[2] - contact.r_b[2] * impulse[1];
+          out[4] -= contact.r_b[2] * impulse[0] - contact.r_b[0] * impulse[2];
+          out[5] -= contact.r_b[0] * impulse[1] - contact.r_b[1] * impulse[0];
+        }
+      }
     }
-    v[0] += static_cast<Real>(dyn_inv_mass * linear_x);
-    v[1] += static_cast<Real>(dyn_inv_mass * linear_y);
-    v[2] += static_cast<Real>(dyn_inv_mass * linear_z);
-    const Real angular_impulse_real[3] = {
-        static_cast<Real>(angular_x),
-        static_cast<Real>(angular_y),
-        static_cast<Real>(angular_z)};
-    Real wdelta[3];
-    Mat3Vec(dyn_wI, angular_impulse_real, wdelta);
-    w[0] += wdelta[0];
-    w[1] += wdelta[1];
-    w[2] += wdelta[2];
+    #pragma omp parallel for schedule(static)
+    for (int64_t b = 0; b < body_count; ++b) {
+      double impulse[6] = {0, 0, 0, 0, 0, 0};
+      for (int t = 0; t < nthreads; ++t) {
+        const double* in = impulse_scratch.data() + 6 * (static_cast<int64_t>(t) * body_count + b);
+        for (int k = 0; k < 6; ++k) impulse[k] += in[k];
+      }
+      Real* v = dyn_velocity + 3 * b;
+      Real* w = dyn_angular_velocity + 3 * b;
+      v[0] += static_cast<Real>(dyn_inv_mass[b] * impulse[0]);
+      v[1] += static_cast<Real>(dyn_inv_mass[b] * impulse[1]);
+      v[2] += static_cast<Real>(dyn_inv_mass[b] * impulse[2]);
+      const Real angular_impulse[3] = {
+          static_cast<Real>(impulse[3]), static_cast<Real>(impulse[4]), static_cast<Real>(impulse[5])};
+      Real wdelta[3];
+      Mat3Vec(dyn_wI + 9 * b, angular_impulse, wdelta);
+      w[0] += wdelta[0]; w[1] += wdelta[1]; w[2] += wdelta[2];
+    }
     residual = Real{0};
     #pragma omp parallel for schedule(static) reduction(max : residual)
     for (int64_t c = 0; c < nc; ++c) {
       const Contact& contact = contacts[static_cast<size_t>(c)];
+      const Real* v = dyn_velocity + 3 * contact.body_a;
+      const Real* w = dyn_angular_velocity + 3 * contact.body_a;
       Real wxr[3];
-      Cross3(w, contact.r, wxr);
-      const Real vn = (v[0] + wxr[0]) * contact.n[0]
-          + (v[1] + wxr[1]) * contact.n[1]
-          + (v[2] + wxr[2]) * contact.n[2];
+      Cross3(w, contact.r_a, wxr);
+      Real relative[3] = {v[0] + wxr[0], v[1] + wxr[1], v[2] + wxr[2]};
+      if (contact.body_b >= 0) {
+        const Real* vb = dyn_velocity + 3 * contact.body_b;
+        Real wb_cross_rb[3];
+        Cross3(dyn_angular_velocity + 3 * contact.body_b, contact.r_b, wb_cross_rb);
+        for (int k = 0; k < 3; ++k) relative[k] -= vb[k] + wb_cross_rb[k];
+      }
+      const Real vn = Dot3(relative, contact.n);
       const Real deficit = contact.target_vn - vn;
       const Real error = dt * (pressure_impulse[static_cast<size_t>(c)] > 0.0
           ? std::abs(deficit) : std::max(deficit, Real{0}));

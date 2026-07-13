@@ -37,10 +37,10 @@ def _load_domain(input_dir: Path) -> tuple[np.ndarray, np.ndarray]:
 
 def _load_cube_size(input_dir: Path) -> np.ndarray | None:
     config = json.loads((input_dir / "config.json").read_text())
-    rigid_cubes = config.get("rigid_cubes") or ()
-    if not rigid_cubes:
+    rigid_bodies = config.get("rigid_bodies") or ()
+    if not rigid_bodies:
         return None
-    return np.asarray(rigid_cubes[0]["size"], dtype=np.float32)
+    return np.asarray(rigid_bodies[0]["geometry"]["size"], dtype=np.float32)
 
 
 def _box_corners(box_min: np.ndarray, box_max: np.ndarray) -> np.ndarray:

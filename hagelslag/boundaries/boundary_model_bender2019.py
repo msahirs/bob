@@ -8,7 +8,8 @@ import jax.numpy as jnp
 from ..runtime.config import DamBreakConfig
 from .base import BoundaryModel
 from .rigid_body import RigidBodyState
-from .volume_map import BoxVolumeMap, _legendre_gauss
+from .rigid_geometry import BoxGeometry, RigidBodyDefinition, RigidGeometry, VolumeMapData
+from .volume_map import BoxVolumeMap
 
 
 _VOLUME_MAP_CACHE: dict[
@@ -83,34 +84,10 @@ def _cached_box_volume_map(
 
 
 def volume_map_surface_samples(volume_map: BoxVolumeMap, dtype: jnp.dtype) -> tuple[jnp.ndarray, jnp.ndarray]:
-    """Exact tensor-product quadrature on all six geometric box faces.
-
-    The volume map's thickness belongs to the SPH boundary-volume field; rigid
-    contact uses the configured solid geometry itself.  Gauss points avoid
-    duplicated edge/corner area and integrate the surface pressure moments
-    needed for force and torque exactly for a box.
-    """
-    lo = jnp.asarray(volume_map.box_min, dtype=dtype)
-    hi = jnp.asarray(volume_map.box_max, dtype=dtype)
-    nodes, line_weights = _legendre_gauss(8, dtype)
-    u = 0.5 * (nodes + 1.0)
-    a, b = jnp.meshgrid(u, u, indexing="ij")
-    wa, wb = jnp.meshgrid(line_weights, line_weights, indexing="ij")
-    uv = jnp.stack((a.reshape(-1), b.reshape(-1)), axis=1)
-    unit_weights = 0.25 * (wa * wb).reshape(-1)
-    points = []
-    weights = []
-    for axis in range(3):
-        other = tuple(i for i in range(3) if i != axis)
-        area = (hi[other[0]] - lo[other[0]]) * (hi[other[1]] - lo[other[1]])
-        for side in range(2):
-            face = jnp.broadcast_to(0.5 * (lo + hi), (uv.shape[0], 3))
-            face = face.at[:, axis].set((lo if side == 0 else hi)[axis])
-            face = face.at[:, other[0]].set(lo[other[0]] + uv[:, 0] * (hi[other[0]] - lo[other[0]]))
-            face = face.at[:, other[1]].set(lo[other[1]] + uv[:, 1] * (hi[other[1]] - lo[other[1]]))
-            points.append(face)
-            weights.append(area * unit_weights)
-    return jnp.concatenate(points, axis=0), jnp.concatenate(weights, axis=0)
+    size = tuple(float(v) for v in (jnp.asarray(volume_map.box_max) - jnp.asarray(volume_map.box_min)).tolist())
+    center = 0.5 * (jnp.asarray(volume_map.box_min, dtype=dtype) + jnp.asarray(volume_map.box_max, dtype=dtype))
+    points, weights = BoxGeometry(size).surface_quadrature(dtype)
+    return points + center, weights
 
 
 @jax.tree_util.register_pytree_node_class
@@ -227,6 +204,37 @@ class Bender2019RuntimeData:
             closed_faces=tuple(bool(v) for v in volume_map.closed_faces),
         )
 
+    @classmethod
+    def from_geometry(
+        cls,
+        geometry: RigidGeometry,
+        rigid_body: RigidBodyState,
+        volume_map: VolumeMapData,
+        dtype: jnp.dtype,
+    ) -> "Bender2019RuntimeData":
+        grid = volume_map.m_map
+        surface_local_points, surface_weights = geometry.surface_quadrature(dtype)
+        return cls(
+            rigid_body=rigid_body,
+            box_min=jnp.asarray(volume_map.box_min, dtype=dtype),
+            box_max=jnp.asarray(volume_map.box_max, dtype=dtype),
+            map_domain_min=jnp.asarray(grid.m_domain_min, dtype=dtype),
+            map_domain_max=jnp.asarray(grid.m_domain_max, dtype=dtype),
+            map_resolution=jnp.asarray(grid.m_resolution, dtype=jnp.int32),
+            map_cell_size=jnp.asarray(grid.m_cell_size, dtype=dtype),
+            map_inv_cell_size=jnp.asarray(grid.m_inv_cell_size, dtype=dtype),
+            map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
+            signed_distance_nodes=jnp.asarray(grid.m_nodes[volume_map.m_signed_distance_field_id], dtype=dtype),
+            boundary_volume_nodes=jnp.asarray(grid.m_nodes[volume_map.m_boundary_volume_field_id], dtype=dtype),
+            surface_local_points=surface_local_points,
+            surface_weights=surface_weights,
+            support_radius=float(volume_map.support_radius),
+            particle_radius=float(volume_map.particle_radius),
+            map_thickness=float(volume_map.map_thickness),
+            solid_inside=bool(volume_map.solid_inside),
+            closed_faces=tuple(bool(v) for v in volume_map.closed_faces),
+        )
+
 
 @jax.tree_util.register_pytree_node_class
 @dataclass(frozen=True, slots=True)
@@ -293,30 +301,34 @@ def build_bender_boundary_set(
     dtype: jnp.dtype,
 ) -> Bender2019RuntimeData | Bender2019BoundarySet:
     """Builds the Bender boundary set for a scene: the static container (body 0,
-    from the solver's boundary_model) plus any configured dynamic rigid cubes
-    (solid_inside volume maps, config.rigid_cubes). Returns a single runtime data
-    object when there are no cubes, otherwise a Bender2019BoundarySet."""
+    from the solver's boundary_model) plus any configured dynamic rigid bodies
+    (solid_inside volume maps, config.rigid_bodies). Returns a single runtime data
+    object when there are no dynamic bodies, otherwise a Bender2019BoundarySet."""
     container = Bender2019RuntimeData.from_boundary_model(boundary_model, dtype)
-    cubes = tuple(_build_cube_body(config, spec, dtype) for spec in config.rigid_cubes)
-    if not cubes:
+    dynamic_bodies = tuple(_build_dynamic_body(config, definition, dtype) for definition in config.rigid_bodies)
+    if not dynamic_bodies:
         return container
-    return Bender2019BoundarySet((container, *cubes))
+    return Bender2019BoundarySet((container, *dynamic_bodies))
 
 
-def _build_cube_body(config: DamBreakConfig, spec: dict, dtype: jnp.dtype) -> Bender2019RuntimeData:
-    """Builds a dynamic rigid cube as a solid_inside Bender volume map."""
-    center = jnp.asarray(spec["center"], dtype=dtype)
-    size = jnp.asarray(spec["size"], dtype=dtype)
-    density = float(spec["density"])
-    rigid_body = RigidBodyState.dynamic_box(center=center, size=size, density=density)
-    volume_map = BoxVolumeMap(
-        box_min=-0.5 * size,
-        box_max=0.5 * size,
+def _build_dynamic_body(
+    config: DamBreakConfig, definition: RigidBodyDefinition, dtype: jnp.dtype
+) -> Bender2019RuntimeData:
+    geometry = definition.geometry
+    mass, inertia_inverse = geometry.mass_properties(definition.density, dtype)
+    rigid_body = RigidBodyState.from_mass_properties(
+        center=jnp.asarray(definition.center, dtype=dtype),
+        mass=mass,
+        body_inertia_inverse=inertia_inverse,
+        rotation=None if definition.rotation is None else jnp.asarray(definition.rotation, dtype=dtype),
+        velocity=jnp.asarray(definition.velocity, dtype=dtype),
+        angular_velocity=jnp.asarray(definition.angular_velocity, dtype=dtype),
+    )
+    volume_map = geometry.volume_map(
         support_radius=float(config.support_radius),
         particle_radius=float(config.particle_radius),
         map_resolution=jnp.asarray(config.boundary_map_resolution, dtype=jnp.int32),
         map_thickness=float(config.boundary_map_thickness),
-        solid_inside=True,
         cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
     )
-    return Bender2019RuntimeData.from_volume_map(volume_map, rigid_body, dtype)
+    return Bender2019RuntimeData.from_geometry(geometry, rigid_body, volume_map, dtype)

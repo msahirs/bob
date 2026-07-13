@@ -55,28 +55,17 @@ class RigidBodyState:
         )
 
     @classmethod
-    def dynamic_box(
+    def from_mass_properties(
         cls,
         center: jax.Array,
-        size: jax.Array,
-        density: float,
+        mass: jax.Array,
+        body_inertia_inverse: jax.Array,
         velocity: jax.Array | None = None,
         angular_velocity: jax.Array | None = None,
         rotation: jax.Array | None = None,
     ) -> "RigidBodyState":
         dtype = jnp.asarray(0.0).dtype
         center = jnp.asarray(center, dtype=dtype)
-        size = jnp.asarray(size, dtype=center.dtype)
-        mass = jnp.asarray(float(density), dtype=center.dtype) * jnp.prod(size)
-        sx, sy, sz = size
-        inertia = (mass / 12.0) * jnp.asarray(
-            (
-                sy * sy + sz * sz,
-                sx * sx + sz * sz,
-                sx * sx + sy * sy,
-            ),
-            dtype=center.dtype,
-        )
         return cls(
             position=center,
             rotation=jnp.eye(3, dtype=center.dtype) if rotation is None else jnp.asarray(rotation, dtype=center.dtype),
@@ -86,8 +75,8 @@ class RigidBodyState:
                 if angular_velocity is None
                 else jnp.asarray(angular_velocity, dtype=center.dtype)
             ),
-            mass=mass,
-            body_inertia_inverse=jnp.diag(1.0 / jnp.maximum(inertia, 1.0e-12)),
+            mass=jnp.asarray(mass, dtype=center.dtype),
+            body_inertia_inverse=jnp.asarray(body_inertia_inverse, dtype=center.dtype),
             dynamic=True,
         )
 
@@ -193,6 +182,23 @@ def stack_kinematics(bodies: tuple["RigidBodyState", ...], dtype) -> tuple[jax.A
         jnp.stack([jnp.asarray(b.velocity, dtype=dtype) for b in bodies]),
         jnp.stack([jnp.asarray(b.angular_velocity, dtype=dtype) for b in bodies]),
     )
+
+
+def integrate_kinematics_batch(
+    positions: jax.Array,
+    rotations: jax.Array,
+    velocities: jax.Array,
+    angular_velocities: jax.Array,
+    dynamic: jax.Array,
+    dt: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Integrates every rigid pose in one batched JAX operation."""
+    candidate_positions = positions + dt * velocities
+    deltas = jax.vmap(_rotation_delta, in_axes=(0, None))(angular_velocities, dt)
+    candidate_rotations = jax.vmap(_orthonormalize)(jnp.einsum("bij,bjk->bik", deltas, rotations))
+    mask = dynamic[:, None]
+    matrix_mask = dynamic[:, None, None]
+    return jnp.where(mask, candidate_positions, positions), jnp.where(matrix_mask, candidate_rotations, rotations)
 
 
 def _skew(vector: jax.Array) -> jax.Array:

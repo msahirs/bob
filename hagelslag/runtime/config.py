@@ -2,9 +2,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
+
+if TYPE_CHECKING:
+    from ..boundaries.rigid_geometry import RigidBodyDefinition
 
 
 def _clean_path_string(value: Optional[str]) -> Optional[str]:
@@ -62,10 +65,7 @@ class DamBreakConfig:
     cfl_max_time_step_size: float = 0.005
     bender_constraint_tolerance: float = 1.0e-6
     bender_constraint_max_iterations: int = 100
-    # Optional dynamic rigid cubes (Bender2019 boundary bodies, fluid-outside).
-    # Each entry: {"center": (x,y,z), "size": (x,y,z), "density": float}. Empty
-    # by default so the solver behaves exactly as the single-container case.
-    rigid_cubes: tuple[dict, ...] = ()
+    rigid_bodies: tuple["RigidBodyDefinition", ...] = ()
     output_dir: str = "outputs/dambreak"
 
     def __post_init__(self) -> None:
@@ -89,24 +89,24 @@ class DamBreakConfig:
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:
             raise ValueError(f"Unsupported boundary_method: {self.boundary_method}")
-        normalized_cubes: list[dict] = []
-        for cube in self.rigid_cubes:
-            center = tuple(float(v) for v in cube["center"])
-            size = tuple(float(v) for v in cube["size"])
-            density = float(cube["density"])
-            if len(center) != 3 or len(size) != 3:
-                raise ValueError("rigid cube center and size must be length-3")
-            if any(s <= 0.0 for s in size):
-                raise ValueError("rigid cube size components must be > 0")
-            if density <= 0.0:
-                raise ValueError("rigid cube density must be > 0")
-            half_size = 0.5 * np.asarray(size, dtype=np.float64)
-            if np.any(np.asarray(center) - half_size < domain_min) or np.any(np.asarray(center) + half_size > domain_max):
-                raise ValueError("rigid cube must start fully inside the boundary domain")
-            normalized_cubes.append({"center": center, "size": size, "density": density})
-        if normalized_cubes and boundary_method != "bender2019":
-            raise ValueError("rigid_cubes requires boundary_method='bender2019'")
-        self.rigid_cubes = tuple(normalized_cubes)
+        if self.rigid_bodies and boundary_method != "bender2019":
+            raise ValueError("rigid_bodies requires boundary_method='bender2019'")
+        for definition in self.rigid_bodies:
+            if definition.density <= 0.0:
+                raise ValueError("rigid-body density must be positive")
+            local_min_raw, local_max_raw = definition.geometry.local_bounds_host()
+            local_min = np.asarray(local_min_raw, dtype=np.float64)
+            local_max = np.asarray(local_max_raw, dtype=np.float64)
+            corners = np.asarray(
+                [[x, y, z] for x in (local_min[0], local_max[0])
+                 for y in (local_min[1], local_max[1])
+                 for z in (local_min[2], local_max[2])],
+                dtype=np.float64,
+            )
+            rotation = np.eye(3, dtype=np.float64) if definition.rotation is None else np.asarray(definition.rotation)
+            world_corners = corners @ rotation.T + np.asarray(definition.center, dtype=np.float64)
+            if np.any(world_corners < domain_min) or np.any(world_corners > domain_max):
+                raise ValueError("rigid body must start fully inside the boundary domain")
         if self.dt <= 0.0:
             raise ValueError("dt must be > 0")
         if self.viscosity < 0.0:
