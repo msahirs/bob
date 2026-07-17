@@ -1,15 +1,30 @@
-from .dataset import CameraState, FluidConfig, FluidFrame, load_frame_by_step, load_frames, load_frames_until_step
-from .diffuse import DiffuseOptions, DiffuseSimulator, DiffuseState, classify_whitewater_fast
+from __future__ import annotations
 
-__all__ = [
+from importlib import import_module
+
+
+_DATASET_EXPORTS = {
     "CameraState",
-    "DiffuseOptions",
-    "DiffuseSimulator",
-    "DiffuseState",
     "FluidConfig",
     "FluidFrame",
-    "classify_whitewater_fast",
     "load_frame_by_step",
     "load_frames",
     "load_frames_until_step",
-]
+}
+_DIFFUSE_EXPORTS = {
+    "DiffuseOptions",
+    "DiffuseSimulator",
+    "DiffuseState",
+    "classify_whitewater_fast",
+}
+
+__all__ = sorted(_DATASET_EXPORTS | _DIFFUSE_EXPORTS)
+
+
+def __getattr__(name: str):
+    module_name = "dataset" if name in _DATASET_EXPORTS else "diffuse" if name in _DIFFUSE_EXPORTS else None
+    if module_name is None:
+        raise AttributeError(name)
+    value = getattr(import_module(f"{__name__}.{module_name}"), name)
+    globals()[name] = value
+    return value

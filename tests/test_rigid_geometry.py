@@ -37,3 +37,23 @@ def test_sampled_geometry_uses_supplied_surface_and_mass_data():
     np.testing.assert_array_equal(weights, surface_weights)
     np.testing.assert_allclose(float(mass), 10.0)
     np.testing.assert_allclose(inertia_inverse, jnp.diag(jnp.asarray((0.1, 1.0 / 15.0, 0.05))))
+
+
+def test_equivalent_box_geometry_reuses_map_and_surface_data():
+    first = BoxGeometry((0.13, 0.09, 0.12))
+    second = BoxGeometry((0.13, 0.09, 0.12))
+    arguments = dict(
+        support_radius=0.08,
+        particle_radius=0.02,
+        map_resolution=jnp.asarray((8, 8, 8), dtype=jnp.int32),
+        map_thickness=0.0,
+        cache_dir=None,
+    )
+    first_map = first.volume_map(**arguments)
+    second_map = second.volume_map(**arguments)
+    assert first_map.m_map is second_map.m_map
+    first_points, first_weights = first.surface_quadrature(jnp.float32)
+    second_points, second_weights = second.surface_quadrature(jnp.float32)
+    assert first_points is second_points
+    assert first_weights is second_weights
+    assert first.contact_query_key() == second.contact_query_key()

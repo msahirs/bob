@@ -568,7 +568,8 @@ xffi::Error RigidContactSolveImpl(
   const double t0 = omp_get_wtime();
   SolveRigidContactsBatched(
       contact_points.typed_data(), contact_normals.typed_data(), contact_gaps.typed_data(),
-      contact_weights.typed_data(), contact_body_a.typed_data(), contact_body_b.typed_data(),
+      contact_weights.typed_data(), nullptr, nullptr,
+      contact_body_a.typed_data(), contact_body_b.typed_data(),
       contact_count, body_count, dyn_position.typed_data(), dyn_rotation.typed_data(),
       dyn_inv_mass.typed_data(), dyn_inertia_inverse.typed_data(),
       v, w,

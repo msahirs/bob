@@ -384,6 +384,7 @@ class DFSPH:
         # Rigid-body vs static-container contact solve convergence.
         stats["native_rigid_contact_iterations"] = float(diagnostics[27])
         stats["native_rigid_contact_residual"] = float(diagnostics[28])
+        stats["native_rigid_contact_s"] = float(diagnostics[29])
         stats["native_rigid_contact_count"] = float(diagnostics[30])
         self.last_step_report = report
         self.last_step_stats = stats

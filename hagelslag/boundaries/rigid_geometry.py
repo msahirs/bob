@@ -6,7 +6,26 @@ from typing import Any, Protocol, runtime_checkable
 import jax
 import jax.numpy as jnp
 
-from .volume_map import BoxVolumeMap, _legendre_gauss
+from .volume_map import BoxVolumeMap, _legendre_gauss, box_signed_distance_and_normal
+
+
+_BOX_VOLUME_MAP_CACHE: dict[tuple[object, ...], BoxVolumeMap] = {}
+_BOX_SURFACE_CACHE: dict[tuple[object, ...], tuple[jax.Array, jax.Array]] = {}
+_BOX_WITNESS_CACHE: dict[tuple[object, ...], jax.Array] = {}
+
+
+@dataclass(frozen=True, slots=True)
+class NativeContactGeometryData:
+    """Immutable data for one native signed-distance contact geometry."""
+
+    kind: int
+    map_domain_min: jax.Array
+    map_domain_max: jax.Array
+    map_resolution: jax.Array
+    map_cell_size: jax.Array
+    map_inv_cell_size: jax.Array
+    map_cells: jax.Array
+    signed_distance_nodes: jax.Array
 
 
 class VolumeMapData(Protocol):
@@ -22,6 +41,12 @@ class VolumeMapData(Protocol):
     m_boundary_volume_field_id: int
 
     def clone_with_fresh_query_buffers(self) -> "VolumeMapData": ...
+
+    def signed_distance_and_normal(self, x: jax.Array) -> tuple[jax.Array, jax.Array]: ...
+
+    def native_contact_data(self, dtype: jnp.dtype) -> NativeContactGeometryData: ...
+
+    def contact_query_key(self) -> tuple[object, ...]: ...
 
 
 @runtime_checkable
@@ -45,11 +70,15 @@ class RigidGeometry(Protocol):
 
     def surface_quadrature(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]: ...
 
+    def contact_witness_points(self, dtype: jnp.dtype) -> jax.Array: ...
+
     def mass_properties(self, density: float, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]: ...
 
     def local_bounds(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]: ...
 
     def local_bounds_host(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]: ...
+
+    def signed_distance_and_normal(self, x: jax.Array) -> tuple[jax.Array, jax.Array]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +88,23 @@ class BoxGeometry:
     size: tuple[float, float, float]
     quadrature_order: int = 8
 
+    def contact_query_key(self) -> tuple[object, ...]:
+        return (BoxGeometry, tuple(float(value) for value in self.size))
+
+    def native_contact_data(self, dtype: jnp.dtype) -> NativeContactGeometryData:
+        empty_real = jnp.empty((0,), dtype=dtype)
+        empty_int = jnp.empty((0,), dtype=jnp.int32)
+        return NativeContactGeometryData(
+            kind=0,
+            map_domain_min=jnp.zeros((3,), dtype=dtype),
+            map_domain_max=jnp.zeros((3,), dtype=dtype),
+            map_resolution=jnp.zeros((3,), dtype=jnp.int32),
+            map_cell_size=jnp.zeros((3,), dtype=dtype),
+            map_inv_cell_size=jnp.zeros((3,), dtype=dtype),
+            map_cells=empty_int.reshape((0, 32)),
+            signed_distance_nodes=empty_real,
+        )
+
     def local_bounds(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
         size = jnp.asarray(self.size, dtype=dtype)
         return -0.5 * size, 0.5 * size
@@ -66,6 +112,12 @@ class BoxGeometry:
     def local_bounds_host(self) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
         half = tuple(0.5 * float(value) for value in self.size)
         return tuple(-value for value in half), half
+
+    def signed_distance_and_normal(self, x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        """Positive distance outside the solid and its outward normal."""
+        lo, hi = self.local_bounds(x.dtype)
+        inside_positive_distance, inward_normal = box_signed_distance_and_normal(x, lo, hi, 0.0)
+        return -inside_positive_distance, -inward_normal
 
     def volume_map(
         self,
@@ -77,18 +129,35 @@ class BoxGeometry:
         cache_dir: str | None,
     ) -> BoxVolumeMap:
         lo, hi = self.local_bounds(jnp.asarray(0.0).dtype)
-        return BoxVolumeMap(
-            box_min=lo,
-            box_max=hi,
-            support_radius=support_radius,
-            particle_radius=particle_radius,
-            map_resolution=map_resolution,
-            map_thickness=map_thickness,
-            solid_inside=True,
-            cache_dir=cache_dir,
+        key = (
+            tuple(float(value) for value in self.size),
+            str(lo.dtype),
+            float(support_radius),
+            float(particle_radius),
+            tuple(int(value) for value in jnp.asarray(map_resolution).tolist()),
+            float(map_thickness),
+            cache_dir,
         )
+        volume_map = _BOX_VOLUME_MAP_CACHE.get(key)
+        if volume_map is None:
+            volume_map = BoxVolumeMap(
+                box_min=lo,
+                box_max=hi,
+                support_radius=support_radius,
+                particle_radius=particle_radius,
+                map_resolution=map_resolution,
+                map_thickness=map_thickness,
+                solid_inside=True,
+                cache_dir=cache_dir,
+            )
+            _BOX_VOLUME_MAP_CACHE[key] = volume_map
+        return volume_map.clone_with_fresh_query_buffers()
 
     def surface_quadrature(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
+        key = (tuple(float(value) for value in self.size), int(self.quadrature_order), str(jnp.dtype(dtype)))
+        cached = _BOX_SURFACE_CACHE.get(key)
+        if cached is not None:
+            return cached
         lo, hi = self.local_bounds(dtype)
         nodes, line_weights = _legendre_gauss(self.quadrature_order, dtype)
         u = 0.5 * (nodes + 1.0)
@@ -108,7 +177,22 @@ class BoxGeometry:
                 face = face.at[:, other[1]].set(lo[other[1]] + uv[:, 1] * (hi[other[1]] - lo[other[1]]))
                 points.append(face)
                 weights.append(area * unit_weights)
-        return jnp.concatenate(points, axis=0), jnp.concatenate(weights, axis=0)
+        result = jnp.concatenate(points, axis=0), jnp.concatenate(weights, axis=0)
+        _BOX_SURFACE_CACHE[key] = result
+        return result
+
+    def contact_witness_points(self, dtype: jnp.dtype) -> jax.Array:
+        key = (tuple(float(value) for value in self.size), str(jnp.dtype(dtype)))
+        cached = _BOX_WITNESS_CACHE.get(key)
+        if cached is not None:
+            return cached
+        lo, hi = self.local_bounds(dtype)
+        result = jnp.asarray(
+            tuple((x, y, z) for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])),
+            dtype=dtype,
+        )
+        _BOX_WITNESS_CACHE[key] = result
+        return result
 
     def mass_properties(self, density: float, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
         size = jnp.asarray(self.size, dtype=dtype)
@@ -135,6 +219,24 @@ class SampledVolumeGeometry:
     volume: float
     inertia_per_density: jax.Array
 
+    def contact_query_key(self) -> tuple[object, ...]:
+        return (SampledVolumeGeometry, id(self.map))
+
+    def native_contact_data(self, dtype: jnp.dtype) -> NativeContactGeometryData:
+        grid = self.map.m_map
+        return NativeContactGeometryData(
+            kind=1,
+            map_domain_min=jnp.asarray(grid.m_domain_min, dtype=dtype),
+            map_domain_max=jnp.asarray(grid.m_domain_max, dtype=dtype),
+            map_resolution=jnp.asarray(grid.m_resolution, dtype=jnp.int32),
+            map_cell_size=jnp.asarray(grid.m_cell_size, dtype=dtype),
+            map_inv_cell_size=jnp.asarray(grid.m_inv_cell_size, dtype=dtype),
+            map_cells=jnp.asarray(grid.m_cells, dtype=jnp.int32),
+            signed_distance_nodes=jnp.asarray(
+                grid.m_nodes[self.map.m_signed_distance_field_id], dtype=dtype
+            ),
+        )
+
     def local_bounds(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
         return jnp.asarray(self.map.box_min, dtype=dtype), jnp.asarray(self.map.box_max, dtype=dtype)
 
@@ -144,11 +246,17 @@ class SampledVolumeGeometry:
             tuple(float(value) for value in self.map.box_max.tolist()),
         )
 
+    def signed_distance_and_normal(self, x: jax.Array) -> tuple[jax.Array, jax.Array]:
+        return self.map.signed_distance_and_normal(x)
+
     def volume_map(self, **_: object) -> VolumeMapData:
         return self.map.clone_with_fresh_query_buffers()
 
     def surface_quadrature(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
         return jnp.asarray(self.surface_points, dtype=dtype), jnp.asarray(self.surface_weights, dtype=dtype)
+
+    def contact_witness_points(self, dtype: jnp.dtype) -> jax.Array:
+        return jnp.asarray(self.surface_points, dtype=dtype)
 
     def mass_properties(self, density: float, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
         mass = jnp.asarray(density * self.volume, dtype=dtype)

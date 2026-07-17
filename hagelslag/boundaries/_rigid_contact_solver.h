@@ -8,16 +8,18 @@ namespace hagelslag {
 
 // Batched non-penetration for arbitrary rigid-body contact rows. Every row
 // carries body indices, a world contact point/normal, gap, and surface area.
-// All rows update simultaneously; their area-integrated equal-and-opposite
-// impulses and torques are applied to every body before one global residual is
-// evaluated.
+// Rows belonging to disconnected body-contact components are independent and
+// are solved concurrently.  A connected component is a block LCP: its contact
+// impulses are updated in Gauss--Seidel order, with every update applied to
+// the bodies immediately.  This is the standard projected block
+// Gauss--Seidel realization of the rigid-contact LCP.
 //
 // The solve is impulse/velocity only. Penetration receives the exact discrete
-// target penetration / dt, with no Baumgarte gain,
-// restitution, or position-based solve. The sweep repeats until the worst
-// residual inward velocity
-// drops below `tolerance` or `max_iterations` is reached; the body velocity /
-// angular velocity are corrected in place.
+// target penetration / dt, with no Baumgarte gain, restitution, or
+// position-based solve.  `tolerance` is the discrete contact and
+// complementarity-residual tolerance.  Each contact-manifold block itself is
+// solved by an exact active-set LCP update before the coupled outer residual is
+// evaluated.
 //
 // Returns the number of outer iterations run.
 int SolveRigidContactsBatched(
@@ -25,6 +27,8 @@ int SolveRigidContactsBatched(
     const Real* contact_normals,     // [C,3], points from body B toward body A
     const Real* contact_gaps,        // [C]
     const Real* contact_weights,     // [C]
+    const Real* contact_angular_a,   // [C,3], null uses point lever arm
+    const Real* contact_angular_b,   // [C,3], null uses point lever arm
     const int32_t* contact_body_a,   // [C]
     const int32_t* contact_body_b,   // [C], -1 for static world
     int64_t contact_count,

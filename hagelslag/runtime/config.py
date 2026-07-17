@@ -63,7 +63,7 @@ class DamBreakConfig:
     cfl_factor: float = 0.5
     cfl_min_time_step_size: float = 0.0001
     cfl_max_time_step_size: float = 0.005
-    bender_constraint_tolerance: float = 1.0e-6
+    bender_constraint_tolerance: float = 1.0e-5
     bender_constraint_max_iterations: int = 100
     rigid_bodies: tuple["RigidBodyDefinition", ...] = ()
     output_dir: str = "outputs/dambreak"
@@ -244,3 +244,64 @@ class DamBreakConfig:
         if self.boundary_cache_dir is None:
             return None
         return Path(self.boundary_cache_dir)
+
+
+@dataclass(slots=True)
+class RigidBodySimulationConfig:
+    """Configuration for rigid-only dynamics.
+
+    This intentionally contains no fluid, particle, pressure, viscosity, or
+    neighbour-search settings. Contact geometry is supplied directly by each
+    rigid-body definition.
+    """
+
+    domain_min: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    domain_max: tuple[float, float, float] = (1.0, 1.5, 0.6)
+    dt: float = 0.002
+    gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
+    contact_tolerance: float = 1.0e-5
+    contact_max_iterations: int = 100
+    jax_compilation_cache_dir: Optional[str] = None
+    jax_persistent_cache_min_compile_time_secs: float = 0.0
+    rigid_bodies: tuple["RigidBodyDefinition", ...] = ()
+    output_dir: str = "outputs/rigid_blocks"
+
+    def __post_init__(self) -> None:
+        domain_min = tuple(float(value) for value in self.domain_min)
+        domain_max = tuple(float(value) for value in self.domain_max)
+        for definition in self.rigid_bodies:
+            if definition.density <= 0.0:
+                raise ValueError("rigid-body density must be positive")
+            local_min, local_max = definition.geometry.local_bounds_host()
+            rotation = definition.rotation or (
+                (1.0, 0.0, 0.0),
+                (0.0, 1.0, 0.0),
+                (0.0, 0.0, 1.0),
+            )
+            for corner in (
+                (x, y, z)
+                for x in (local_min[0], local_max[0])
+                for y in (local_min[1], local_max[1])
+                for z in (local_min[2], local_max[2])
+            ):
+                world = tuple(
+                    float(definition.center[axis])
+                    + sum(float(rotation[axis][component]) * float(corner[component]) for component in range(3))
+                    for axis in range(3)
+                )
+                if any(world[axis] < domain_min[axis] or world[axis] > domain_max[axis] for axis in range(3)):
+                    raise ValueError("rigid body must start fully inside the boundary domain")
+        if self.dt <= 0.0:
+            raise ValueError("dt must be > 0")
+        if self.contact_tolerance <= 0.0:
+            raise ValueError("contact_tolerance must be > 0")
+        if self.contact_max_iterations <= 0:
+            raise ValueError("contact_max_iterations must be > 0")
+        if self.jax_persistent_cache_min_compile_time_secs < 0.0:
+            raise ValueError("jax_persistent_cache_min_compile_time_secs must be >= 0")
+        self.output_dir = _clean_path_string(self.output_dir) or ""
+        self.jax_compilation_cache_dir = _clean_path_string(self.jax_compilation_cache_dir)
+
+    @property
+    def output_path(self) -> Path:
+        return Path(self.output_dir)

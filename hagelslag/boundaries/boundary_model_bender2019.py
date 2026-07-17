@@ -314,6 +314,27 @@ def build_bender_boundary_set(
 def _build_dynamic_body(
     config: DamBreakConfig, definition: RigidBodyDefinition, dtype: jnp.dtype
 ) -> Bender2019RuntimeData:
+    return _build_dynamic_body_from_parameters(
+        definition,
+        dtype,
+        support_radius=float(config.support_radius),
+        particle_radius=float(config.particle_radius),
+        map_resolution=config.boundary_map_resolution,
+        map_thickness=float(config.boundary_map_thickness),
+        cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
+    )
+
+
+def _build_dynamic_body_from_parameters(
+    definition: RigidBodyDefinition,
+    dtype: jnp.dtype,
+    *,
+    support_radius: float,
+    particle_radius: float,
+    map_resolution: tuple[int, int, int],
+    map_thickness: float,
+    cache_dir: str | None,
+) -> Bender2019RuntimeData:
     geometry = definition.geometry
     mass, inertia_inverse = geometry.mass_properties(definition.density, dtype)
     rigid_body = RigidBodyState.from_mass_properties(
@@ -325,10 +346,10 @@ def _build_dynamic_body(
         angular_velocity=jnp.asarray(definition.angular_velocity, dtype=dtype),
     )
     volume_map = geometry.volume_map(
-        support_radius=float(config.support_radius),
-        particle_radius=float(config.particle_radius),
-        map_resolution=jnp.asarray(config.boundary_map_resolution, dtype=jnp.int32),
-        map_thickness=float(config.boundary_map_thickness),
-        cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
+        support_radius=support_radius,
+        particle_radius=particle_radius,
+        map_resolution=jnp.asarray(map_resolution, dtype=jnp.int32),
+        map_thickness=map_thickness,
+        cache_dir=cache_dir,
     )
     return Bender2019RuntimeData.from_geometry(geometry, rigid_body, volume_map, dtype)

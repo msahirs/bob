@@ -4,4 +4,6 @@ __pycache__
 *.npz
 *.png
 hagelslag/search/_compact_ffi_*.so
+hagelslag/boundaries/_rigid_contact_ffi_*.so
+outputs/rigid_blocks/
 examples/

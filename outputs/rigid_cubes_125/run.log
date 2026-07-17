@@ -1,0 +1,11 @@
+rigid_bodies=125 fluid_particles=0 steps=780 dt=0.004 output_dir=outputs/rigid_cubes_125
+step    1/780 t=0.004s min_floor_clearance=0.56559 contacts=0 iterations=0 residual=0.000e+00
+step  100/780 t=0.400s min_floor_clearance=-0.01098 contacts=82 iterations=27 residual=3.799e-10
+step  200/780 t=0.800s min_floor_clearance=-0.00258 contacts=27 iterations=4 residual=1.339e-10
+step  300/780 t=1.200s min_floor_clearance=-0.00159 contacts=52 iterations=5 residual=9.835e-06
+step  400/780 t=1.600s min_floor_clearance=-0.00832 contacts=64 iterations=5 residual=2.643e-10
+step  500/780 t=2.000s min_floor_clearance=-0.00640 contacts=41 iterations=3 residual=2.543e-10
+step  600/780 t=2.400s min_floor_clearance=-0.00407 contacts=51 iterations=4 residual=7.672e-06
+step  700/780 t=2.800s min_floor_clearance=-0.00681 contacts=45 iterations=4 residual=2.692e-10
+step  780/780 t=3.120s min_floor_clearance=-0.00331 contacts=46 iterations=6 residual=2.221e-10
+done wall=195.45s threads=8 wrote=outputs/rigid_cubes_125/rigid_trajectory.npz
