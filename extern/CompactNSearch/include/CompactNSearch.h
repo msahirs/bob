@@ -4,8 +4,10 @@
 #include "DataStructures.h"
 #include "PointSet.h"
 
+#include <array>
 #include <cmath>
 #include <unordered_map>
+#include <vector>
 
 namespace CompactNSearch
 {
@@ -224,6 +226,21 @@ private:
 	Real m_r2;
 	std::unordered_map<HashKey, unsigned int, SpatialHasher> m_map;
 	std::vector<HashEntry> m_entries;
+
+	// Scratch for the lock-free gather in query(): per occupied cell, the entry
+	// ids of its 27-cell neighborhood (UINT_MAX where the cell is empty), and
+	// per point set the entry id each point belongs to. Rebuilt every query();
+	// kept as members so their capacity is reused across steps.
+	std::vector<std::array<unsigned int, 27>> m_entry_neighbors;
+	std::vector<std::vector<unsigned int>> m_point_entry;
+	// Flat per-cell candidate arrays (CSR over entries): candidate positions,
+	// point-set ids and point ids copied contiguously per cell so the gather
+	// streams short sequential runs instead of chasing per-entry vectors and
+	// scattered point loads.
+	std::vector<unsigned int> m_flat_offsets;
+	std::vector<Real> m_flat_positions;
+	std::vector<unsigned int> m_flat_sets;
+	std::vector<unsigned int> m_flat_ids;
 
 	bool m_erase_empty_cells;
 	bool m_initialized;

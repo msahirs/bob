@@ -651,39 +651,6 @@ def _boundary_update_all(
     )
 
 
-def _boundary_update_one(
-    body: Bender2019RuntimeData,
-    positions: jax.Array,
-    velocities: jax.Array,
-    active: jax.Array,
-    active_count: int,
-    *,
-    position: jax.Array,
-    rotation: jax.Array,
-    velocity: jax.Array,
-    angular_velocity: jax.Array,
-    dtype,
-    diag_aval,
-) -> tuple[jax.Array, ...]:
-    """Single-body Bender boundary update, as a one-body case of the batched
-    path so both share one code path. Returns (positions_out, velocities_out,
-    boundary_positions, boundary_volumes, boundary_velocities, boundary_normals,
-    diagnostics)."""
-    return _boundary_update_all(
-        _build_boundary_map_plan((body,), dtype),
-        positions,
-        velocities,
-        active,
-        active_count,
-        body_positions=position[None, :],
-        body_rotations=rotation[None, :, :],
-        body_velocities=velocity[None, :],
-        body_angular_velocities=angular_velocity[None, :],
-        dtype=dtype,
-        diag_aval=diag_aval,
-    )
-
-
 def _boundary_buffers(
     params: DFSPHParameters,
     boundary_plan: "_BoundaryMapPlan | None",

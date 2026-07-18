@@ -58,8 +58,8 @@ struct BenderBoundaryBatchView {
   const int32_t* closed_faces = nullptr;      // [B,6]
 };
 
-// Runs ComputeBenderBoundaryState for every body in one call. Output buffers are
-// [B*N, .] body-major. Bit-identical to calling the single-body path per body.
+// Runs the boundary update for every body in one call. Output buffers are
+// [B*N, .] body-major, indexed body b / particle i at row b*N + i.
 void ComputeBenderBoundaryStateBatched(
     const Real* positions,
     const Real* velocities,

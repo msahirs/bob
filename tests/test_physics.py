@@ -24,7 +24,7 @@ from hagelslag.kernels import (
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
 from hagelslag.solvers.dfsph import DFSPH
-from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
+from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_all, _build_boundary_map_plan
 
 
 # ===========================================================================
@@ -515,23 +515,24 @@ class TestPhysicsOneStep:
 # ===========================================================================
 
 class TestBenderBoundaryXj:
-    """Exercises the real C++ boundary-update FFI (hagelslag_bender_boundary_update,
-    ComputeBenderBoundaryState in _bender_boundary.cpp) via _boundary_update_one,
+    """Exercises the real C++ boundary-update FFI (hagelslag_bender_boundary_update_all,
+    ComputeBenderBoundaryStateBatched in _bender_boundary.cpp) via _boundary_update_all,
     the same call the live solver makes each step."""
 
     def _query_container(self, solver: DFSPH):
         container = solver._bender_bodies()[0]
         diag_aval = jax.ShapeDtypeStruct((32,), solver.dtype)
-        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_one(
-            container,
+        plan = _build_boundary_map_plan((container,), solver.dtype)
+        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_all(
+            plan,
             solver._positions,
             solver._velocities,
             solver._active_mask,
             int(solver._params.active_count),
-            position=solver._body_positions[0],
-            rotation=solver._body_rotations[0],
-            velocity=solver._body_velocities[0],
-            angular_velocity=solver._body_angular_velocities[0],
+            body_positions=solver._body_positions[0][None, :],
+            body_rotations=solver._body_rotations[0][None, :, :],
+            body_velocities=solver._body_velocities[0][None, :],
+            body_angular_velocities=solver._body_angular_velocities[0][None, :],
             dtype=solver.dtype,
             diag_aval=diag_aval,
         )

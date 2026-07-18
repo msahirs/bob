@@ -6,9 +6,12 @@
 #include <numeric>
 #include <array>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <algorithm>
 #include <parallel/algorithm>
+#include <omp.h>
 
 
 namespace CompactNSearch
@@ -219,12 +222,22 @@ NeighborhoodSearch::update_activation_table()
 void
 NeighborhoodSearch::find_neighbors(bool points_changed_)
 {
+	static const bool debug_timing = std::getenv("HAGELSLAG_DEBUG_SEARCH_TIMING") != nullptr;
+	double t0 = debug_timing ? omp_get_wtime() : 0.0;
 	if (points_changed_)
 	{
 		update_point_sets();
 	}
+	double t1 = debug_timing ? omp_get_wtime() : 0.0;
 	update_activation_table();
+	double t2 = debug_timing ? omp_get_wtime() : 0.0;
 	query();
+	if (debug_timing)
+	{
+		double t3 = omp_get_wtime();
+		std::fprintf(stderr, "search: update_point_sets=%.2fms activation=%.2fms query=%.2fms\n",
+			1000.0 * (t1 - t0), 1000.0 * (t2 - t1), 1000.0 * (t3 - t2));
+	}
 }
 
 void
@@ -236,14 +249,16 @@ NeighborhoodSearch::update_point_sets()
 		m_initialized = true;
 	}
 
-	// Precompute cell indices.
-#pragma omp parallel for
-	for (int j = 0; j < m_point_sets.size(); j++){
+	// Precompute cell indices. Parallelize over points, not point sets: there
+	// are typically only one or two sets, so a per-set parallel loop left all
+	// per-point work on a single thread.
+	for (int j = 0; j < static_cast<int>(m_point_sets.size()); j++){
 		PointSet& d = m_point_sets[j];
-		if (d.is_dynamic()) 
+		if (d.is_dynamic())
 		{
 			d.m_keys.swap(d.m_old_keys);
-			for (unsigned int i = 0; i < d.n_points(); ++i)
+			#pragma omp parallel for schedule(static)
+			for (std::int64_t i = 0; i < static_cast<std::int64_t>(d.n_points()); ++i)
 			{
 				d.m_keys[i] = cell_index(d.point(i));
 			}
@@ -400,6 +415,16 @@ NeighborhoodSearch::query()
 		}
 	}
 
+	// Lock-free gather. The previous implementation enumerated occupied-cell
+	// pairs and scattered every accepted pair into both endpoints' neighbor
+	// lists behind per-point spinlocks; the lock traffic serialised the threads
+	// and made the neighbor order depend on thread timing. Instead, resolve
+	// each occupied cell's 27-cell neighborhood to entry ids once (read-only
+	// hash lookups, parallel over cells), resolve each searching point's own
+	// entry id, then gather per point: every thread writes only the lists of
+	// points it owns, so no synchronisation is needed and the neighbor order
+	// is deterministic. The accepted pairs are identical (same l2 < r^2 test
+	// over the same 27-cell stencil).
 	std::vector<std::pair<HashKey const, unsigned int> const*> kvps(m_map.size());
 	std::transform(m_map.begin(), m_map.end(), kvps.begin(),
 	[](std::pair<HashKey const, unsigned int> const& kvp)
@@ -407,156 +432,112 @@ NeighborhoodSearch::query()
 		return &kvp;
 	});
 
-	// Perform neighborhood search.
-#pragma omp parallel for
-	for (int _i = 0; _i < kvps.size(); _i++){
-		std::pair<HashKey const, unsigned int> const* kvp_ = kvps[_i];
-		auto const& kvp = *kvp_;
-		HashEntry const& entry = m_entries[kvp.second];
-		HashKey const& key = kvp.first;
-
-		if (entry.n_searching_points == 0u)
-		{
-			continue;
-		}
-
-		for (unsigned int a = 0; a < entry.n_indices(); ++a)
-		{
-			PointID const& va = entry.indices[a];
-			PointSet& da = m_point_sets[va.point_set_id];
-			for (unsigned int b = a + 1; b < entry.n_indices(); ++b)
-			{
-				PointID const& vb = entry.indices[b];
-				PointSet& db = m_point_sets[vb.point_set_id];
-
-				if (!m_activation_table.is_active(va.point_set_id, vb.point_set_id) &&
-					!m_activation_table.is_active(vb.point_set_id, va.point_set_id))
-				{
-					continue;
-				}
-
-				Real const* xa = da.point(va.point_id);
-				Real const* xb = db.point(vb.point_id);
-				Real tmp = xa[0] - xb[0];
-				Real l2 = tmp * tmp;
-				tmp = xa[1] - xb[1];
-				l2 += tmp * tmp;
-				tmp = xa[2] - xb[2];
-				l2 += tmp * tmp;
-
-				if (l2 < m_r2)
-				{
-					if (m_activation_table.is_active(va.point_set_id, vb.point_set_id))
-					{
-						da.m_neighbors[vb.point_set_id][va.point_id].push_back(vb.point_id);
-					}
-					if (m_activation_table.is_active(vb.point_set_id, va.point_set_id))
-					{
-						db.m_neighbors[va.point_set_id][vb.point_id].push_back(va.point_id);
-					}
-				}
-			}
-		}
-	}
-
-
-	std::vector<std::array<bool, 27>> visited(m_entries.size(), {false});
-	std::vector<Spinlock> entry_locks(m_entries.size());
-
-#pragma omp parallel for
-	for (int _i = 0; _i < kvps.size(); _i++){
-		std::pair<HashKey const, unsigned int> const* kvp_ = kvps[_i];
-
-		auto const& kvp = *kvp_;
-		HashEntry const& entry = m_entries[kvp.second];
-
-		if (entry.n_searching_points == 0u)
-			continue;
-		HashKey const& key = kvp.first;
-
+	constexpr unsigned int kNoEntry = std::numeric_limits<unsigned int>::max();
+	m_entry_neighbors.resize(m_entries.size());
+	#pragma omp parallel for schedule(static)
+	for (std::int64_t _i = 0; _i < static_cast<std::int64_t>(kvps.size()); ++_i)
+	{
+		HashKey const& key = kvps[_i]->first;
+		std::array<unsigned int, 27>& cells = m_entry_neighbors[kvps[_i]->second];
+		unsigned int slot = 0;
 		for (int dj = -1; dj <= 1; dj++)
 		for (int dk = -1; dk <= 1; dk++)
 		for (int dl = -1; dl <= 1; dl++)
 		{
-			int l_ind = 9 * (dj + 1) + 3 * (dk + 1) + (dl + 1);
-			if (l_ind == 13)
-			{
-				continue;
-			}
-			entry_locks[kvp.second].lock();
-			if (visited[kvp.second][l_ind])
-			{
-				entry_locks[kvp.second].unlock();
-				continue;
-			}
-			entry_locks[kvp.second].unlock();
-
-
-
 			auto it = m_map.find({ key.k[0] + dj, key.k[1] + dk, key.k[2] + dl });
-			if (it == m_map.end())
-				continue;
+			cells[slot++] = (it == m_map.end()) ? kNoEntry : it->second;
+		}
+	}
 
-			std::array<unsigned int, 2> entry_ids{{kvp.second, it->second}};
-			if (entry_ids[0] > entry_ids[1])
-				std::swap(entry_ids[0], entry_ids[1]);
-			entry_locks[entry_ids[0]].lock();
-			entry_locks[entry_ids[1]].lock();
+	m_point_entry.resize(m_point_sets.size());
+	for (unsigned int a = 0; a < m_point_sets.size(); a++)
+	{
+		if (!m_activation_table.is_searching_neighbors(a))
+			continue;
+		PointSet& da = m_point_sets[a];
+		std::vector<unsigned int>& point_entry = m_point_entry[a];
+		point_entry.resize(da.n_points());
+		#pragma omp parallel for schedule(static)
+		for (std::int64_t i = 0; i < static_cast<std::int64_t>(da.n_points()); ++i)
+		{
+			point_entry[i] = m_map.find(da.m_keys[i])->second;
+		}
+	}
 
-			if (visited[kvp.second][l_ind])
+	// Flatten every cell's candidates (position + identity) into contiguous
+	// per-cell runs. The gather then streams sequential memory instead of
+	// dereferencing each entry's index vector and loading scattered points.
+	m_flat_offsets.resize(m_entries.size() + 1);
+	m_flat_offsets[0] = 0u;
+	for (std::size_t e = 0; e < m_entries.size(); ++e)
+	{
+		m_flat_offsets[e + 1] = m_flat_offsets[e] + m_entries[e].n_indices();
+	}
+	const unsigned int total_candidates = m_flat_offsets[m_entries.size()];
+	m_flat_positions.resize(3u * static_cast<std::size_t>(total_candidates));
+	m_flat_sets.resize(total_candidates);
+	m_flat_ids.resize(total_candidates);
+	#pragma omp parallel for schedule(static)
+	for (std::int64_t e = 0; e < static_cast<std::int64_t>(m_entries.size()); ++e)
+	{
+		HashEntry const& entry = m_entries[e];
+		unsigned int out = m_flat_offsets[e];
+		for (unsigned int b = 0; b < entry.n_indices(); ++b, ++out)
+		{
+			PointID const& vb = entry.indices[b];
+			Real const* xb = m_point_sets[vb.point_set_id].point(vb.point_id);
+			m_flat_positions[3u * out + 0u] = xb[0];
+			m_flat_positions[3u * out + 1u] = xb[1];
+			m_flat_positions[3u * out + 2u] = xb[2];
+			m_flat_sets[out] = vb.point_set_id;
+			m_flat_ids[out] = vb.point_id;
+		}
+	}
+
+	const unsigned int n_sets = static_cast<unsigned int>(m_point_sets.size());
+	for (unsigned int a = 0; a < n_sets; a++)
+	{
+		if (!m_activation_table.is_searching_neighbors(a))
+			continue;
+		PointSet& da = m_point_sets[a];
+		std::vector<unsigned int> const& point_entry = m_point_entry[a];
+		// Hoist the activation row out of the candidate loop; the table is a
+		// nested vector whose double indirection is measurable per candidate.
+		std::vector<unsigned char> active_row_storage(n_sets);
+		for (unsigned int b = 0; b < n_sets; ++b)
+		{
+			active_row_storage[b] = m_activation_table.is_active(a, b) ? 1u : 0u;
+		}
+		unsigned char const* active_row = active_row_storage.data();
+		#pragma omp parallel for schedule(static)
+		for (std::int64_t i = 0; i < static_cast<std::int64_t>(da.n_points()); ++i)
+		{
+			Real const* xa = da.point(i);
+			const Real xax = xa[0], xay = xa[1], xaz = xa[2];
+			std::array<unsigned int, 27> const& cells = m_entry_neighbors[point_entry[i]];
+			for (unsigned int c = 0; c < 27; ++c)
 			{
-				entry_locks[entry_ids[1]].unlock();
-				entry_locks[entry_ids[0]].unlock();
-				continue;
-			}
-
-			visited[kvp.second][l_ind] = true;
-			visited[it->second][26 - l_ind] = true;
-
-			entry_locks[entry_ids[1]].unlock();
-			entry_locks[entry_ids[0]].unlock();
-
-			for (unsigned int i = 0; i < entry.n_indices(); ++i)
-			{
-				PointID const& va = entry.indices[i];
-				HashEntry const& entry_ = m_entries[it->second];
-				unsigned int n_ind = entry_.n_indices();
-				for (unsigned int j = 0; j < n_ind; ++j)
+				if (cells[c] == kNoEntry)
+					continue;
+				const unsigned int begin = m_flat_offsets[cells[c]];
+				const unsigned int end = m_flat_offsets[cells[c] + 1u];
+				for (unsigned int b = begin; b < end; ++b)
 				{
-					PointID const& vb = entry_.indices[j];
-					PointSet& db = m_point_sets[vb.point_set_id];
-
-					PointSet& da = m_point_sets[va.point_set_id];
-
-					if (!m_activation_table.is_active(va.point_set_id, vb.point_set_id) &&
-						!m_activation_table.is_active(vb.point_set_id, va.point_set_id))
-					{
-						continue;
-					}
-
-					Real const* xa = da.point(va.point_id);
-					Real const* xb = db.point(vb.point_id);
-					Real tmp = xa[0] - xb[0];
+					Real tmp = xax - m_flat_positions[3u * b + 0u];
 					Real l2 = tmp * tmp;
-					tmp = xa[1] - xb[1];
+					tmp = xay - m_flat_positions[3u * b + 1u];
 					l2 += tmp * tmp;
-					tmp = xa[2] - xb[2];
+					tmp = xaz - m_flat_positions[3u * b + 2u];
 					l2 += tmp * tmp;
-					if (l2 < m_r2)
-					{
-						if (m_activation_table.is_active(va.point_set_id, vb.point_set_id))
-						{
-							da.m_locks[vb.point_set_id][va.point_id].lock();
-							da.m_neighbors[vb.point_set_id][va.point_id].push_back(vb.point_id);
-							da.m_locks[vb.point_set_id][va.point_id].unlock();
-						}
-						if (m_activation_table.is_active(vb.point_set_id, va.point_set_id))
-						{
-							db.m_locks[va.point_set_id][vb.point_id].lock();
-							db.m_neighbors[va.point_set_id][vb.point_id].push_back(va.point_id);
-							db.m_locks[va.point_set_id][vb.point_id].unlock();
-						}
-					}
+					if (l2 >= m_r2)
+						continue;
+					const unsigned int set_b = m_flat_sets[b];
+					const unsigned int id_b = m_flat_ids[b];
+					if (!active_row[set_b])
+						continue;
+					if (set_b == a && id_b == static_cast<unsigned int>(i))
+						continue;
+					da.m_neighbors[set_b][i].push_back(id_b);
 				}
 			}
 		}

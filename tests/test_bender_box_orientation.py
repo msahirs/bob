@@ -8,7 +8,7 @@ from hagelslag.boundaries.boundary_model_bender2019 import Bender2019RuntimeData
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.rigid_geometry import BoxGeometry
 from hagelslag.boundaries.volume_map import BoxVolumeMap
-from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_one
+from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_all, _build_boundary_map_plan
 
 _DIAGNOSTIC_SIZE = 32
 
@@ -44,16 +44,17 @@ def _query_boundary(body: Bender2019RuntimeData, fluid_positions: jax.Array):
     active = jnp.ones((n,), dtype=jnp.bool_)
     velocities = jnp.zeros_like(fluid_positions)
     diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), fluid_positions.dtype)
-    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_one(
-        body,
+    plan = _build_boundary_map_plan((body,), fluid_positions.dtype)
+    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_all(
+        plan,
         fluid_positions,
         velocities,
         active,
         n,
-        position=body.rigid_body.position,
-        rotation=body.rigid_body.rotation,
-        velocity=body.rigid_body.velocity,
-        angular_velocity=body.rigid_body.angular_velocity,
+        body_positions=body.rigid_body.position[None, :],
+        body_rotations=body.rigid_body.rotation[None, :, :],
+        body_velocities=body.rigid_body.velocity[None, :],
+        body_angular_velocities=body.rigid_body.angular_velocity[None, :],
         dtype=fluid_positions.dtype,
         diag_aval=diag_aval,
     )

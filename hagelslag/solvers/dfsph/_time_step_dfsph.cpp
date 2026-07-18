@@ -77,6 +77,17 @@ void ComputeTrialBodyAcceleration(const FluidModelView& fluid, DfsphScratch& scr
   scratch.body_angular_accel.assign(static_cast<size_t>(body_count) * 3, Real{0});
   if (fluid.body_force == nullptr || fluid.body_inv_mass == nullptr ||
       fluid.body_world_inertia_inverse == nullptr || fluid.body_dynamic == nullptr) return;
+  // Every Jacobi iteration of the divergence/pressure solve calls this. With no
+  // dynamic rigid body (the common pure-fluid or static-boundary-only case),
+  // the loop below is a no-op for every b, but the parallel region's fork/join
+  // still costs a full thread-team wake/sleep for zero work. Skip the launch
+  // entirely when nothing is dynamic; this is a pure early-out and changes no
+  // result when a dynamic body is present.
+  bool any_dynamic = false;
+  for (int64_t b = 0; b < body_count; ++b) {
+    if (fluid.body_dynamic[b]) { any_dynamic = true; break; }
+  }
+  if (!any_dynamic) return;
   #pragma omp parallel for schedule(static)
   for (int64_t b = 0; b < body_count; ++b) {
     if (!fluid.body_dynamic[b]) continue;
