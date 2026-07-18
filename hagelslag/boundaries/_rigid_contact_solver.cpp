@@ -7,18 +7,10 @@
 
 #include <omp.h>
 
+#include "hagelslag/boundaries/_rigid_vec3.h"
+
 namespace hagelslag {
 namespace {
-
-inline Real Dot3(const Real* a, const Real* b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
-
-inline void Cross3(const Real* a, const Real* b, Real* out) {
-  out[0] = a[1] * b[2] - a[2] * b[1];
-  out[1] = a[2] * b[0] - a[0] * b[2];
-  out[2] = a[0] * b[1] - a[1] * b[0];
-}
 
 inline void Mat3Vec(const Real* m, const Real* v, Real* out) {
   out[0] = m[0] * v[0] + m[1] * v[1] + m[2] * v[2];

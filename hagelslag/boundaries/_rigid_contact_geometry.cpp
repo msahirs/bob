@@ -4,6 +4,8 @@
 #include <cmath>
 #include <limits>
 
+#include "hagelslag/boundaries/_rigid_vec3.h"
+
 namespace hagelslag {
 namespace {
 
@@ -17,36 +19,6 @@ inline void Normalize(Real* value) {
     value[0] /= length;
     value[1] /= length;
     value[2] /= length;
-  }
-}
-
-inline Real Dot3(const Real* first, const Real* second) {
-  return first[0] * second[0] + first[1] * second[1] +
-      first[2] * second[2];
-}
-
-inline void Cross3(const Real* first, const Real* second, Real* result) {
-  result[0] = first[1] * second[2] - first[2] * second[1];
-  result[1] = first[2] * second[0] - first[0] * second[2];
-  result[2] = first[0] * second[1] - first[1] * second[0];
-}
-
-inline void LocalToWorld(const Real* local, const Real* position,
-                         const Real* rotation, Real* world) {
-  for (int row = 0; row < 3; ++row) {
-    world[row] = position[row] + rotation[3 * row] * local[0] +
-        rotation[3 * row + 1] * local[1] + rotation[3 * row + 2] * local[2];
-  }
-}
-
-inline void WorldToLocal(const Real* world, const Real* position,
-                         const Real* rotation, Real* local) {
-  const Real relative[3] = {
-      world[0] - position[0], world[1] - position[1],
-      world[2] - position[2]};
-  for (int axis = 0; axis < 3; ++axis) {
-    local[axis] = rotation[axis] * relative[0] + rotation[3 + axis] * relative[1] +
-        rotation[6 + axis] * relative[2];
   }
 }
 

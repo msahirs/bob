@@ -8,7 +8,6 @@
 #include "hagelslag/search/_compact_ffi.h"
 #include "hagelslag/search/_ffi_common.h"
 #include "hagelslag/boundaries/_bender_boundary.h"
-#include "hagelslag/boundaries/_rigid_contact_solver.h"
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "nanobind/nanobind.h"
 #include "xla/ffi/api/c_api.h"
@@ -166,6 +165,81 @@ xffi::Error BenderBoundaryUpdateImpl(
       positions.dimensions()[0],
       active_count,
       b,
+      positions_out->typed_data(),
+      velocities_out->typed_data(),
+      boundary_positions->typed_data(),
+      boundary_volumes->typed_data(),
+      boundary_velocities->typed_data(),
+      boundary_normals->typed_data(),
+      diagnostics->typed_data());
+  return xffi::Error::Success();
+}
+
+xffi::Error BenderBoundaryUpdateAllImpl(
+    xffi::BufferR2<XffiReal> positions,
+    xffi::BufferR2<XffiReal> velocities,
+    xffi::BufferR1<xffi::PRED> active,
+    xffi::BufferR2<XffiReal> rigid_position,        // [B,3]
+    xffi::BufferR2<XffiReal> rigid_rotation,        // [B,9] row-major 3x3
+    xffi::BufferR2<XffiReal> rigid_velocity,        // [B,3]
+    xffi::BufferR2<XffiReal> rigid_angular_velocity,  // [B,3]
+    xffi::BufferR2<XffiReal> box_min,               // [B,3]
+    xffi::BufferR2<XffiReal> box_max,               // [B,3]
+    xffi::BufferR2<XffiReal> map_domain_min,        // [B,3]
+    xffi::BufferR2<XffiReal> map_domain_max,        // [B,3]
+    xffi::BufferR2<xffi::S32> map_resolution,       // [B,3]
+    xffi::BufferR2<XffiReal> map_cell_size,         // [B,3]
+    xffi::BufferR2<XffiReal> map_inv_cell_size,     // [B,3]
+    xffi::BufferR1<xffi::S32> map_cell_offsets,     // [B+1]
+    xffi::BufferR2<xffi::S32> map_cells,            // [sum(cells),32]
+    xffi::BufferR1<xffi::S32> node_offsets,         // [B+1]
+    xffi::BufferR1<XffiReal> signed_distance_nodes,  // concatenated
+    xffi::BufferR1<XffiReal> volume_nodes,          // concatenated
+    xffi::BufferR1<XffiReal> support_radius,        // [B]
+    xffi::BufferR1<XffiReal> particle_radius,       // [B]
+    xffi::BufferR1<XffiReal> map_thickness,         // [B]
+    xffi::BufferR1<xffi::S32> solid_inside,         // [B]
+    xffi::BufferR2<xffi::S32> closed_faces,         // [B,6]
+    xffi::ResultBufferR2<XffiReal> positions_out,
+    xffi::ResultBufferR2<XffiReal> velocities_out,
+    xffi::ResultBufferR2<XffiReal> boundary_positions,   // [B*N,3]
+    xffi::ResultBufferR1<XffiReal> boundary_volumes,     // [B*N]
+    xffi::ResultBufferR2<XffiReal> boundary_velocities,  // [B*N,3]
+    xffi::ResultBufferR2<XffiReal> boundary_normals,     // [B*N,3]
+    xffi::ResultBufferR1<XffiReal> diagnostics,
+    int64_t active_count) {
+  if (auto err = CheckVec3(positions, "positions"); err.failure()) return err;
+  ZeroDiagnostics(diagnostics);
+  BenderBoundaryBatchView batch;
+  batch.body_count = rigid_position.dimensions()[0];
+  batch.rigid_position = rigid_position.typed_data();
+  batch.rigid_rotation = rigid_rotation.typed_data();
+  batch.rigid_velocity = rigid_velocity.typed_data();
+  batch.rigid_angular_velocity = rigid_angular_velocity.typed_data();
+  batch.box_min = box_min.typed_data();
+  batch.box_max = box_max.typed_data();
+  batch.map_domain_min = map_domain_min.typed_data();
+  batch.map_domain_max = map_domain_max.typed_data();
+  batch.map_resolution = map_resolution.typed_data();
+  batch.map_cell_size = map_cell_size.typed_data();
+  batch.map_inv_cell_size = map_inv_cell_size.typed_data();
+  batch.map_cell_offsets = map_cell_offsets.typed_data();
+  batch.map_cells = map_cells.typed_data();
+  batch.node_offsets = node_offsets.typed_data();
+  batch.signed_distance_nodes = signed_distance_nodes.typed_data();
+  batch.volume_nodes = volume_nodes.typed_data();
+  batch.support_radius = support_radius.typed_data();
+  batch.particle_radius = particle_radius.typed_data();
+  batch.map_thickness = map_thickness.typed_data();
+  batch.solid_inside = solid_inside.typed_data();
+  batch.closed_faces = closed_faces.typed_data();
+  ComputeBenderBoundaryStateBatched(
+      positions.typed_data(),
+      velocities.typed_data(),
+      active.typed_data(),
+      positions.dimensions()[0],
+      active_count,
+      batch,
       positions_out->typed_data(),
       velocities_out->typed_data(),
       boundary_positions->typed_data(),
@@ -535,51 +609,6 @@ xffi::Error PressureSolveImpl(
   return xffi::Error::Success();
 }
 
-// One coupled projected solve for every dynamic body against the static box.
-xffi::Error RigidContactSolveImpl(
-    xffi::BufferR2<XffiReal> contact_points,
-    xffi::BufferR2<XffiReal> contact_normals,
-    xffi::BufferR1<XffiReal> contact_gaps,
-    xffi::BufferR1<XffiReal> contact_weights,
-    xffi::BufferR1<xffi::S32> contact_body_a,
-    xffi::BufferR1<xffi::S32> contact_body_b,
-    xffi::BufferR2<XffiReal> dyn_position,
-    xffi::BufferR3<XffiReal> dyn_rotation,
-    xffi::BufferR1<XffiReal> dyn_inv_mass,
-    xffi::BufferR3<XffiReal> dyn_inertia_inverse,
-    xffi::BufferR2<XffiReal> dyn_velocity,
-    xffi::BufferR2<XffiReal> dyn_angular_velocity,
-    xffi::BufferR0<XffiReal> dt,                 // scalar
-    xffi::ResultBufferR2<XffiReal> dyn_velocity_out,
-    xffi::ResultBufferR2<XffiReal> dyn_angular_velocity_out,
-    xffi::ResultBufferR1<XffiReal> diagnostics,
-    double tolerance,
-    int64_t max_iterations) {
-  ZeroDiagnostics(diagnostics);
-  const int64_t contact_count = contact_points.dimensions()[0];
-  const int64_t body_count = dyn_position.dimensions()[0];
-  Real* v = dyn_velocity_out->typed_data();
-  Real* w = dyn_angular_velocity_out->typed_data();
-  #pragma omp parallel for schedule(static)
-  for (int64_t i = 0; i < 3 * body_count; ++i) {
-    v[i] = dyn_velocity.typed_data()[i];
-    w[i] = dyn_angular_velocity.typed_data()[i];
-  }
-  const double t0 = omp_get_wtime();
-  SolveRigidContactsBatched(
-      contact_points.typed_data(), contact_normals.typed_data(), contact_gaps.typed_data(),
-      contact_weights.typed_data(), nullptr, nullptr,
-      contact_body_a.typed_data(), contact_body_b.typed_data(),
-      contact_count, body_count, dyn_position.typed_data(), dyn_rotation.typed_data(),
-      dyn_inv_mass.typed_data(), dyn_inertia_inverse.typed_data(),
-      v, w,
-      dt.typed_data()[0],
-      static_cast<Real>(tolerance), static_cast<int>(max_iterations),
-      diagnostics->typed_data());
-  diagnostics->typed_data()[29] = static_cast<Real>(omp_get_wtime() - t0);
-  return xffi::Error::Success();
-}
-
 xffi::Error IntegrateEmitSortImpl(
     xffi::BufferR2<XffiReal> positions,
     xffi::BufferR2<XffiReal> velocities,
@@ -709,26 +738,40 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("closed_face_5"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    HagelslagRigidContactSolve, RigidContactSolveImpl,
+    HagelslagBenderBoundaryUpdateAll, BenderBoundaryUpdateAllImpl,
     xffi::Ffi::Bind()
-        .Arg<xffi::BufferR2<XffiReal>>()    // surface_local [S,3]
-        .Arg<xffi::BufferR2<XffiReal>>()    // contact_normals [C,3]
-        .Arg<xffi::BufferR1<XffiReal>>()    // contact_gaps [C]
-        .Arg<xffi::BufferR1<XffiReal>>()    // contact_weights [C]
-        .Arg<xffi::BufferR1<xffi::S32>>()   // contact_body_a [C]
-        .Arg<xffi::BufferR1<xffi::S32>>()   // contact_body_b [C]
-        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_position [B,3]
-        .Arg<xffi::BufferR3<XffiReal>>()    // dyn_rotation [B,3,3]
-        .Arg<xffi::BufferR1<XffiReal>>()    // dyn_inv_mass [B]
-        .Arg<xffi::BufferR3<XffiReal>>()    // dyn_inertia_inverse [B,3,3]
-        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_velocity [B,3]
-        .Arg<xffi::BufferR2<XffiReal>>()    // dyn_angular_velocity [B,3]
-        .Arg<xffi::BufferR0<XffiReal>>()    // dt
-        .Ret<xffi::BufferR2<XffiReal>>()    // dyn_velocity_out
-        .Ret<xffi::BufferR2<XffiReal>>()    // dyn_angular_velocity_out
-        .Ret<xffi::BufferR1<XffiReal>>()    // diagnostics
-        .Attr<double>("tolerance")
-        .Attr<int64_t>("max_iterations"));
+        .Arg<xffi::BufferR2<XffiReal>>()   // positions
+        .Arg<xffi::BufferR2<XffiReal>>()   // velocities
+        .Arg<xffi::BufferR1<xffi::PRED>>()  // active
+        .Arg<xffi::BufferR2<XffiReal>>()   // rigid_position [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // rigid_rotation [B,9]
+        .Arg<xffi::BufferR2<XffiReal>>()   // rigid_velocity [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // rigid_angular_velocity [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // box_min [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // box_max [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // map_domain_min [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // map_domain_max [B,3]
+        .Arg<xffi::BufferR2<xffi::S32>>()  // map_resolution [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // map_cell_size [B,3]
+        .Arg<xffi::BufferR2<XffiReal>>()   // map_inv_cell_size [B,3]
+        .Arg<xffi::BufferR1<xffi::S32>>()  // map_cell_offsets [B+1]
+        .Arg<xffi::BufferR2<xffi::S32>>()  // map_cells [sum,32]
+        .Arg<xffi::BufferR1<xffi::S32>>()  // node_offsets [B+1]
+        .Arg<xffi::BufferR1<XffiReal>>()   // signed_distance_nodes
+        .Arg<xffi::BufferR1<XffiReal>>()   // volume_nodes
+        .Arg<xffi::BufferR1<XffiReal>>()   // support_radius [B]
+        .Arg<xffi::BufferR1<XffiReal>>()   // particle_radius [B]
+        .Arg<xffi::BufferR1<XffiReal>>()   // map_thickness [B]
+        .Arg<xffi::BufferR1<xffi::S32>>()  // solid_inside [B]
+        .Arg<xffi::BufferR2<xffi::S32>>()  // closed_faces [B,6]
+        .Ret<xffi::BufferR2<XffiReal>>()   // positions_out
+        .Ret<xffi::BufferR2<XffiReal>>()   // velocities_out
+        .Ret<xffi::BufferR2<XffiReal>>()   // boundary_positions [B*N,3]
+        .Ret<xffi::BufferR1<XffiReal>>()   // boundary_volumes [B*N]
+        .Ret<xffi::BufferR2<XffiReal>>()   // boundary_velocities [B*N,3]
+        .Ret<xffi::BufferR2<XffiReal>>()   // boundary_normals [B*N,3]
+        .Ret<xffi::BufferR1<XffiReal>>()   // diagnostics
+        .Attr<int64_t>("active_count"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagDensityFactor, DensityFactorImpl,
@@ -909,7 +952,7 @@ nb::capsule Capsule(T* fn) {
 NB_MODULE(HAGELSLAG_FFI_MODULE_NAME, m) {
   m.def("hagelslag_search_update", []() { return Capsule(HagelslagSearchUpdate); });
   m.def("hagelslag_bender_boundary_update", []() { return Capsule(HagelslagBenderBoundaryUpdate); });
-  m.def("hagelslag_rigid_contact_solve", []() { return Capsule(HagelslagRigidContactSolve); });
+  m.def("hagelslag_bender_boundary_update_all", []() { return Capsule(HagelslagBenderBoundaryUpdateAll); });
   m.def("hagelslag_dfsph_density_factor", []() { return Capsule(HagelslagDensityFactor); });
   m.def("hagelslag_dfsph_divergence_solve", []() { return Capsule(HagelslagDivergenceSolve); });
   m.def("hagelslag_nonpressure_forces", []() { return Capsule(HagelslagNonpressure); });

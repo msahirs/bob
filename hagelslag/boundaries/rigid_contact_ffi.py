@@ -33,6 +33,7 @@ def rigid_contact_target_name(dtype: jnp.dtype) -> str:
 def _source_paths() -> tuple[Path, ...]:
     return (
         _SEARCH_DIR / "_ffi_common.h",
+        _BOUNDARIES_DIR / "_rigid_vec3.h",
         _BOUNDARIES_DIR / "_rigid_contact_solver.h",
         _BOUNDARIES_DIR / "_rigid_contact_geometry.h",
         _BOUNDARIES_DIR / "_rigid_contact_geometry.cpp",
@@ -99,3 +100,81 @@ def register_rigid_contact_target(dtype: jnp.dtype) -> None:
         platform="cpu",
     )
     _REGISTERED_PRECISIONS.add(tag)
+
+
+_DIAGNOSTIC_SIZE = 32
+_VEC = (0, 1)
+_SCALAR = (0,)
+_BATCH_MATRIX = (0, 1, 2)
+_DT = ()
+
+
+def solve_native_rigid_contacts(
+    contact_plan,
+    inverse_mass: jax.Array,
+    world_inertia_inverse: jax.Array,
+    positions: jax.Array,
+    rotations: jax.Array,
+    velocities: jax.Array,
+    angular_velocities: jax.Array,
+    dt: jax.Array,
+    *,
+    tolerance: float,
+    max_iterations: int,
+) -> tuple[jax.Array, jax.Array, jax.Array]:
+    """Native generate-and-solve of all rigid contacts (velocity level only).
+
+    Runs the C++ ``SolveNativeRigidContacts`` generator+solver: builds contact
+    rows from the volume-map/box geometry in ``contact_plan`` and projects the
+    supplied body velocities onto the non-penetration constraint.  Returns the
+    contact-resolved ``(velocities, angular_velocities, diagnostics)``; pose
+    integration is left to the caller so the same solve serves the rigid-only
+    stepper and the DFSPH coupling stage without duplicating constraint
+    assembly in JAX.
+    """
+    dtype = positions.dtype
+    body_count = int(positions.shape[0])
+    body_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
+    diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
+    register_rigid_contact_target(dtype)
+    return jax.ffi.ffi_call(
+        rigid_contact_target_name(dtype),
+        (body_aval, body_aval, diag_aval),
+        has_side_effect=True,
+        vmap_method="sequential",
+        input_layouts=(
+            _SCALAR, _VEC, _VEC, _VEC, _VEC, _SCALAR, _SCALAR, _VEC, _SCALAR,
+            _SCALAR, _VEC, _VEC, _VEC, _VEC, _VEC, _SCALAR, _VEC, _SCALAR,
+            _SCALAR, _VEC, _BATCH_MATRIX, _SCALAR, _BATCH_MATRIX, _VEC, _VEC, _DT,
+        ),
+        output_layouts=(_VEC, _VEC, _SCALAR),
+    )(
+        contact_plan.geometry_kind,
+        contact_plan.local_bounds_min,
+        contact_plan.local_bounds_max,
+        contact_plan.closed_faces,
+        contact_plan.contact_points,
+        contact_plan.contact_weights,
+        contact_plan.contact_point_offsets,
+        contact_plan.pair_contact_points,
+        contact_plan.pair_contact_weights,
+        contact_plan.pair_contact_point_offsets,
+        contact_plan.map_domain_min,
+        contact_plan.map_domain_max,
+        contact_plan.map_resolution,
+        contact_plan.map_cell_size,
+        contact_plan.map_inv_cell_size,
+        contact_plan.map_cell_offsets,
+        contact_plan.map_cells,
+        contact_plan.signed_distance_node_offsets,
+        contact_plan.signed_distance_nodes,
+        positions,
+        rotations,
+        inverse_mass,
+        world_inertia_inverse,
+        velocities,
+        angular_velocities,
+        dt,
+        tolerance=float(tolerance),
+        max_iterations=int(max_iterations),
+    )

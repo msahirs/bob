@@ -10,6 +10,7 @@
 
 #include "hagelslag/boundaries/_rigid_contact_geometry.h"
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
+#include "hagelslag/boundaries/_rigid_vec3.h"
 
 namespace hagelslag {
 namespace {
@@ -66,46 +67,11 @@ struct ContactRows {
   }
 };
 
-inline void LocalToWorld(
-    const Real* local, const Real* position, const Real* rotation,
-    Real* world) {
-  world[0] = rotation[0] * local[0] + rotation[1] * local[1] +
-      rotation[2] * local[2] + position[0];
-  world[1] = rotation[3] * local[0] + rotation[4] * local[1] +
-      rotation[5] * local[2] + position[1];
-  world[2] = rotation[6] * local[0] + rotation[7] * local[1] +
-      rotation[8] * local[2] + position[2];
-}
-
-inline void WorldToLocal(
-    const Real* world, const Real* position, const Real* rotation,
-    Real* local) {
-  const Real relative[3] = {
-      world[0] - position[0], world[1] - position[1],
-      world[2] - position[2]};
-  local[0] = rotation[0] * relative[0] + rotation[3] * relative[1] +
-      rotation[6] * relative[2];
-  local[1] = rotation[1] * relative[0] + rotation[4] * relative[1] +
-      rotation[7] * relative[2];
-  local[2] = rotation[2] * relative[0] + rotation[5] * relative[1] +
-      rotation[8] * relative[2];
-}
-
 inline void VectorToWorld(
     const Real* local, const Real* rotation, Real* world) {
   world[0] = rotation[0] * local[0] + rotation[1] * local[1] + rotation[2] * local[2];
   world[1] = rotation[3] * local[0] + rotation[4] * local[1] + rotation[5] * local[2];
   world[2] = rotation[6] * local[0] + rotation[7] * local[1] + rotation[8] * local[2];
-}
-
-inline void Cross3(const Real* a, const Real* b, Real* output) {
-  output[0] = a[1] * b[2] - a[2] * b[1];
-  output[1] = a[2] * b[0] - a[0] * b[2];
-  output[2] = a[0] * b[1] - a[1] * b[0];
-}
-
-inline Real Dot3(const Real* a, const Real* b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
 void DiscreteAngularCoefficient(

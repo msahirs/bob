@@ -138,6 +138,130 @@ inline void BoundaryPointVelocity(const BenderBoundaryView& b, const Real* x, Re
   v[2] = b.rigid_velocity[2] + b.rigid_angular_velocity[0] * rel[1] - b.rigid_angular_velocity[1] * rel[0];
 }
 
+// Boundary state of one active fluid particle against one body. The three
+// out-slots (each already initialized to the copy-through/zero defaults by the
+// caller) are overwritten only when the particle maps into the body's contact
+// band or has tunneled. Counter deltas are accumulated into the reduction
+// variables. Extracted verbatim from the single-body loop so the single-body
+// and batched entry points stay bit-identical.
+inline void ProcessBoundaryParticle(
+    const BenderBoundaryView& boundary, const Real* xi,
+    Real* boundary_position, Real* boundary_volume, Real* boundary_velocity,
+    Real* boundary_normal, int64_t& active_boundary_count,
+    int64_t& tunneled_count) {
+  Real local[3];
+  WorldToLocal(boundary, xi, local);
+  int cell_id = -1;
+  Real cell_xi[3] = {Real{0}, Real{0}, Real{0}};
+  if (!CellCoordinates(boundary, local, cell_id, cell_xi)) return;
+  // The volume map's signed-distance field already encodes solid_inside
+  // (BoxVolumeMap negates raw phi at construction), so the sign must not be
+  // flipped again here. A positive distance is the fluid side for both a
+  // container (solid_inside=false) and a solid body (solid_inside=true).
+  const Real dist =
+      QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi);
+  // The SDF gradient (the boundary normal) is only needed within the contact
+  // band (dist < support_radius) and for tunneled particles (dist <= 0). It
+  // costs 6x the 32-node interpolation, so skip it for the deep interior.
+  Real grad_local[3] = {Real{0}, Real{0}, Real{0}};
+  if (dist < boundary.support_radius) {
+    QueryFieldGradientAtCell(
+        boundary, boundary.signed_distance_nodes, cell_id, cell_xi, grad_local);
+  }
+  if (dist > Real{0} && dist < boundary.support_radius) {
+    const Real volume =
+        QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
+    Real normal[3];
+    RotateVectorToWorld(boundary, grad_local, normal);
+    const Real normal_len = std::sqrt(Dot3(normal, normal));
+    if (volume > Real{0} && std::isfinite(static_cast<double>(volume)) &&
+        normal_len > Real{1.0e-9}) {
+      normal[0] /= normal_len;
+      normal[1] /= normal_len;
+      normal[2] /= normal_len;
+      const Real d = std::max(
+          dist + Real{0.5} * boundary.particle_radius,
+          Real{2} * boundary.particle_radius);
+      boundary_position[0] = xi[0] - d * normal[0];
+      boundary_position[1] = xi[1] - d * normal[1];
+      boundary_position[2] = xi[2] - d * normal[2];
+      boundary_normal[0] = normal[0];
+      boundary_normal[1] = normal[1];
+      boundary_normal[2] = normal[2];
+      BoundaryPointVelocity(boundary, boundary_position, boundary_velocity);
+      *boundary_volume = volume;
+      active_boundary_count += 1;
+    }
+  } else if (dist <= Real{0}) {
+    // Preserve particle momentum and keep a penetrated query coupled to the
+    // boundary. Nonpenetration belongs to the interface solve.
+    Real normal[3];
+    RotateVectorToWorld(boundary, grad_local, normal);
+    const Real normal_len = std::sqrt(Dot3(normal, normal));
+    if (normal_len > Real{1.0e-5}) {
+      normal[0] /= normal_len;
+      normal[1] /= normal_len;
+      normal[2] /= normal_len;
+      const Real volume =
+          QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
+      boundary_position[0] = xi[0] - dist * normal[0];
+      boundary_position[1] = xi[1] - dist * normal[1];
+      boundary_position[2] = xi[2] - dist * normal[2];
+      boundary_normal[0] = normal[0];
+      boundary_normal[1] = normal[1];
+      boundary_normal[2] = normal[2];
+      BoundaryPointVelocity(boundary, boundary_position, boundary_velocity);
+      *boundary_volume = std::max(volume, Real{0});
+      if (*boundary_volume > Real{0}) active_boundary_count += 1;
+    }
+    tunneled_count += 1;
+  }
+  // The map includes eight support radii of padding; out-of-map particles have
+  // no kernel interaction with this boundary in the current step.
+}
+
+// Writes the copy-through / zeroed defaults for one particle's boundary slot.
+inline void DefaultBoundarySlot(
+    const Real* xi, Real* boundary_position, Real* boundary_volume,
+    Real* boundary_velocity, Real* boundary_normal) {
+  *boundary_volume = Real{0};
+  boundary_position[0] = xi[0];
+  boundary_position[1] = xi[1];
+  boundary_position[2] = xi[2];
+  boundary_velocity[0] = Real{0};
+  boundary_velocity[1] = Real{0};
+  boundary_velocity[2] = Real{0};
+  boundary_normal[0] = Real{0};
+  boundary_normal[1] = Real{0};
+  boundary_normal[2] = Real{0};
+}
+
+// Extracts body b's single-body view from a batched, offset-indexed batch view.
+inline BenderBoundaryView ViewForBody(
+    const BenderBoundaryBatchView& batch, int64_t b) {
+  BenderBoundaryView v;
+  v.rigid_position = batch.rigid_position + 3 * b;
+  v.rigid_rotation = batch.rigid_rotation + 9 * b;
+  v.rigid_velocity = batch.rigid_velocity + 3 * b;
+  v.rigid_angular_velocity = batch.rigid_angular_velocity + 3 * b;
+  v.box_min = batch.box_min + 3 * b;
+  v.box_max = batch.box_max + 3 * b;
+  v.map_domain_min = batch.map_domain_min + 3 * b;
+  v.map_domain_max = batch.map_domain_max + 3 * b;
+  v.map_resolution = batch.map_resolution + 3 * b;
+  v.map_cell_size = batch.map_cell_size + 3 * b;
+  v.map_inv_cell_size = batch.map_inv_cell_size + 3 * b;
+  v.map_cells = batch.map_cells + 32 * batch.map_cell_offsets[b];
+  v.signed_distance_nodes = batch.signed_distance_nodes + batch.node_offsets[b];
+  v.volume_nodes = batch.volume_nodes + batch.node_offsets[b];
+  v.support_radius = batch.support_radius[b];
+  v.particle_radius = batch.particle_radius[b];
+  v.map_thickness = batch.map_thickness[b];
+  v.solid_inside = batch.solid_inside[b] != 0;
+  for (int f = 0; f < 6; ++f) v.closed_faces[f] = batch.closed_faces[6 * b + f] != 0;
+  return v;
+}
+
 }  // namespace
 
 void ComputeBenderBoundaryState(
@@ -161,95 +285,22 @@ void ComputeBenderBoundaryState(
   #pragma omp parallel for reduction(+:active_boundary_count,tunneled_count) schedule(static)
   for (int64_t i = 0; i < n; ++i) {
     // Copy through unless corrected below (positions_out may alias positions).
-    Real xi[3] = {positions[3 * i + 0], positions[3 * i + 1], positions[3 * i + 2]};
-    Real vi[3] = {velocities[3 * i + 0], velocities[3 * i + 1], velocities[3 * i + 2]};
-    boundary_volumes[i] = Real{0};
-    boundary_positions[3 * i + 0] = xi[0];
-    boundary_positions[3 * i + 1] = xi[1];
-    boundary_positions[3 * i + 2] = xi[2];
-    boundary_velocities[3 * i + 0] = Real{0};
-    boundary_velocities[3 * i + 1] = Real{0};
-    boundary_velocities[3 * i + 2] = Real{0};
-    // World-space outward boundary normal, zero unless a valid mapped boundary
-    // point is registered below.
-    boundary_normals[3 * i + 0] = Real{0};
-    boundary_normals[3 * i + 1] = Real{0};
-    boundary_normals[3 * i + 2] = Real{0};
+    const Real* xi = positions + 3 * i;
+    DefaultBoundarySlot(
+        xi, boundary_positions + 3 * i, boundary_volumes + i,
+        boundary_velocities + 3 * i, boundary_normals + 3 * i);
     if (active[i]) {
-      Real local[3];
-      WorldToLocal(boundary, xi, local);
-      int cell_id = -1;
-      Real cell_xi[3] = {Real{0}, Real{0}, Real{0}};
-      const bool in_map = CellCoordinates(boundary, local, cell_id, cell_xi);
-      if (in_map) {
-        // The volume map's signed-distance field already encodes solid_inside
-        // (BoxVolumeMap negates raw phi at construction), so the sign must not
-        // be flipped again here. A positive distance is the fluid side for
-        // both a container (solid_inside=false) and a solid body
-        // (solid_inside=true).
-        const Real dist = QueryFieldAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi);
-        // The SDF gradient (the boundary normal) is only needed for particles
-        // within the contact band (dist < support_radius) and for tunneled
-        // particles (dist <= 0). It costs 6x the 32-node interpolation, so skip
-        // it for the deep interior (dist >= support_radius), which is the
-        // majority of in-map particles.
-        Real grad_local[3] = {Real{0}, Real{0}, Real{0}};
-        if (dist < boundary.support_radius) {
-          QueryFieldGradientAtCell(boundary, boundary.signed_distance_nodes, cell_id, cell_xi, grad_local);
-        }
-        if (dist > Real{0} && dist < boundary.support_radius) {
-          const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
-          Real normal[3];
-          RotateVectorToWorld(boundary, grad_local, normal);
-          const Real normal_len = std::sqrt(Dot3(normal, normal));
-          if (volume > Real{0} && std::isfinite(static_cast<double>(volume)) && normal_len > Real{1.0e-9}) {
-            normal[0] /= normal_len;
-            normal[1] /= normal_len;
-            normal[2] /= normal_len;
-            const Real d = std::max(dist + Real{0.5} * boundary.particle_radius, Real{2} * boundary.particle_radius);
-            boundary_positions[3 * i + 0] = xi[0] - d * normal[0];
-            boundary_positions[3 * i + 1] = xi[1] - d * normal[1];
-            boundary_positions[3 * i + 2] = xi[2] - d * normal[2];
-            boundary_normals[3 * i + 0] = normal[0];
-            boundary_normals[3 * i + 1] = normal[1];
-            boundary_normals[3 * i + 2] = normal[2];
-            BoundaryPointVelocity(boundary, boundary_positions + 3 * i, boundary_velocities + 3 * i);
-            boundary_volumes[i] = volume;
-            active_boundary_count += 1;
-          }
-        } else if (dist <= Real{0}) {
-          // Preserve particle momentum and keep a penetrated query coupled to
-          // the boundary. Nonpenetration belongs to the interface solve.
-          Real normal[3];
-          RotateVectorToWorld(boundary, grad_local, normal);
-          const Real normal_len = std::sqrt(Dot3(normal, normal));
-          if (normal_len > Real{1.0e-5}) {
-            normal[0] /= normal_len;
-            normal[1] /= normal_len;
-            normal[2] /= normal_len;
-            const Real volume = QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
-            boundary_positions[3 * i + 0] = xi[0] - dist * normal[0];
-            boundary_positions[3 * i + 1] = xi[1] - dist * normal[1];
-            boundary_positions[3 * i + 2] = xi[2] - dist * normal[2];
-            boundary_normals[3 * i + 0] = normal[0];
-            boundary_normals[3 * i + 1] = normal[1];
-            boundary_normals[3 * i + 2] = normal[2];
-            BoundaryPointVelocity(boundary, boundary_positions + 3 * i, boundary_velocities + 3 * i);
-            boundary_volumes[i] = std::max(volume, Real{0});
-            if (boundary_volumes[i] > Real{0}) active_boundary_count += 1;
-          }
-          tunneled_count += 1;
-        }
-      }
-      // The map includes eight support radii of padding; out-of-map particles
-      // have no kernel interaction with this boundary in the current step.
+      ProcessBoundaryParticle(
+          boundary, xi, boundary_positions + 3 * i, boundary_volumes + i,
+          boundary_velocities + 3 * i, boundary_normals + 3 * i,
+          active_boundary_count, tunneled_count);
     }
-    positions_out[3 * i + 0] = xi[0];
-    positions_out[3 * i + 1] = xi[1];
-    positions_out[3 * i + 2] = xi[2];
-    velocities_out[3 * i + 0] = vi[0];
-    velocities_out[3 * i + 1] = vi[1];
-    velocities_out[3 * i + 2] = vi[2];
+    positions_out[3 * i + 0] = positions[3 * i + 0];
+    positions_out[3 * i + 1] = positions[3 * i + 1];
+    positions_out[3 * i + 2] = positions[3 * i + 2];
+    velocities_out[3 * i + 0] = velocities[3 * i + 0];
+    velocities_out[3 * i + 1] = velocities[3 * i + 1];
+    velocities_out[3 * i + 2] = velocities[3 * i + 2];
   }
   #pragma omp parallel for schedule(static)
   for (int64_t i = n; i < capacity; ++i) {
@@ -269,6 +320,82 @@ void ComputeBenderBoundaryState(
     velocities_out[3 * i + 0] = velocities[3 * i + 0];
     velocities_out[3 * i + 1] = velocities[3 * i + 1];
     velocities_out[3 * i + 2] = velocities[3 * i + 2];
+  }
+  diagnostics[21] = static_cast<Real>(omp_get_wtime() - t0);
+  diagnostics[22] = static_cast<Real>(active_boundary_count);
+  diagnostics[23] = static_cast<Real>(tunneled_count);
+}
+
+void ComputeBenderBoundaryStateBatched(
+    const Real* positions,
+    const Real* velocities,
+    const bool* active,
+    int64_t capacity,
+    int64_t active_count,
+    const BenderBoundaryBatchView& batch,
+    Real* positions_out,
+    Real* velocities_out,
+    Real* boundary_positions,
+    Real* boundary_volumes,
+    Real* boundary_velocities,
+    Real* boundary_normals,
+    Real* diagnostics) {
+  const int64_t body_count = batch.body_count;
+  const int64_t n = std::min<int64_t>(capacity, active_count);
+  int64_t active_boundary_count = 0;
+  int64_t tunneled_count = 0;
+  const double t0 = omp_get_wtime();
+  // Fluid state is shared by all bodies, so the copy-through outputs are written
+  // once. Only touch the active range; the inactive tail is copied below.
+  #pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < n; ++i) {
+    positions_out[3 * i + 0] = positions[3 * i + 0];
+    positions_out[3 * i + 1] = positions[3 * i + 1];
+    positions_out[3 * i + 2] = positions[3 * i + 2];
+    velocities_out[3 * i + 0] = velocities[3 * i + 0];
+    velocities_out[3 * i + 1] = velocities[3 * i + 1];
+    velocities_out[3 * i + 2] = velocities[3 * i + 2];
+  }
+  // One flat parallel-for over every (body, particle) row keeps all bodies on
+  // the same thread pool in a single dispatch. Row (b, i) lands at slot b*N + i,
+  // matching the body-major [B*N, .] layout the fluid kernels index.
+  const int64_t total = body_count * n;
+  #pragma omp parallel for reduction(+:active_boundary_count,tunneled_count) schedule(static)
+  for (int64_t row = 0; row < total; ++row) {
+    const int64_t b = row / n;
+    const int64_t i = row - b * n;
+    const int64_t slot = b * capacity + i;
+    const Real* xi = positions + 3 * i;
+    DefaultBoundarySlot(
+        xi, boundary_positions + 3 * slot, boundary_volumes + slot,
+        boundary_velocities + 3 * slot, boundary_normals + 3 * slot);
+    if (active[i]) {
+      const BenderBoundaryView view = ViewForBody(batch, b);
+      ProcessBoundaryParticle(
+          view, xi, boundary_positions + 3 * slot, boundary_volumes + slot,
+          boundary_velocities + 3 * slot, boundary_normals + 3 * slot,
+          active_boundary_count, tunneled_count);
+    }
+  }
+  // Inactive tail (i in [n, capacity)) for every body: zeroed boundary slot,
+  // fluid state copied through once (b == 0 writes positions_out/velocities_out).
+  #pragma omp parallel for schedule(static)
+  for (int64_t row = 0; row < body_count * (capacity - n); ++row) {
+    const int64_t span = capacity - n;
+    const int64_t b = row / span;
+    const int64_t i = n + (row - b * span);
+    const int64_t slot = b * capacity + i;
+    DefaultBoundarySlot(
+        positions + 3 * i, boundary_positions + 3 * slot, boundary_volumes + slot,
+        boundary_velocities + 3 * slot, boundary_normals + 3 * slot);
+    if (b == 0) {
+      positions_out[3 * i + 0] = positions[3 * i + 0];
+      positions_out[3 * i + 1] = positions[3 * i + 1];
+      positions_out[3 * i + 2] = positions[3 * i + 2];
+      velocities_out[3 * i + 0] = velocities[3 * i + 0];
+      velocities_out[3 * i + 1] = velocities[3 * i + 1];
+      velocities_out[3 * i + 2] = velocities[3 * i + 2];
+    }
   }
   diagnostics[21] = static_cast<Real>(omp_get_wtime() - t0);
   diagnostics[22] = static_cast<Real>(active_boundary_count);

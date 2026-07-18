@@ -9,7 +9,7 @@ import jax.numpy as jnp
 from ..boundaries.rigid_body import integrate_kinematics_batch, stack_kinematics
 from ..boundaries.rigid_contact_body import build_rigid_contact_bodies
 from ..boundaries.rigid_contact_constraints import RigidContactPlan, build_rigid_contact_plan
-from ..boundaries.rigid_contact_ffi import register_rigid_contact_target, rigid_contact_target_name
+from ..boundaries.rigid_contact_ffi import solve_native_rigid_contacts
 from ..runtime.config import RigidBodySimulationConfig
 from ..runtime.jax_execution import JaxExecution, configure_compilation_cache
 
@@ -19,10 +19,6 @@ _ROW_MAJOR_VEC = (0, 1)
 _ROW_MAJOR_BATCH_MATRIX = (0, 1, 2)
 _ROW_MAJOR_SCALAR = (0,)
 _ROW_MAJOR_DT = ()
-
-
-def _world_inertia_inverse(body_inertia_inverse: jax.Array, rotation: jax.Array) -> jax.Array:
-    return rotation @ body_inertia_inverse @ rotation.T
 
 
 def _advance_rigid_bodies(
@@ -41,76 +37,20 @@ def _advance_rigid_bodies(
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
     """Generate and solve contacts natively, then integrate one rigid-only step."""
     dtype = positions.dtype
-    body_count = len(bodies)
     world_inertia_inverse = jnp.einsum(
         "bij,bjk,bkl->bil", rotations, body_inertia_inverse, jnp.swapaxes(rotations, 1, 2)
     )
-    body_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
-    diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
-    register_rigid_contact_target(dtype)
-    velocities, angular_velocities, diagnostics = jax.ffi.ffi_call(
-        rigid_contact_target_name(dtype),
-        (body_aval, body_aval, diag_aval),
-        has_side_effect=True,
-        vmap_method="sequential",
-        input_layouts=(
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_BATCH_MATRIX,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_BATCH_MATRIX,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_DT,
-        ),
-        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
-    )(
-        contact_plan.geometry_kind,
-        contact_plan.local_bounds_min,
-        contact_plan.local_bounds_max,
-        contact_plan.closed_faces,
-        contact_plan.contact_points,
-        contact_plan.contact_weights,
-        contact_plan.contact_point_offsets,
-        contact_plan.pair_contact_points,
-        contact_plan.pair_contact_weights,
-        contact_plan.pair_contact_point_offsets,
-        contact_plan.map_domain_min,
-        contact_plan.map_domain_max,
-        contact_plan.map_resolution,
-        contact_plan.map_cell_size,
-        contact_plan.map_inv_cell_size,
-        contact_plan.map_cell_offsets,
-        contact_plan.map_cells,
-        contact_plan.signed_distance_node_offsets,
-        contact_plan.signed_distance_nodes,
-        positions,
-        rotations,
+    velocities, angular_velocities, diagnostics = solve_native_rigid_contacts(
+        contact_plan,
         inverse_mass,
         world_inertia_inverse,
+        positions,
+        rotations,
         velocities,
         angular_velocities,
         dt,
-        tolerance=float(tolerance),
-        max_iterations=int(max_iterations),
+        tolerance=tolerance,
+        max_iterations=max_iterations,
     )
     dynamic = jnp.asarray([body.rigid_body.dynamic for body in bodies], dtype=jnp.bool_)
     positions, rotations = integrate_kinematics_batch(
@@ -181,13 +121,9 @@ class RigidBodySimulation:
     def angular_velocities(self) -> jax.Array:
         return self._angular_velocities[1:]
 
-    def _step_interval(
-        self,
-        carry: tuple[jax.Array, ...],
-        dt: jax.Array,
-    ) -> tuple[tuple[jax.Array, ...], jax.Array]:
+    def _step(self, carry: tuple[jax.Array, ...]) -> tuple[tuple[jax.Array, ...], jax.Array]:
         positions, rotations, velocities, angular_velocities = carry
-        velocities = velocities + self._dynamic[:, None].astype(self.dtype) * dt * self._gravity[None, :]
+        velocities = velocities + self._dynamic[:, None].astype(self.dtype) * self._dt * self._gravity[None, :]
         if len(self.bodies) == 1:
             return (positions, rotations, velocities, angular_velocities), jnp.zeros(
                 (_DIAGNOSTIC_SIZE,), dtype=self.dtype
@@ -201,14 +137,11 @@ class RigidBodySimulation:
             rotations,
             velocities,
             angular_velocities,
-            dt,
+            self._dt,
             tolerance=self._solver_tolerance,
             max_iterations=int(self.config.contact_max_iterations),
         )
         return result[:4], result[4]
-
-    def _step(self, carry: tuple[jax.Array, ...]) -> tuple[tuple[jax.Array, ...], jax.Array]:
-        return self._step_interval(carry, self._dt)
 
     def step(self) -> RigidBodySimulationState:
         self.run_steps(1)

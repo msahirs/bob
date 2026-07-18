@@ -11,13 +11,15 @@ import jax
 import jax.numpy as jnp
 
 from ...boundaries.registry import create_boundary_model
-from ...boundaries.contact_constraints import build_rigid_contact_constraints
 from ...boundaries.boundary_model_bender2019 import (
     Bender2019RuntimeData,
     bender_bodies,
     build_bender_boundary_set,
 )
 from ...boundaries.rigid_body import integrate_kinematics_batch, stack_kinematics
+from ...boundaries.rigid_contact_body import build_rigid_contact_bodies
+from ...boundaries.rigid_contact_constraints import build_rigid_contact_plan
+from ...boundaries.rigid_contact_ffi import solve_native_rigid_contacts
 from ...forces.viscosity import create_viscosity
 from ...search.compact_nsearch import register_ffi_targets, target_name
 from ...geometry.fluid_block import make_fluid_block
@@ -73,6 +75,26 @@ class DFSPH:
             self._bender_data = build_bender_boundary_set(self.config, self.boundary_model, self.dtype)
         else:
             self._bender_data = None
+        # Rigid-body contact plan: the same native generator+solver the
+        # rigid-only stepper uses. Built once from the scene's container +
+        # rigid bodies; empty when there are no dynamic bodies.
+        if self.config.rigid_bodies:
+            contact_bodies = build_rigid_contact_bodies(self.config, self.dtype)
+            self._contact_plan = build_rigid_contact_plan(
+                contact_bodies,
+                (None, *(d.geometry for d in self.config.rigid_bodies)),
+                self.dtype,
+            )
+        else:
+            self._contact_plan = None
+        # Static Bender volume-map buffers, concatenated once so the jitted step
+        # re-materializes no map data per step (only body kinematics vary).
+        if self._bender_data is not None:
+            self._boundary_plan = _build_boundary_map_plan(
+                bender_bodies(self._bender_data), self.dtype
+            )
+        else:
+            self._boundary_plan = None
         if self._bender_data is None:
             boundary_positions = jnp.asarray(self.boundary_model.sample_positions, dtype=self.dtype)
             boundary_volumes = jnp.asarray(self.boundary_model.sample_volumes, dtype=self.dtype)
@@ -130,9 +152,11 @@ class DFSPH:
         )
         self._step_fn = make_step_function(
             self._params,
+            contact_plan=self._contact_plan,
+            boundary_plan=self._boundary_plan,
             sort_interval=int(self.config.steps_per_z_sort),
         )
-        self._density_fn = make_density_function(self._params)
+        self._density_fn = make_density_function(self._params, boundary_plan=self._boundary_plan)
         self._scan_cache: dict[int, object] = {}
         self.last_step_report: DFSPHStepReport | None = None
         self.last_step_stats: dict[str, float] = {}
@@ -453,89 +477,166 @@ def _params_bender_bodies(params: DFSPHParameters) -> tuple[Bender2019RuntimeDat
     return bender_bodies(params.bender)
 
 
-def _boundary_update_one(
-    body: Bender2019RuntimeData,
+@dataclass(frozen=True, slots=True)
+class _BoundaryMapPlan:
+    """Static, per-scene volume-map buffers for the batched Bender boundary
+    update, concatenated once with per-body offsets.  Built in ``__init__`` and
+    captured in the step closure so no map data is re-materialized or copied
+    inside the jitted step -- only the per-step body kinematics vary."""
+
+    body_count: int
+    box_min: jax.Array
+    box_max: jax.Array
+    map_domain_min: jax.Array
+    map_domain_max: jax.Array
+    map_resolution: jax.Array
+    map_cell_size: jax.Array
+    map_inv_cell_size: jax.Array
+    map_cell_offsets: jax.Array
+    map_cells: jax.Array
+    node_offsets: jax.Array
+    signed_distance_nodes: jax.Array
+    volume_nodes: jax.Array
+    support_radius: jax.Array
+    particle_radius: jax.Array
+    map_thickness: jax.Array
+    solid_inside: jax.Array
+    closed_faces: jax.Array
+
+
+def _build_boundary_map_plan(
+    bodies: tuple[Bender2019RuntimeData, ...], dtype
+) -> _BoundaryMapPlan:
+    """Concatenate every body's ragged volume-map buffers with offsets, once."""
+    int32 = jnp.int32
+    map_cell_offsets = [0]
+    node_offsets = [0]
+    cells_parts: list[jax.Array] = []
+    sdf_parts: list[jax.Array] = []
+    vol_parts: list[jax.Array] = []
+    for body in bodies:
+        cells = jnp.asarray(body.map_cells, dtype=int32)
+        sdf = jnp.asarray(body.signed_distance_nodes, dtype=dtype)
+        vol = jnp.asarray(body.boundary_volume_nodes, dtype=dtype)
+        cells_parts.append(cells)
+        sdf_parts.append(sdf)
+        vol_parts.append(vol)
+        map_cell_offsets.append(map_cell_offsets[-1] + cells.shape[0])
+        node_offsets.append(node_offsets[-1] + sdf.shape[0])
+
+    real3 = lambda attr: jnp.stack([jnp.asarray(getattr(b, attr), dtype=dtype) for b in bodies])
+    return _BoundaryMapPlan(
+        body_count=len(bodies),
+        box_min=real3("box_min"),
+        box_max=real3("box_max"),
+        map_domain_min=real3("map_domain_min"),
+        map_domain_max=real3("map_domain_max"),
+        map_resolution=jnp.stack([jnp.asarray(b.map_resolution, dtype=int32) for b in bodies]),
+        map_cell_size=real3("map_cell_size"),
+        map_inv_cell_size=real3("map_inv_cell_size"),
+        map_cell_offsets=jnp.asarray(map_cell_offsets, dtype=int32),
+        map_cells=jnp.concatenate(cells_parts, axis=0),
+        node_offsets=jnp.asarray(node_offsets, dtype=int32),
+        signed_distance_nodes=jnp.concatenate(sdf_parts, axis=0),
+        volume_nodes=jnp.concatenate(vol_parts, axis=0),
+        support_radius=jnp.asarray([float(b.support_radius) for b in bodies], dtype=dtype),
+        particle_radius=jnp.asarray([float(b.particle_radius) for b in bodies], dtype=dtype),
+        map_thickness=jnp.asarray([float(b.map_thickness) for b in bodies], dtype=dtype),
+        solid_inside=jnp.asarray([int(bool(b.solid_inside)) for b in bodies], dtype=int32),
+        closed_faces=jnp.asarray(
+            [[int(bool(f)) for f in b.closed_faces] for b in bodies], dtype=int32
+        ),
+    )
+
+
+def _boundary_update_all(
+    plan: _BoundaryMapPlan,
     positions: jax.Array,
     velocities: jax.Array,
     active: jax.Array,
     active_count: int,
     *,
-    position: jax.Array,
-    rotation: jax.Array,
-    velocity: jax.Array,
-    angular_velocity: jax.Array,
+    body_positions: jax.Array,
+    body_rotations: jax.Array,
+    body_velocities: jax.Array,
+    body_angular_velocities: jax.Array,
     dtype,
     diag_aval,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Runs the single-body Bender boundary update. Rigid kinematics are supplied
-    explicitly (from the carry) so a moving body uses its current pose.
-
-    Returns (positions_out, velocities_out, boundary_positions, boundary_volumes,
-    boundary_velocities, boundary_normals, diagnostics). positions_out/
-    velocities_out copy the fluid particle state unchanged. boundary_normals is
-    the world-space outward unit normal at each mapped boundary point.
+) -> tuple[jax.Array, ...]:
+    """Batched Bender boundary update: all bodies in one native call, driven by
+    the pre-built static ``plan``.  Only the per-step body kinematics enter the
+    graph; the volume-map buffers are captured constants.  Outputs are the
+    body-major ``[B*N, .]`` boundary buffers the fluid kernels index, plus the
+    (shared) copied-through fluid positions/velocities.
     """
+    body_count = plan.body_count
+    n = positions.shape[0]
+    vec_aval = jax.ShapeDtypeStruct((body_count * n, 3), dtype)
+    scal_aval = jax.ShapeDtypeStruct((body_count * n,), dtype)
+    fluid_vec_aval = jax.ShapeDtypeStruct(positions.shape, dtype)
     return _ffi_call(
-        target_name("hagelslag_bender_boundary_update", dtype),
+        target_name("hagelslag_bender_boundary_update_all", dtype),
         (
-            jax.ShapeDtypeStruct(positions.shape, dtype),
-            jax.ShapeDtypeStruct(positions.shape, dtype),
-            jax.ShapeDtypeStruct(positions.shape, dtype),
-            jax.ShapeDtypeStruct((positions.shape[0],), dtype),
-            jax.ShapeDtypeStruct(positions.shape, dtype),
-            jax.ShapeDtypeStruct(positions.shape, dtype),
+            fluid_vec_aval,   # positions_out
+            fluid_vec_aval,   # velocities_out
+            vec_aval,         # boundary_positions
+            scal_aval,        # boundary_volumes
+            vec_aval,         # boundary_velocities
+            vec_aval,         # boundary_normals
             diag_aval,
         ),
         positions,
         velocities,
         active,
-        position,
-        rotation,
-        velocity,
-        angular_velocity,
-        body.box_min,
-        body.box_max,
-        body.map_domain_min,
-        body.map_domain_max,
-        body.map_resolution,
-        body.map_cell_size,
-        body.map_inv_cell_size,
-        body.map_cells,
-        body.signed_distance_nodes,
-        body.boundary_volume_nodes,
+        body_positions,
+        body_rotations.reshape((body_count, 9)),
+        body_velocities,
+        body_angular_velocities,
+        plan.box_min,
+        plan.box_max,
+        plan.map_domain_min,
+        plan.map_domain_max,
+        plan.map_resolution,
+        plan.map_cell_size,
+        plan.map_inv_cell_size,
+        plan.map_cell_offsets,
+        plan.map_cells,
+        plan.node_offsets,
+        plan.signed_distance_nodes,
+        plan.volume_nodes,
+        plan.support_radius,
+        plan.particle_radius,
+        plan.map_thickness,
+        plan.solid_inside,
+        plan.closed_faces,
         dtype=dtype,
-        attrs={
-            "active_count": int(active_count),
-            "support_radius": float(body.support_radius),
-            "particle_radius": float(body.particle_radius),
-            "map_thickness": float(body.map_thickness),
-            "solid_inside": int(bool(body.solid_inside)),
-            "closed_face_0": int(bool(body.closed_faces[0])),
-            "closed_face_1": int(bool(body.closed_faces[1])),
-            "closed_face_2": int(bool(body.closed_faces[2])),
-            "closed_face_3": int(bool(body.closed_faces[3])),
-            "closed_face_4": int(bool(body.closed_faces[4])),
-            "closed_face_5": int(bool(body.closed_faces[5])),
-        },
+        attrs={"active_count": int(active_count)},
         has_side_effect=False,
         input_layouts=(
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_VEC,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_MAP_CELLS,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_VEC,     # positions
+            _ROW_MAJOR_VEC,     # velocities
+            _ROW_MAJOR_SCALAR,  # active
+            _ROW_MAJOR_VEC,     # rigid_position
+            _ROW_MAJOR_VEC,     # rigid_rotation [B,9]
+            _ROW_MAJOR_VEC,     # rigid_velocity
+            _ROW_MAJOR_VEC,     # rigid_angular_velocity
+            _ROW_MAJOR_VEC,     # box_min
+            _ROW_MAJOR_VEC,     # box_max
+            _ROW_MAJOR_VEC,     # map_domain_min
+            _ROW_MAJOR_VEC,     # map_domain_max
+            _ROW_MAJOR_VEC,     # map_resolution
+            _ROW_MAJOR_VEC,     # map_cell_size
+            _ROW_MAJOR_VEC,     # map_inv_cell_size
+            _ROW_MAJOR_SCALAR,  # map_cell_offsets
+            _ROW_MAJOR_MAP_CELLS,  # map_cells
+            _ROW_MAJOR_SCALAR,  # node_offsets
+            _ROW_MAJOR_SCALAR,  # signed_distance_nodes
+            _ROW_MAJOR_SCALAR,  # volume_nodes
+            _ROW_MAJOR_SCALAR,  # support_radius
+            _ROW_MAJOR_SCALAR,  # particle_radius
+            _ROW_MAJOR_SCALAR,  # map_thickness
+            _ROW_MAJOR_SCALAR,  # solid_inside
+            _ROW_MAJOR_VEC,     # closed_faces [B,6]
         ),
         output_layouts=(
             _ROW_MAJOR_VEC,
@@ -550,8 +651,42 @@ def _boundary_update_one(
     )
 
 
+def _boundary_update_one(
+    body: Bender2019RuntimeData,
+    positions: jax.Array,
+    velocities: jax.Array,
+    active: jax.Array,
+    active_count: int,
+    *,
+    position: jax.Array,
+    rotation: jax.Array,
+    velocity: jax.Array,
+    angular_velocity: jax.Array,
+    dtype,
+    diag_aval,
+) -> tuple[jax.Array, ...]:
+    """Single-body Bender boundary update, as a one-body case of the batched
+    path so both share one code path. Returns (positions_out, velocities_out,
+    boundary_positions, boundary_volumes, boundary_velocities, boundary_normals,
+    diagnostics)."""
+    return _boundary_update_all(
+        _build_boundary_map_plan((body,), dtype),
+        positions,
+        velocities,
+        active,
+        active_count,
+        body_positions=position[None, :],
+        body_rotations=rotation[None, :, :],
+        body_velocities=velocity[None, :],
+        body_angular_velocities=angular_velocity[None, :],
+        dtype=dtype,
+        diag_aval=diag_aval,
+    )
+
+
 def _boundary_buffers(
     params: DFSPHParameters,
+    boundary_plan: "_BoundaryMapPlan | None",
     positions: jax.Array,
     velocities: jax.Array,
     active: jax.Array,
@@ -584,35 +719,27 @@ def _boundary_buffers(
             jnp.zeros(boundary_positions.shape, dtype=dtype),
             jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype),
         )
-    bodies = _params_bender_bodies(params)
-    positions_list: list[jax.Array] = []
-    volumes_list: list[jax.Array] = []
-    velocities_list: list[jax.Array] = []
-    normals_list: list[jax.Array] = []
-    diag_total = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
-    for b, body in enumerate(bodies):
-        positions, velocities, pos_b, vol_b, vel_b, nrm_b, diag_b = _boundary_update_one(
-            body,
-            positions,
-            velocities,
-            active,
-            int(params.active_count),
-            position=body_positions[b],
-            rotation=body_rotations[b],
-            velocity=body_velocities[b],
-            angular_velocity=body_angular_velocities[b],
-            dtype=dtype,
-            diag_aval=diag_aval,
-        )
-        positions_list.append(pos_b)
-        volumes_list.append(vol_b)
-        velocities_list.append(vel_b)
-        normals_list.append(nrm_b)
-        diag_total = diag_total + diag_b
-    boundary_positions = jnp.concatenate(positions_list, axis=0)
-    boundary_volumes = jnp.concatenate(volumes_list, axis=0)
-    boundary_velocities = jnp.concatenate(velocities_list, axis=0)
-    boundary_normals = jnp.concatenate(normals_list, axis=0)
+    (
+        positions,
+        velocities,
+        boundary_positions,
+        boundary_volumes,
+        boundary_velocities,
+        boundary_normals,
+        diag_total,
+    ) = _boundary_update_all(
+        boundary_plan,
+        positions,
+        velocities,
+        active,
+        int(params.active_count),
+        body_positions=body_positions,
+        body_rotations=body_rotations,
+        body_velocities=body_velocities,
+        body_angular_velocities=body_angular_velocities,
+        dtype=dtype,
+        diag_aval=diag_aval,
+    )
     return positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_normals, diag_total
 
 
@@ -639,6 +766,28 @@ def _ffi_call(
     )(*args, **attrs)
 
 
+def _boundary_point_velocities(
+    boundary_positions: jax.Array,
+    body_positions: jax.Array,
+    body_velocities: jax.Array,
+    body_angular_velocities: jax.Array,
+    body_count: int,
+) -> jax.Array:
+    """Rigid velocity ``v_b + omega_b x (p - x_b)`` at every boundary point.
+
+    Works directly in the flat ``[B*N, 3]`` body-major layout: each body's
+    ``(x, v, omega)`` is broadcast to its ``N`` boundary rows via ``repeat``,
+    so no dense ``[B, N, 3]`` intermediate is ever materialized.  This keeps the
+    peak memory of the fluid<->boundary coupling at one ``[B*N, 3]`` array
+    instead of several, which is what makes many-body FSI feasible.
+    """
+    samples_per_body = boundary_positions.shape[0] // body_count
+    body_position = jnp.repeat(body_positions, samples_per_body, axis=0)
+    body_velocity = jnp.repeat(body_velocities, samples_per_body, axis=0)
+    body_angular = jnp.repeat(body_angular_velocities, samples_per_body, axis=0)
+    return body_velocity + jnp.cross(body_angular, boundary_positions - body_position)
+
+
 def _world_inertia_inverse(body_inertia_inverse: jax.Array, rotation: jax.Array) -> jax.Array:
     """World-frame inverse inertia for local-to-world rotation ``R``."""
     return rotation @ body_inertia_inverse @ rotation.T
@@ -646,54 +795,38 @@ def _world_inertia_inverse(body_inertia_inverse: jax.Array, rotation: jax.Array)
 
 def _integrate_rigid_bodies(
     params: DFSPHParameters,
+    contact_plan,
     body_positions: jax.Array,
     body_rotations: jax.Array,
     body_velocities: jax.Array,
     body_angular_velocities: jax.Array,
+    body_world_inertia_inverse: jax.Array,
+    body_inv_mass: jax.Array,
     dt: jax.Array,
     *,
     dtype,
     diag_aval,
 ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Solves all body/container contacts together, then integrates all poses."""
+    """Resolves all body/container contacts with the shared native
+    generator+solver, then integrates all poses.  This is the same
+    ``SolveNativeRigidContacts`` path the rigid-only stepper uses; no contact
+    rows are assembled in JAX."""
     bodies = _params_bender_bodies(params)
-    static_indices = [b for b, body in enumerate(bodies) if not body.rigid_body.dynamic]
-    if not any(body.rigid_body.dynamic for body in bodies) or not static_indices:
+    if contact_plan is None or not any(body.rigid_body.dynamic for body in bodies):
         zero_diag = jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype)
         return body_positions, body_rotations, body_velocities, body_angular_velocities, zero_diag
 
-    body_count = len(bodies)
-    contact_points, contact_normals, contact_gaps, contact_weights, contact_body_a, contact_body_b = (
-        build_rigid_contact_constraints(bodies, body_positions, body_rotations, dtype)
-    )
-    inv_mass = jnp.asarray(
-        [1.0 / float(body.rigid_body.mass) if body.rigid_body.dynamic else 0.0 for body in bodies], dtype=dtype
-    )
-    world_inertia = jnp.stack([
-        _world_inertia_inverse(jnp.asarray(body.rigid_body.body_inertia_inverse, dtype=dtype), body_rotations[b])
-        for b, body in enumerate(bodies)
-    ])
-    body_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
-    body_velocities, body_angular_velocities, static_diag = _ffi_call(
-        target_name("hagelslag_rigid_contact_solve", dtype),
-        (body_aval, body_aval, diag_aval),
-        contact_points, contact_normals, contact_gaps, contact_weights, contact_body_a, contact_body_b,
-        body_positions, body_rotations,
-        inv_mass, world_inertia, body_velocities, body_angular_velocities,
+    body_velocities, body_angular_velocities, static_diag = solve_native_rigid_contacts(
+        contact_plan,
+        body_inv_mass,
+        body_world_inertia_inverse,
+        body_positions,
+        body_rotations,
+        body_velocities,
+        body_angular_velocities,
         dt,
-        dtype=dtype,
-        attrs={
-            "tolerance": float(params.bender_constraint_tolerance),
-            "max_iterations": int(params.bender_constraint_max_iterations),
-        },
-        has_side_effect=True,
-        input_layouts=(
-            _ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR, _ROW_MAJOR_SCALAR, _ROW_MAJOR_VEC, _ROW_MAJOR_BATCH_MATRIX,
-            _ROW_MAJOR_SCALAR, _ROW_MAJOR_BATCH_MATRIX, _ROW_MAJOR_VEC, _ROW_MAJOR_VEC,
-            _ROW_MAJOR_DT,
-        ),
-        output_layouts=(_ROW_MAJOR_VEC, _ROW_MAJOR_VEC, _ROW_MAJOR_SCALAR),
+        tolerance=float(params.bender_constraint_tolerance),
+        max_iterations=int(params.bender_constraint_max_iterations),
     )
     dynamic = jnp.asarray([body.rigid_body.dynamic for body in bodies], dtype=jnp.bool_)
     body_positions, body_rotations = integrate_kinematics_batch(
@@ -723,7 +856,9 @@ def step(
     body_rotations: jax.Array,
     body_velocities: jax.Array,
     body_angular_velocities: jax.Array,
-    sort_interval: int,
+    contact_plan=None,
+    boundary_plan=None,
+    sort_interval: int = 0,
 ) -> tuple[jax.Array, ...]:
     n = int(positions.shape[0])
     active_count = int(params.active_count)
@@ -761,6 +896,7 @@ def step(
     body_vec_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
     positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, _boundary_normals, boundary_diag = _boundary_buffers(
         params,
+        boundary_plan,
         positions,
         velocities,
         active,
@@ -887,14 +1023,11 @@ def step(
         "bij,bj->bi", body_world_inertia_inverse, body_torque_div
     )
     if params.use_bender_boundary:
-        boundary_points_by_body = boundary_positions.reshape((body_count, n, 3))
-        boundary_arms = boundary_points_by_body - body_positions[:, None, :]
-        boundary_velocities_div = (
-            body_velocities_div[:, None, :]
-            + jnp.cross(body_angular_velocities_div[:, None, :], boundary_arms)
-        ).reshape(boundary_positions.shape)
+        boundary_velocities_div = _boundary_point_velocities(
+            boundary_positions, body_positions, body_velocities_div,
+            body_angular_velocities_div, body_count,
+        )
     else:
-        boundary_arms = jnp.zeros((body_count, n, 3), dtype=dtype)
         boundary_velocities_div = boundary_velocities
 
     accelerations, body_force_np, body_torque_np, force_diag = _ffi_call(
@@ -975,10 +1108,10 @@ def step(
         "bij,bj->bi", body_world_inertia_inverse, body_torque_np
     )
     if params.use_bender_boundary:
-        boundary_velocities_pressure = (
-            body_velocities_free[:, None, :]
-            + jnp.cross(body_angular_velocities_free[:, None, :], boundary_arms)
-        ).reshape(boundary_positions.shape)
+        boundary_velocities_pressure = _boundary_point_velocities(
+            boundary_positions, body_positions, body_velocities_free,
+            body_angular_velocities_free, body_count,
+        )
     else:
         boundary_velocities_pressure = boundary_velocities
 
@@ -1053,10 +1186,13 @@ def step(
         static_diag,
     ) = _integrate_rigid_bodies(
         params,
+        contact_plan,
         body_positions,
         body_rotations,
         body_velocities,
         body_angular_velocities,
+        body_world_inertia_inverse,
+        body_inv_mass,
         dt,
         dtype=dtype,
         diag_aval=diag_aval,
@@ -1148,7 +1284,7 @@ def step(
     )
 
 
-def make_step_function(params: DFSPHParameters, *, sort_interval: int = 0):
+def make_step_function(params: DFSPHParameters, *, contact_plan=None, boundary_plan=None, sort_interval: int = 0):
     def fn(
         positions,
         velocities,
@@ -1189,13 +1325,15 @@ def make_step_function(params: DFSPHParameters, *, sort_interval: int = 0):
             body_rotations=body_rotations,
             body_velocities=body_velocities,
             body_angular_velocities=body_angular_velocities,
+            contact_plan=contact_plan,
+            boundary_plan=boundary_plan,
             sort_interval=sort_interval,
         )
 
     return jax.jit(fn, donate_argnums=(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))
 
 
-def make_density_function(params: DFSPHParameters):
+def make_density_function(params: DFSPHParameters, *, boundary_plan=None):
     n = int(params.particle_count)
     active_count = int(params.active_count)
     cache_id = int(params.neighbor_search.cache_id)
@@ -1221,6 +1359,7 @@ def make_density_function(params: DFSPHParameters):
         scal_aval = jax.ShapeDtypeStruct((n,), dtype)
         positions, _velocities_now, boundary_positions_now, boundary_volumes_now, _, _, boundary_diag = _boundary_buffers(
             params,
+            boundary_plan,
             positions,
             velocities,
             active,
