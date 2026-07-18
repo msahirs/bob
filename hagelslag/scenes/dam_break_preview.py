@@ -1,3 +1,12 @@
+"""Quick 3D dam-break preview: default-config run with per-frame PNG output.
+
+For the full-resolution, configurable dam-break research pipeline (streamed
+npz snapshots, optional floating cube), see dam_break_full.py instead.
+
+Run:
+    JAX_PLATFORMS=cpu OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_preview
+"""
+
 from __future__ import annotations
 
 import argparse
@@ -6,8 +15,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .runtime.config import DamBreakConfig
-from .sim import Simulation
+from ..runtime.config import DamBreakConfig
+from ..sim import Simulation
 
 
 def configure_axes(ax: plt.Axes, config: DamBreakConfig) -> None:

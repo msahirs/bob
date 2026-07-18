@@ -241,12 +241,6 @@ def compute_cell_coords(grid: JaxSearchGrid, positions: jnp.ndarray) -> tuple[jn
     return coords, outside
 
 
-@jax.jit
-def compute_cell_ids(grid: JaxSearchGrid, positions: jnp.ndarray) -> jnp.ndarray:
-    coords, _ = compute_cell_coords(grid, positions)
-    return coords @ grid.strides
-
-
 @partial(jax.jit, static_argnames=("max_particles_per_cell", "active_count"))
 def build_cell_table(
     grid: JaxSearchGrid,

@@ -145,13 +145,6 @@ class Bender2019RuntimeData:
     ) -> "Bender2019RuntimeData":
         return cls(*children, *aux_data)
 
-    def with_rigid_body(self, rigid_body: RigidBodyState) -> "Bender2019RuntimeData":
-        """Returns a copy with the rigid body pose replaced (all volume-map /
-        surface-sample fields shared)."""
-        from dataclasses import replace
-
-        return replace(self, rigid_body=rigid_body)
-
     @classmethod
     def from_boundary_model(
         cls,

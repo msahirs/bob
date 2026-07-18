@@ -27,6 +27,7 @@ CUBE_SIZE = (0.06, 0.06, 0.06)
 LATTICE_SPACING = 0.115
 POSITION_JITTER = 0.004
 DEFAULT_SEED = 7
+LATTICE_SHAPE = (5, 5, 5)  # (nx, ny, nz) -> 125 bodies
 
 
 def _uniform_rotation(generator: random.Random) -> tuple[tuple[float, float, float], ...]:
@@ -44,14 +45,21 @@ def _uniform_rotation(generator: random.Random) -> tuple[tuple[float, float, flo
     )
 
 
-def build_config(output_dir: str, dt: float, seed: int = DEFAULT_SEED) -> RigidBodySimulationConfig:
+def build_config(
+    output_dir: str,
+    dt: float,
+    seed: int = DEFAULT_SEED,
+    lattice_shape: tuple[int, int, int] = LATTICE_SHAPE,
+) -> RigidBodySimulationConfig:
     geometry = BoxGeometry(CUBE_SIZE)
     generator = random.Random(seed)
-    lattice_min = 0.5 * (0.8 - 4.0 * LATTICE_SPACING)
+    nx, ny, nz = lattice_shape
+    lattice_min_x = 0.5 * (0.8 - (nx - 1) * LATTICE_SPACING)
+    lattice_min_z = 0.5 * (0.8 - (nz - 1) * LATTICE_SPACING)
     bodies = []
-    for iy in range(5):
-        for iz in range(5):
-            for ix in range(5):
+    for iy in range(ny):
+        for iz in range(nz):
+            for ix in range(nx):
                 jitter = tuple(
                     generator.uniform(-POSITION_JITTER, POSITION_JITTER) for _ in range(3)
                 )
@@ -59,9 +67,9 @@ def build_config(output_dir: str, dt: float, seed: int = DEFAULT_SEED) -> RigidB
                     RigidBodyDefinition(
                         geometry=geometry,
                         center=(
-                            lattice_min + LATTICE_SPACING * ix + jitter[0],
+                            lattice_min_x + LATTICE_SPACING * ix + jitter[0],
                             0.62 + LATTICE_SPACING * iy + jitter[1],
-                            lattice_min + LATTICE_SPACING * iz + jitter[2],
+                            lattice_min_z + LATTICE_SPACING * iz + jitter[2],
                         ),
                         density=700.0,
                         rotation=_uniform_rotation(generator),
@@ -85,8 +93,10 @@ def run(
     save_every: int,
     log_every: int,
     seed: int,
+    lattice_shape: tuple[int, int, int] = LATTICE_SHAPE,
 ) -> None:
-    config = build_config(output_dir, dt, seed)
+    config = build_config(output_dir, dt, seed, lattice_shape)
+    body_count = len(config.rigid_bodies)
     simulation = Simulation(config)
     time_step = simulation.time_step
     output = Path(output_dir)
@@ -97,7 +107,10 @@ def run(
     rotations: list[np.ndarray] = [np.asarray(jax.device_get(time_step.rotations), dtype=np.float32)]
     times: list[float] = [0.0]
     start = time.perf_counter()
-    print(f"rigid_bodies=125 fluid_particles=0 steps={steps} dt={dt} output_dir={output}", flush=True)
+    print(
+        f"rigid_bodies={body_count} fluid_particles=0 steps={steps} dt={dt} output_dir={output}",
+        flush=True,
+    )
     for step in range(1, steps + 1):
         simulation.step()
         if save_every > 0 and (step % save_every == 0 or step == steps):

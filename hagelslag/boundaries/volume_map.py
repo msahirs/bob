@@ -82,14 +82,6 @@ def cubic_lagrange_shape_values(xi: jax.Array) -> jax.Array:
     return jnp.stack(values, axis=1)
 
 
-def _cubic_lagrange_shape_values_single(xi: jax.Array) -> jax.Array:
-    return cubic_lagrange_shape_values(xi[None, :])[0]
-
-
-def cubic_lagrange_shape_gradients(xi: jax.Array) -> jax.Array:
-    return jax.vmap(jax.jacfwd(_cubic_lagrange_shape_values_single))(xi)
-
-
 @partial(jax.jit, static_argnames=("n", "dtype"))
 def _legendre_gauss(n: int, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]:
     half = (n + 1) // 2
@@ -282,35 +274,6 @@ def query_cubic_lagrange_field(
     coeff = field_nodes[cell]
     values = jnp.einsum("ij,ij->i", coeff, cubic_lagrange_shape_values(xi))
     return jnp.where(valid, values, 0.0)
-
-
-def query_cubic_lagrange_field_and_gradient(
-    x: jax.Array,
-    domain_min: jax.Array,
-    domain_max: jax.Array,
-    resolution: jax.Array,
-    cell_size: jax.Array,
-    inv_cell_size: jax.Array,
-    cells: jax.Array,
-    field_nodes: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    x = jnp.asarray(x)
-    valid = jnp.all((x >= domain_min[None, :]) & (x <= domain_max[None, :]), axis=1)
-    mi = jnp.floor((x - domain_min[None, :]) * inv_cell_size[None, :]).astype(jnp.int32)
-    mi = jnp.minimum(jnp.maximum(mi, 0), resolution[None, :] - 1)
-    cell_id = mi[:, 0] + resolution[0] * (mi[:, 1] + resolution[1] * mi[:, 2])
-    cell = cells[cell_id]
-    subdomain_min = domain_min[None, :] + mi.astype(x.dtype) * cell_size[None, :]
-    subdomain_max = subdomain_min + cell_size[None, :]
-    denom = subdomain_max - subdomain_min
-    xi = (2.0 / denom) * x - (subdomain_max + subdomain_min) / denom
-    coeff = field_nodes[cell]
-    values_shape = cubic_lagrange_shape_values(xi)
-    gradients_shape = cubic_lagrange_shape_gradients(xi)
-    values = jnp.einsum("ij,ij->i", coeff, values_shape)
-    gradients_xi = jnp.einsum("ij,ijk->ik", coeff, gradients_shape)
-    gradients = gradients_xi * (2.0 / denom)
-    return jnp.where(valid, values, 0.0), jnp.where(valid[:, None], gradients, 0.0)
 
 
 @partial(jax.jit, static_argnames=("chunk_size",))
@@ -667,12 +630,6 @@ class BoxVolumeMap:
             feature_count = jnp.maximum(jnp.sum(nearest, axis=1).astype(jnp.int32), 1)
             return dist, normal, feature_count
         return dist, normal
-
-    def query_boundary_state(self, x: jax.Array, *, need_volume: bool):
-        x = jnp.asarray(x, dtype=self.box_min.dtype)
-        dist, normals = self.signed_distance_and_normal(x)
-        volume = self.query_boundary_volume(x) if need_volume else None
-        return dist, normals, volume
 
     def query_boundary_volume(self, x: jax.Array) -> jax.Array:
         x = jnp.asarray(x, dtype=self.box_min.dtype)

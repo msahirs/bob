@@ -92,89 +92,6 @@ xffi::Error SearchUpdateImpl(
   return xffi::Error::Success();
 }
 
-xffi::Error BenderBoundaryUpdateImpl(
-    xffi::BufferR2<XffiReal> positions,
-    xffi::BufferR2<XffiReal> velocities,
-    xffi::BufferR1<xffi::PRED> active,
-    xffi::BufferR1<XffiReal> rigid_position,
-    xffi::BufferR2<XffiReal> rigid_rotation,
-    xffi::BufferR1<XffiReal> rigid_velocity,
-    xffi::BufferR1<XffiReal> rigid_angular_velocity,
-    xffi::BufferR1<XffiReal> box_min,
-    xffi::BufferR1<XffiReal> box_max,
-    xffi::BufferR1<XffiReal> map_domain_min,
-    xffi::BufferR1<XffiReal> map_domain_max,
-    xffi::BufferR1<xffi::S32> map_resolution,
-    xffi::BufferR1<XffiReal> map_cell_size,
-    xffi::BufferR1<XffiReal> map_inv_cell_size,
-    xffi::BufferR2<xffi::S32> map_cells,
-    xffi::BufferR1<XffiReal> signed_distance_nodes,
-    xffi::BufferR1<XffiReal> volume_nodes,
-    xffi::ResultBufferR2<XffiReal> positions_out,
-    xffi::ResultBufferR2<XffiReal> velocities_out,
-    xffi::ResultBufferR2<XffiReal> boundary_positions,
-    xffi::ResultBufferR1<XffiReal> boundary_volumes,
-    xffi::ResultBufferR2<XffiReal> boundary_velocities,
-    xffi::ResultBufferR2<XffiReal> boundary_normals,
-    xffi::ResultBufferR1<XffiReal> diagnostics,
-    int64_t active_count,
-    double support_radius,
-    double particle_radius,
-    double map_thickness,
-    int64_t solid_inside,
-    int64_t closed_face_0,
-    int64_t closed_face_1,
-    int64_t closed_face_2,
-    int64_t closed_face_3,
-    int64_t closed_face_4,
-    int64_t closed_face_5) {
-  if (auto err = CheckVec3(positions, "positions"); err.failure()) return err;
-  if (boundary_positions->dimensions().size() != 2 || boundary_positions->dimensions()[1] != 3) {
-    return xffi::Error::InvalidArgument("boundary_positions must have shape [N, 3]");
-  }
-  ZeroDiagnostics(diagnostics);
-  BenderBoundaryView b;
-  b.rigid_position = rigid_position.typed_data();
-  b.rigid_rotation = rigid_rotation.typed_data();
-  b.rigid_velocity = rigid_velocity.typed_data();
-  b.rigid_angular_velocity = rigid_angular_velocity.typed_data();
-  b.box_min = box_min.typed_data();
-  b.box_max = box_max.typed_data();
-  b.map_domain_min = map_domain_min.typed_data();
-  b.map_domain_max = map_domain_max.typed_data();
-  b.map_resolution = map_resolution.typed_data();
-  b.map_cell_size = map_cell_size.typed_data();
-  b.map_inv_cell_size = map_inv_cell_size.typed_data();
-  b.map_cells = map_cells.typed_data();
-  b.signed_distance_nodes = signed_distance_nodes.typed_data();
-  b.volume_nodes = volume_nodes.typed_data();
-  b.support_radius = static_cast<Real>(support_radius);
-  b.particle_radius = static_cast<Real>(particle_radius);
-  b.map_thickness = static_cast<Real>(map_thickness);
-  b.solid_inside = solid_inside != 0;
-  b.closed_faces[0] = closed_face_0 != 0;
-  b.closed_faces[1] = closed_face_1 != 0;
-  b.closed_faces[2] = closed_face_2 != 0;
-  b.closed_faces[3] = closed_face_3 != 0;
-  b.closed_faces[4] = closed_face_4 != 0;
-  b.closed_faces[5] = closed_face_5 != 0;
-  ComputeBenderBoundaryState(
-      positions.typed_data(),
-      velocities.typed_data(),
-      active.typed_data(),
-      positions.dimensions()[0],
-      active_count,
-      b,
-      positions_out->typed_data(),
-      velocities_out->typed_data(),
-      boundary_positions->typed_data(),
-      boundary_volumes->typed_data(),
-      boundary_velocities->typed_data(),
-      boundary_normals->typed_data(),
-      diagnostics->typed_data());
-  return xffi::Error::Success();
-}
-
 xffi::Error BenderBoundaryUpdateAllImpl(
     xffi::BufferR2<XffiReal> positions,
     xffi::BufferR2<XffiReal> velocities,
@@ -699,45 +616,6 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("boundary_mode"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
-    HagelslagBenderBoundaryUpdate, BenderBoundaryUpdateImpl,
-    xffi::Ffi::Bind()
-        .Arg<xffi::BufferR2<XffiReal>>()
-        .Arg<xffi::BufferR2<XffiReal>>()
-        .Arg<xffi::BufferR1<xffi::PRED>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR2<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<xffi::S32>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR2<xffi::S32>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Ret<xffi::BufferR2<XffiReal>>()  // positions_out
-        .Ret<xffi::BufferR2<XffiReal>>()  // velocities_out
-        .Ret<xffi::BufferR2<XffiReal>>()  // boundary_positions
-        .Ret<xffi::BufferR1<XffiReal>>()  // boundary_volumes
-        .Ret<xffi::BufferR2<XffiReal>>()  // boundary_velocities
-        .Ret<xffi::BufferR2<XffiReal>>()  // boundary_normals
-        .Ret<xffi::BufferR1<XffiReal>>()  // diagnostics
-        .Attr<int64_t>("active_count")
-        .Attr<double>("support_radius")
-        .Attr<double>("particle_radius")
-        .Attr<double>("map_thickness")
-        .Attr<int64_t>("solid_inside")
-        .Attr<int64_t>("closed_face_0")
-        .Attr<int64_t>("closed_face_1")
-        .Attr<int64_t>("closed_face_2")
-        .Attr<int64_t>("closed_face_3")
-        .Attr<int64_t>("closed_face_4")
-        .Attr<int64_t>("closed_face_5"));
-
-XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagBenderBoundaryUpdateAll, BenderBoundaryUpdateAllImpl,
     xffi::Ffi::Bind()
         .Arg<xffi::BufferR2<XffiReal>>()   // positions
@@ -951,7 +829,6 @@ nb::capsule Capsule(T* fn) {
 
 NB_MODULE(HAGELSLAG_FFI_MODULE_NAME, m) {
   m.def("hagelslag_search_update", []() { return Capsule(HagelslagSearchUpdate); });
-  m.def("hagelslag_bender_boundary_update", []() { return Capsule(HagelslagBenderBoundaryUpdate); });
   m.def("hagelslag_bender_boundary_update_all", []() { return Capsule(HagelslagBenderBoundaryUpdateAll); });
   m.def("hagelslag_dfsph_density_factor", []() { return Capsule(HagelslagDensityFactor); });
   m.def("hagelslag_dfsph_divergence_solve", []() { return Capsule(HagelslagDivergenceSolve); });

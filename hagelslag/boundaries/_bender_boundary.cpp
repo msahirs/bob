@@ -7,12 +7,10 @@
 
 #include <omp.h>
 
+#include "hagelslag/boundaries/_rigid_vec3.h"
+
 namespace hagelslag {
 namespace {
-
-inline Real Dot3(const Real* a, const Real* b) {
-  return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-}
 
 inline void WorldToLocal(const BenderBoundaryView& b, const Real* x, Real* local) {
   const Real rel[3] = {x[0] - b.rigid_position[0], x[1] - b.rigid_position[1], x[2] - b.rigid_position[2]};
@@ -263,68 +261,6 @@ inline BenderBoundaryView ViewForBody(
 }
 
 }  // namespace
-
-void ComputeBenderBoundaryState(
-    const Real* positions,
-    const Real* velocities,
-    const bool* active,
-    int64_t capacity,
-    int64_t active_count,
-    const BenderBoundaryView& boundary,
-    Real* positions_out,
-    Real* velocities_out,
-    Real* boundary_positions,
-    Real* boundary_volumes,
-    Real* boundary_velocities,
-    Real* boundary_normals,
-    Real* diagnostics) {
-  const int64_t n = std::min<int64_t>(capacity, active_count);
-  int64_t active_boundary_count = 0;
-  int64_t tunneled_count = 0;
-  const double t0 = omp_get_wtime();
-  #pragma omp parallel for reduction(+:active_boundary_count,tunneled_count) schedule(static)
-  for (int64_t i = 0; i < n; ++i) {
-    // Copy through unless corrected below (positions_out may alias positions).
-    const Real* xi = positions + 3 * i;
-    DefaultBoundarySlot(
-        xi, boundary_positions + 3 * i, boundary_volumes + i,
-        boundary_velocities + 3 * i, boundary_normals + 3 * i);
-    if (active[i]) {
-      ProcessBoundaryParticle(
-          boundary, xi, boundary_positions + 3 * i, boundary_volumes + i,
-          boundary_velocities + 3 * i, boundary_normals + 3 * i,
-          active_boundary_count, tunneled_count);
-    }
-    positions_out[3 * i + 0] = positions[3 * i + 0];
-    positions_out[3 * i + 1] = positions[3 * i + 1];
-    positions_out[3 * i + 2] = positions[3 * i + 2];
-    velocities_out[3 * i + 0] = velocities[3 * i + 0];
-    velocities_out[3 * i + 1] = velocities[3 * i + 1];
-    velocities_out[3 * i + 2] = velocities[3 * i + 2];
-  }
-  #pragma omp parallel for schedule(static)
-  for (int64_t i = n; i < capacity; ++i) {
-    boundary_volumes[i] = Real{0};
-    boundary_positions[3 * i + 0] = positions[3 * i + 0];
-    boundary_positions[3 * i + 1] = positions[3 * i + 1];
-    boundary_positions[3 * i + 2] = positions[3 * i + 2];
-    boundary_velocities[3 * i + 0] = Real{0};
-    boundary_velocities[3 * i + 1] = Real{0};
-    boundary_velocities[3 * i + 2] = Real{0};
-    boundary_normals[3 * i + 0] = Real{0};
-    boundary_normals[3 * i + 1] = Real{0};
-    boundary_normals[3 * i + 2] = Real{0};
-    positions_out[3 * i + 0] = positions[3 * i + 0];
-    positions_out[3 * i + 1] = positions[3 * i + 1];
-    positions_out[3 * i + 2] = positions[3 * i + 2];
-    velocities_out[3 * i + 0] = velocities[3 * i + 0];
-    velocities_out[3 * i + 1] = velocities[3 * i + 1];
-    velocities_out[3 * i + 2] = velocities[3 * i + 2];
-  }
-  diagnostics[21] = static_cast<Real>(omp_get_wtime() - t0);
-  diagnostics[22] = static_cast<Real>(active_boundary_count);
-  diagnostics[23] = static_cast<Real>(tunneled_count);
-}
 
 void ComputeBenderBoundaryStateBatched(
     const Real* positions,

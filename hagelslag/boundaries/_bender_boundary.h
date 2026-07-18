@@ -28,24 +28,6 @@ struct BenderBoundaryView {
   bool closed_faces[6] = {true, true, true, true, true, true};
 };
 
-// positions/velocities are copied through unchanged. Boundary geometry is
-// returned for both fluid-side and penetrated queries; nonpenetration is the
-// responsibility of the conservative interface solve.
-void ComputeBenderBoundaryState(
-    const Real* positions,
-    const Real* velocities,
-    const bool* active,
-    int64_t capacity,
-    int64_t active_count,
-    const BenderBoundaryView& boundary,
-    Real* positions_out,
-    Real* velocities_out,
-    Real* boundary_positions,
-    Real* boundary_volumes,
-    Real* boundary_velocities,
-    Real* boundary_normals,
-    Real* diagnostics);
-
 // Per-body arrays for a batched boundary update. Fixed-size fields are stacked
 // body-major (body b at offset b*stride); the ragged volume-map buffers
 // (map_cells, signed_distance_nodes, volume_nodes) are concatenated and indexed

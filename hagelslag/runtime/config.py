@@ -23,7 +23,6 @@ class DamBreakConfig:
     fluid_min: tuple[float, float, float] | None = None
     fluid_max: tuple[float, float, float] | None = None
     fluid_counts: tuple[int, int, int] | None = None
-    dam_break_fill_axis: int = 0
     particle_diameter: float = 0.08
     particle_spacing: tuple[float, float, float] | None = None
     sampling_spacing: float | None = None
@@ -78,9 +77,6 @@ class DamBreakConfig:
         diam = float(self.particle_diameter)
         if diam <= 0.0:
             raise ValueError("particle_diameter must be > 0")
-        axis = int(self.dam_break_fill_axis)
-        if axis < 0 or axis > 2:
-            raise ValueError("dam_break_fill_axis must be 0, 1, or 2")
         solver_method = str(self.solver_method).lower()
         valid_solver_methods = {"dfsph"}
         if solver_method not in valid_solver_methods:
@@ -230,10 +226,6 @@ class DamBreakConfig:
         if value is None:
             raise RuntimeError("boundary_sample_distance must be initialized in __post_init__")
         return value
-
-    @property
-    def gravity_vec(self) -> np.ndarray:
-        return np.asarray(self.gravity, dtype=np.float64)
 
     @property
     def output_path(self) -> Path:

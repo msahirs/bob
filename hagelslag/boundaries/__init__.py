@@ -6,6 +6,8 @@ __all__ = [
     "Bender2019RuntimeData",
     "BoundaryModelBender2019",
     "create_boundary_model",
+    "register_boundary_model",
+    "available_boundary_methods",
     "BoxGeometry",
     "RigidBodyDefinition",
     "RigidGeometry",
@@ -33,8 +35,8 @@ def __getattr__(name: str):
         from .boundary_model_akinci2012 import BoundaryModelAkinci2012
 
         return BoundaryModelAkinci2012
-    if name == "create_boundary_model":
-        from .registry import create_boundary_model
+    if name in {"create_boundary_model", "register_boundary_model", "available_boundary_methods"}:
+        from . import registry
 
-        return create_boundary_model
+        return getattr(registry, name)
     raise AttributeError(name)

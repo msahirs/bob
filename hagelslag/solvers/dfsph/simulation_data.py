@@ -25,7 +25,3 @@ class DFSPHSimulationData:
             pressure_rho2_v=jnp.zeros(particle_count, dtype=dtype),
         )
 
-    def reorder(self, order: jax.Array) -> None:
-        order = jnp.asarray(order, dtype=jnp.int32)
-        self.pressure_rho2 = jnp.take(self.pressure_rho2, order, axis=0)
-        self.pressure_rho2_v = jnp.take(self.pressure_rho2_v, order, axis=0)

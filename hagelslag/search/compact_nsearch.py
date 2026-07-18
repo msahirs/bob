@@ -182,7 +182,6 @@ def register_ffi_targets(dtype=jnp.float32) -> None:
     module = load_ffi_extension(dtype)
     for target in (
         "hagelslag_search_update",
-        "hagelslag_bender_boundary_update",
         "hagelslag_bender_boundary_update_all",
         "hagelslag_dfsph_density_factor",
         "hagelslag_dfsph_divergence_solve",

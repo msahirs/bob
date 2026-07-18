@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import jax
 import jax.numpy as jnp
@@ -50,12 +50,6 @@ class DFSPHParameters:
     @property
     def active_count(self) -> int:
         return self.particle_count if self.active_particle_count is None else int(self.active_particle_count)
-
-    def particle_active_mask(self) -> jax.Array:
-        return jnp.arange(self.particle_count, dtype=jnp.int32) < jnp.asarray(self.active_count, dtype=jnp.int32)
-
-    def with_bender(self, bender: Bender2019RuntimeData | Bender2019BoundarySet | None) -> "DFSPHParameters":
-        return replace(self, bender=bender)
 
     def tree_flatten(self) -> tuple[tuple[object, ...], tuple[object, ...]]:
         return (

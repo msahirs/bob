@@ -1,4 +1,4 @@
-__all__ = ["DFSPH"]
+__all__ = ["DFSPH", "create_time_step", "register_solver", "available_solvers"]
 
 
 def __getattr__(name: str):
@@ -6,4 +6,8 @@ def __getattr__(name: str):
         from .dfsph import DFSPH
 
         return DFSPH
+    if name in {"create_time_step", "register_solver", "available_solvers"}:
+        from . import registry
+
+        return getattr(registry, name)
     raise AttributeError(name)
