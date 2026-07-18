@@ -18,10 +18,12 @@ struct SearchCache {
   int64_t boundary_count = -1;
   std::unique_ptr<CompactNSearch::NeighborhoodSearch> search;
   bool initialized = false;
-  // Per-step precomputed V_j * gradW_ij (see header). Reused across the
-  // divergence and pressure solves within a step.
+  // Per-step precomputed V_j * gradW_ij and the matching flat neighbor-id CSR
+  // (see header). Reused across the divergence and pressure solves within a
+  // step.
   std::vector<Real> v_gradW;
   std::vector<int64_t> pair_offsets;
+  std::vector<unsigned int> neighbor_ids;
   int64_t vgradw_active_count = 0;
   bool vgradw_ready = false;
 };
@@ -109,15 +111,17 @@ PrecomputedVGradWStorage PreparePrecomputedVGradW(
   if (cache == nullptr) return {};
   cache->v_gradW.resize(static_cast<size_t>(3 * total_pairs));
   cache->pair_offsets.resize(static_cast<size_t>(active_count + 1));
+  cache->neighbor_ids.resize(static_cast<size_t>(total_pairs));
   cache->vgradw_active_count = active_count;
   cache->vgradw_ready = true;
-  return {cache->v_gradW.data(), cache->pair_offsets.data()};
+  return {cache->v_gradW.data(), cache->pair_offsets.data(), cache->neighbor_ids.data()};
 }
 
 PrecomputedVGradW GetPrecomputedVGradW(int64_t cache_id) {
   SearchCache* cache = CacheIfReady(cache_id);
   if (cache == nullptr || !cache->vgradw_ready) return {};
-  return {cache->v_gradW.data(), cache->pair_offsets.data(), cache->vgradw_active_count};
+  return {cache->v_gradW.data(), cache->pair_offsets.data(), cache->neighbor_ids.data(),
+          cache->vgradw_active_count};
 }
 
 bool SortParticleFields(

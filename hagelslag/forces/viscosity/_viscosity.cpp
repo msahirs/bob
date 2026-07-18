@@ -57,13 +57,19 @@ void ApplyStandardViscosity(
   for (int64_t i = 0; i < n; ++i) {
     if (!fluid.active[i]) continue;
     Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
-    auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
-    for (unsigned int j_u : neighbors) {
-      const int64_t j = static_cast<int64_t>(j_u);
-      if (j < 0 || j >= n || !fluid.active[j]) continue;
-      Real dx[3], grad[3];
+    const int64_t row_begin = fluid.pair_offsets[i];
+    const int64_t row_count = fluid.pair_offsets[i + 1] - row_begin;
+    const unsigned int* ids = fluid.neighbor_ids + row_begin;
+    // V_j*gradW is precomputed by the density pass; coeff below therefore
+    // omits the V_j factor that the recomputed-gradient form carried.
+    const Real* vg_row = fluid.v_gradW + 3 * row_begin;
+    // No validity guard: the density pass zeroed vg for any pair the guard
+    // would have skipped, so those contributions are exactly zero.
+    for (int64_t k = 0; k < row_count; ++k) {
+      const int64_t j = static_cast<int64_t>(ids[k]);
+      Real dx[3];
       Displacement(fluid.positions, i, j, dx);
-      CubicKernelGrad(dx, fluid.support_radius, grad);
+      const Real* vg = vg_row + 3 * k;
       const Real dist2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
       const Real vel_diff[3] = {
           fluid.velocities[3 * i + 0] - fluid.velocities[3 * j + 0],
@@ -71,11 +77,11 @@ void ApplyStandardViscosity(
           fluid.velocities[3 * i + 2] - fluid.velocities[3 * j + 2],
       };
       const Real projected = vel_diff[0] * dx[0] + vel_diff[1] * dx[1] + vel_diff[2] * dx[2];
-      const Real coeff = (Real{10.0} * config.viscosity * fluid.density0 * fluid.volumes[j] * projected) /
+      const Real coeff = (Real{10.0} * config.viscosity * fluid.density0 * projected) /
           ((fluid.densities[j] + Real{1.0e-9}) * (dist2 + Real{0.01} * h2));
-      ax += coeff * grad[0];
-      ay += coeff * grad[1];
-      az += coeff * grad[2];
+      ax += coeff * vg[0];
+      ay += coeff * vg[1];
+      az += coeff * vg[2];
     }
     if (config.boundary_viscosity != Real{0}) {
       ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t body) {

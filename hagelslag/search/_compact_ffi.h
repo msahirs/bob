@@ -37,6 +37,7 @@ CompactNSearch::PointSet const* FluidPointSet(int64_t cache_id);
 struct PrecomputedVGradW {
   const Real* v_gradW = nullptr;      // 3 * total_pairs
   const int64_t* pair_offsets = nullptr;  // active_count + 1
+  const unsigned int* neighbor_ids = nullptr;  // total_pairs, aligned with v_gradW rows
   int64_t active_count = 0;
 };
 
@@ -48,6 +49,7 @@ PrecomputedVGradW GetPrecomputedVGradW(int64_t cache_id);
 struct PrecomputedVGradWStorage {
   Real* v_gradW = nullptr;
   int64_t* pair_offsets = nullptr;
+  unsigned int* neighbor_ids = nullptr;
 };
 
 PrecomputedVGradWStorage PreparePrecomputedVGradW(

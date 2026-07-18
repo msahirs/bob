@@ -37,6 +37,11 @@ struct FluidModelView {
   // _compact_ffi.h PrecomputedVGradW.
   const Real* v_gradW = nullptr;          // 3 * total_pairs
   const int64_t* pair_offsets = nullptr;  // active_count + 1
+  // Flat neighbor ids aligned with the v_gradW rows: particle i's fluid
+  // neighbors are neighbor_ids[pair_offsets[i] .. pair_offsets[i+1]). Reading
+  // this stream avoids the per-particle vector indirection of
+  // PointSet::neighbor_list in every downstream gather.
+  const unsigned int* neighbor_ids = nullptr;  // total_pairs
 
   // Fluid -> rigid reaction force accumulation (dynamic Bender bodies only).
   // When body_force/body_torque are non-null, ComputePressureAccel adds the

@@ -227,7 +227,8 @@ xffi::Error DensityFactorImpl(
       neighbor_counts->typed_data(),
       boundary_kernel_sums->typed_data(),
       store.v_gradW,
-      store.pair_offsets);
+      store.pair_offsets,
+      store.neighbor_ids);
   diagnostics->typed_data()[3] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
 }
@@ -241,6 +242,7 @@ bool AttachPrecomputedVGradW(FluidModelView& fluid, int64_t cache_id) {
   if (pre.v_gradW == nullptr || pre.active_count != fluid.active_count) return false;
   fluid.v_gradW = pre.v_gradW;
   fluid.pair_offsets = pre.pair_offsets;
+  fluid.neighbor_ids = pre.neighbor_ids;
   return true;
 }
 
@@ -403,6 +405,9 @@ xffi::Error NonpressureImpl(
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
+  if (!AttachPrecomputedVGradW(fluid, cache_id)) {
+    return xffi::Error::InvalidArgument("density_factor must run before nonpressure_forces");
+  }
   fluid.boundary_velocities = boundary_velocities.typed_data();
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
   std::vector<Real> force_scratch, torque_scratch;

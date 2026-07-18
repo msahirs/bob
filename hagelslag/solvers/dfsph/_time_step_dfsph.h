@@ -21,7 +21,8 @@ void ComputeDensitiesAndFactors(
     Real* neighbor_counts,
     Real* boundary_kernel_sums,
     Real* v_gradW,
-    int64_t* pair_offsets);
+    int64_t* pair_offsets,
+    unsigned int* neighbor_ids);
 
 void SolveDivergence(
     const FluidModelView& fluid,
