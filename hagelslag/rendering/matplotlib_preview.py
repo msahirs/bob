@@ -146,10 +146,14 @@ def render(
     point_size: float,
     elev: float,
     azim: float,
+    max_step: int | None = None,
 ) -> None:
     domain_min, domain_max = _load_domain(input_dir)
     cube_size = _load_cube_size(input_dir)
-    snapshot_paths = sorted(input_dir.glob("snapshot_*.npz"))[::stride]
+    snapshot_paths = sorted(
+        path for path in input_dir.glob("snapshot_*.npz")
+        if max_step is None or int(path.stem.split("_")[1]) <= max_step
+    )[::stride]
     if not snapshot_paths:
         raise FileNotFoundError(f"No snapshot_*.npz files found in {input_dir}")
 
@@ -211,6 +215,7 @@ def main() -> None:
     parser.add_argument("--point-size", type=float, default=3.0)
     parser.add_argument("--elev", type=float, default=20.0)
     parser.add_argument("--azim", type=float, default=-60.0)
+    parser.add_argument("--max-step", type=int, default=None, help="Render only snapshots up to and including this step.")
     parser.add_argument(
         "--last-only", action="store_true",
         help="Render a single PNG of the last snapshot only (orientation/framing check).",
@@ -245,6 +250,7 @@ def main() -> None:
         point_size=args.point_size,
         elev=args.elev,
         azim=args.azim,
+        max_step=args.max_step,
     )
 
 

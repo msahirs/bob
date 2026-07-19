@@ -14,6 +14,7 @@ _DATASET_EXPORTS = {
 _DIFFUSE_EXPORTS = {
     "DiffuseOptions",
     "DiffuseSimulator",
+    "SPlisWhitewaterSimulator",
     "DiffuseState",
     "classify_whitewater_fast",
 }

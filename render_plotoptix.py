@@ -597,6 +597,31 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--step", type=int, default=None, help="Render a single snapshot step, e.g. 500")
     parser.add_argument("--diffuse-mode", choices=("fast", "temporal", "none"), default="fast")
     parser.add_argument("--spp", type=int, default=12, help="Accumulation frames per rendered frame.")
+    parser.add_argument(
+        "--preview-fast",
+        action="store_true",
+        help="Use the optimized low-cost mesh and accumulation settings intended for short validation renders.",
+    )
+    parser.add_argument(
+        "--surface-dims",
+        type=int,
+        nargs=3,
+        metavar=("NX", "NY", "NZ"),
+        default=None,
+        help="Override the surface reconstruction grid dimensions.",
+    )
+    parser.add_argument(
+        "--surface-decimate",
+        type=float,
+        default=None,
+        help="Fraction of reconstructed triangles to remove before ray tracing (0 to 1).",
+    )
+    parser.add_argument(
+        "--max-diffuse-particles",
+        type=int,
+        default=None,
+        help="Cap generated spray, foam, and bubbles; useful for fast validation renders.",
+    )
     parser.add_argument("--no-denoiser", action="store_true")
     parser.add_argument("--no-video", action="store_true")
     return parser.parse_args()
@@ -665,6 +690,16 @@ def run_render(args: argparse.Namespace) -> None:
         accum_frames=args.spp,
         use_denoiser=not args.no_denoiser,
     )
+    if args.preview_fast:
+        render_options.surface_dims = (160, 96, 96)
+        render_options.decimate_reduction = 0.72
+        render_options.accum_frames = min(render_options.accum_frames, 2)
+    if args.surface_dims is not None:
+        render_options.surface_dims = tuple(int(value) for value in args.surface_dims)
+    if args.surface_decimate is not None:
+        if not 0.0 <= args.surface_decimate < 1.0:
+            raise ValueError("--surface-decimate must be in [0, 1).")
+        render_options.decimate_reduction = float(args.surface_decimate)
     output_dir, frame_dir = compute_output_paths(args)
     frame_dir.mkdir(parents=True, exist_ok=True)
 
@@ -678,8 +713,8 @@ def run_render(args: argparse.Namespace) -> None:
         from hagelslag.rendering import (
             CameraState,
             DiffuseOptions,
-            DiffuseSimulator,
             DiffuseState,
+            SPlisWhitewaterSimulator,
             FluidConfig,
             classify_whitewater_fast,
             load_frame_by_step,
@@ -690,6 +725,12 @@ def run_render(args: argparse.Namespace) -> None:
         config = FluidConfig.from_json(args.input_dir / "config.json")
         camera = CameraState.from_json(args.camera_json)
         diffuse_options = DiffuseOptions(frame_dt=1.0 / args.fps)
+        if args.preview_fast:
+            diffuse_options.max_particles = 100_000
+        if args.max_diffuse_particles is not None:
+            if args.max_diffuse_particles <= 0:
+                raise ValueError("--max-diffuse-particles must be positive.")
+            diffuse_options.max_particles = int(args.max_diffuse_particles)
         if args.step is not None:
             if args.diffuse_mode == "temporal":
                 frames = load_frames_until_step(args.input_dir, args.step)
@@ -697,7 +738,15 @@ def run_render(args: argparse.Namespace) -> None:
                 frames = [load_frame_by_step(args.input_dir, args.step)]
         else:
             frames = load_frames(args.input_dir, args.stride, args.max_frames)
-        simulator = DiffuseSimulator(config, diffuse_options) if args.diffuse_mode == "temporal" else None
+        simulator = SPlisWhitewaterSimulator(config, diffuse_options) if args.diffuse_mode == "temporal" else None
+        if simulator is not None:
+            whitewater_t0 = time.perf_counter()
+            simulator.prepare(frames)
+            print(
+                f"whitewater_prepare_s={time.perf_counter() - whitewater_t0:.3f} "
+                f"frames={len(frames)}",
+                flush=True,
+            )
 
     extractor = ParticleSurfaceExtractor(config, render_options)
     renderer = PlotOptiXRenderer(config, camera, render_options)

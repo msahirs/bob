@@ -63,6 +63,10 @@ class DiffuseOptions:
     jitter_velocity_scale: float = 1.15
     support_scale: float = 1.0
     velocity_radius_scale: float = 1.25
+    whitewater_neighbors: int = 32
+    whitewater_chunk_size: int = 32768
+    surface_neighbors_max: int = 20
+    whitewater_seed_rate: float = 12.0
 
 
 @dataclass(slots=True)
@@ -408,3 +412,248 @@ def classify_whitewater_fast(frame: FluidFrame, config: FluidConfig) -> tuple[np
         age=np.zeros(diffuse_positions.shape[0], dtype=np.float32),
     )
     return positions[~spray_mask].astype(np.float32, copy=False), state
+
+
+@dataclass(slots=True)
+class WhitewaterPotentials:
+    trapped_air: np.ndarray
+    wave_crest: np.ndarray
+    kinetic_energy: np.ndarray
+    neighbor_count: np.ndarray
+    normals: np.ndarray
+
+
+class SPlisWhitewaterSimulator:
+    """Vectorized post-process whitewater generator.
+
+    This follows the SPlisHSPlasH FoamGenerator structure: first analyse the
+    complete input sequence to calibrate trapped-air and wave-crest potentials,
+    then advect and emit spray, foam, and bubbles frame by frame.  Neighbours
+    are queried in bounded chunks, avoiding Python neighbour-list loops and the
+    multi-gigabyte temporary lists they create for large particle sets.
+    """
+
+    def __init__(self, config: FluidConfig, options: DiffuseOptions) -> None:
+        self.config = config
+        self.options = options
+        self.rng = np.random.default_rng(options.seed)
+        self.state = DiffuseState()
+        self._potentials: dict[int, WhitewaterPotentials] = {}
+        self._limits: tuple[float, float, float] | None = None
+
+    def prepare(self, frames: list[FluidFrame]) -> None:
+        if not frames:
+            raise ValueError("Whitewater preparation requires at least one frame.")
+        maxima: list[tuple[float, float, float]] = []
+        for frame in frames:
+            potentials = self._compute_potentials(frame)
+            self._potentials[frame.step] = potentials
+            maxima.append(
+                (
+                    float(np.max(potentials.trapped_air, initial=0.0)),
+                    float(np.max(potentials.wave_crest, initial=0.0)),
+                    float(np.max(potentials.kinetic_energy, initial=0.0)),
+                )
+            )
+        values = np.asarray(maxima, dtype=np.float32)
+        self._limits = tuple(float(max(value, 1.0e-6)) for value in values.mean(axis=0))
+
+    def step(self, frame: FluidFrame) -> DiffuseState:
+        potentials = self._potentials.get(frame.step)
+        if potentials is None:
+            potentials = self._compute_potentials(frame)
+        if self._limits is None:
+            self._limits = (
+                max(float(np.max(potentials.trapped_air, initial=0.0)), 1.0e-6),
+                max(float(np.max(potentials.wave_crest, initial=0.0)), 1.0e-6),
+                max(float(np.max(potentials.kinetic_energy, initial=0.0)), 1.0e-6),
+            )
+        tree = cKDTree(frame.positions)
+        self._advect_existing(frame, tree)
+        self._spawn(frame, potentials)
+        self._classify(tree, frame.positions)
+        self._prune()
+        return self.state
+
+    def _compute_potentials(self, frame: FluidFrame) -> WhitewaterPotentials:
+        positions = np.ascontiguousarray(frame.positions, dtype=np.float32)
+        velocities = np.ascontiguousarray(frame.velocities, dtype=np.float32)
+        n = positions.shape[0]
+        if n == 0:
+            empty = np.empty((0,), dtype=np.float32)
+            return WhitewaterPotentials(empty, empty, empty, np.empty((0,), dtype=np.int16), np.empty((0, 3), dtype=np.float32))
+        tree = cKDTree(positions)
+        h = float(self.config.support_radius)
+        neighbor_count = np.zeros(n, dtype=np.int16)
+        normals = np.zeros((n, 3), dtype=np.float32)
+        for start, stop, distances, indices in self._neighbor_chunks(tree, positions, h):
+            valid = (indices < n) & (distances > 1.0e-7)
+            counts = valid.sum(axis=1)
+            neighbor_count[start:stop] = counts
+            surface = (counts >= 5) & (counts <= self.options.surface_neighbors_max)
+            if not np.any(surface):
+                continue
+            safe_indices = np.minimum(indices, n - 1)
+            disp = positions[start:stop, None, :] - positions[safe_indices]
+            inv_dist = np.divide(1.0, distances, out=np.zeros_like(distances), where=valid)
+            q = np.clip(distances / h, 0.0, 1.0)
+            grad_weight = (1.0 - q) ** 2 * inv_dist * valid
+            normal = np.sum(disp * grad_weight[..., None], axis=1)
+            normal = safe_normalize(normal.astype(np.float32))
+            chunk_normals = normals[start:stop]
+            chunk_normals[surface] = normal[surface]
+
+        trapped_air = np.zeros(n, dtype=np.float32)
+        wave_crest = np.zeros(n, dtype=np.float32)
+        for start, stop, distances, indices in self._neighbor_chunks(tree, positions, h):
+            valid = (indices < n) & (distances > 1.0e-7)
+            safe_indices = np.minimum(indices, n - 1)
+            disp = positions[start:stop, None, :] - positions[safe_indices]
+            inv_dist = np.divide(1.0, distances, out=np.zeros_like(distances), where=valid)
+            direction = disp * inv_dist[..., None]
+            dv = velocities[start:stop, None, :] - velocities[safe_indices]
+            dv_norm = np.linalg.norm(dv, axis=2)
+            dv_hat = np.divide(dv, np.maximum(dv_norm[..., None], 1.0e-7), out=np.zeros_like(dv), where=dv_norm[..., None] > 1.0e-7)
+            q = np.clip(distances / h, 0.0, 1.0)
+            weight = (1.0 - q) ** 3 * valid
+            trapped_air[start:stop] = np.sum(
+                dv_norm * (1.0 - np.sum(dv_hat * direction, axis=2)) * weight,
+                axis=1,
+                dtype=np.float32,
+            )
+            normal_i = normals[start:stop]
+            normal_j = normals[safe_indices]
+            normal_strength = np.linalg.norm(normal_i, axis=1)
+            v_hat = safe_normalize(velocities[start:stop])
+            crest_active = (normal_strength > 1.0e-6) & (np.sum(v_hat * normal_i, axis=1) >= 0.6)
+            convex = np.sum(direction * normal_i[:, None, :], axis=2) > 0.0
+            curvature = (1.0 - np.sum(normal_i[:, None, :] * normal_j, axis=2)) * weight * convex
+            wave_crest[start:stop] = np.where(crest_active, np.sum(curvature, axis=1, dtype=np.float32), 0.0)
+
+        kinetic = (0.5 * np.einsum("ij,ij->i", velocities, velocities)).astype(np.float32)
+        return WhitewaterPotentials(trapped_air, wave_crest, kinetic, neighbor_count, normals)
+
+    def _neighbor_chunks(self, tree: cKDTree, positions: np.ndarray, radius: float):
+        n = positions.shape[0]
+        k = min(max(self.options.whitewater_neighbors, 2), n)
+        for start in range(0, n, self.options.whitewater_chunk_size):
+            stop = min(start + self.options.whitewater_chunk_size, n)
+            distances, indices = tree.query(
+                positions[start:stop],
+                k=k,
+                distance_upper_bound=radius,
+                workers=-1,
+            )
+            if k == 1:
+                distances = distances[:, None]
+                indices = indices[:, None]
+            yield start, stop, distances.astype(np.float32, copy=False), indices.astype(np.int64, copy=False)
+
+    def _advect_existing(self, frame: FluidFrame, tree: cKDTree) -> None:
+        if self.state.positions.shape[0] == 0:
+            return
+        dt = self.options.frame_dt
+        fluid_vel = self._interpolate_velocity(tree, frame.positions, frame.velocities, self.state.positions)
+        gravity = self.config.gravity.astype(np.float32)
+        spray = self.state.kinds == 0
+        foam = self.state.kinds == 1
+        bubbles = self.state.kinds == 2
+        self.state.velocities[spray] += gravity * dt
+        self.state.positions[spray] += self.state.velocities[spray] * dt
+        self.state.positions[foam] += fluid_vel[foam] * dt
+        self.state.lifetime[foam] -= dt
+        drag = (fluid_vel[bubbles] - self.state.velocities[bubbles]) * self.options.drag
+        self.state.velocities[bubbles] += (-self.options.buoyancy * gravity + drag) * dt
+        self.state.positions[bubbles] += self.state.velocities[bubbles] * dt
+        self.state.age += dt
+
+    def _interpolate_velocity(self, tree: cKDTree, fluid_pos: np.ndarray, fluid_vel: np.ndarray, query: np.ndarray) -> np.ndarray:
+        if query.shape[0] == 0:
+            return np.empty((0, 3), dtype=np.float32)
+        radius = self.config.support_radius * self.options.velocity_radius_scale
+        k = min(8, fluid_pos.shape[0])
+        distances, indices = tree.query(query, k=k, distance_upper_bound=radius, workers=-1)
+        if k == 1:
+            distances = distances[:, None]
+            indices = indices[:, None]
+        valid = indices < fluid_pos.shape[0]
+        safe = np.minimum(indices, fluid_pos.shape[0] - 1)
+        weights = cubic_kernel(distances.astype(np.float32), radius) * valid
+        totals = weights.sum(axis=1, keepdims=True)
+        values = np.sum(fluid_vel[safe] * weights[..., None], axis=1)
+        nearest = fluid_vel[safe[:, 0]]
+        return np.where(totals > 1.0e-6, values / np.maximum(totals, 1.0e-6), nearest).astype(np.float32)
+
+    def _spawn(self, frame: FluidFrame, potentials: WhitewaterPotentials) -> None:
+        assert self._limits is not None
+        trapped_limit, crest_limit, energy_limit = self._limits
+        ita = np.clip(potentials.trapped_air / trapped_limit, 0.0, 1.0)
+        iwc = np.clip(potentials.wave_crest / crest_limit, 0.0, 1.0)
+        ike = np.clip(potentials.kinetic_energy / energy_limit, 0.0, 1.0)
+        source = ike * (0.48 * ita + 0.52 * iwc)
+        eligible = potentials.neighbor_count >= 15
+        expected = self.options.whitewater_seed_rate * source * self.options.frame_dt
+        counts = np.floor(expected).astype(np.int32)
+        counts += self.rng.random(counts.shape[0]) < (expected - counts)
+        counts = np.minimum(counts, self.options.max_spawn_per_particle)
+        counts[~eligible] = 0
+        source_idx = np.nonzero(counts > 0)[0]
+        if source_idx.size == 0:
+            return
+        spawn_idx = np.repeat(source_idx, counts[source_idx])
+        normals = potentials.normals[spawn_idx].copy()
+        missing_normal = np.linalg.norm(normals, axis=1) <= 1.0e-6
+        normals[missing_normal] = np.array([0.0, 1.0, 0.0], dtype=np.float32)
+        positions, velocities = sample_diffuse_particles(
+            self.rng,
+            frame.positions[spawn_idx],
+            frame.velocities[spawn_idx],
+            normals,
+            self.config.particle_radius * self.options.spawn_radius_scale,
+            self.options.frame_dt,
+            self.options.jitter_velocity_scale,
+        )
+        strength = np.maximum(ita[spawn_idx], iwc[spawn_idx])
+        lifetime = self.options.foam_lifetime_min + strength * (self.options.foam_lifetime_max - self.options.foam_lifetime_min)
+        self.state.positions = np.concatenate((self.state.positions, positions), axis=0)
+        self.state.velocities = np.concatenate((self.state.velocities, velocities), axis=0)
+        self.state.kinds = np.concatenate((self.state.kinds, np.ones(positions.shape[0], dtype=np.uint8)), axis=0)
+        self.state.lifetime = np.concatenate((self.state.lifetime, lifetime.astype(np.float32)), axis=0)
+        self.state.age = np.concatenate((self.state.age, np.zeros(positions.shape[0], dtype=np.float32)), axis=0)
+
+    def _classify(self, tree: cKDTree, fluid_positions: np.ndarray) -> None:
+        if self.state.positions.shape[0] == 0:
+            return
+        _, indices = tree.query(
+            self.state.positions,
+            k=min(self.options.whitewater_neighbors, fluid_positions.shape[0]),
+            distance_upper_bound=self.config.support_radius,
+            workers=-1,
+        )
+        if indices.ndim == 1:
+            indices = indices[:, None]
+        counts = np.sum(indices < fluid_positions.shape[0], axis=1)
+        kinds = np.full(counts.shape[0], 1, dtype=np.uint8)
+        kinds[counts < self.options.spray_neighbors_max] = 0
+        kinds[counts > self.options.bubble_neighbors_min] = 2
+        self.state.kinds = kinds
+
+    def _prune(self) -> None:
+        if self.state.positions.shape[0] == 0:
+            return
+        domain_min = self.config.domain_min - 0.15
+        domain_max = self.config.domain_max + 0.15
+        inside = np.all((self.state.positions >= domain_min) & (self.state.positions <= domain_max), axis=1)
+        alive = ((self.state.kinds != 1) | (self.state.lifetime > 0.0)) & (self.state.age <= self.options.max_age)
+        keep = inside & alive & np.isfinite(self.state.positions).all(axis=1)
+        if self.state.positions.shape[0] > self.options.max_particles:
+            age_order = np.argsort(self.state.age)
+            cap = np.zeros(self.state.positions.shape[0], dtype=bool)
+            cap[age_order[: self.options.max_particles]] = True
+            keep &= cap
+        indices = np.nonzero(keep)[0]
+        self.state.positions = self.state.positions[indices]
+        self.state.velocities = self.state.velocities[indices]
+        self.state.kinds = self.state.kinds[indices]
+        self.state.lifetime = self.state.lifetime[indices]
+        self.state.age = self.state.age[indices]
