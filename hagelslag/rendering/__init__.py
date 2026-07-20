@@ -8,7 +8,9 @@ _DATASET_EXPORTS = {
     "FluidConfig",
     "FluidFrame",
     "load_frame_by_step",
+    "load_frame_path",
     "load_frames",
+    "load_frames_from_paths",
     "load_frames_until_step",
 }
 _DIFFUSE_EXPORTS = {

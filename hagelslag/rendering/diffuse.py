@@ -66,7 +66,7 @@ class DiffuseOptions:
     whitewater_neighbors: int = 32
     whitewater_chunk_size: int = 32768
     surface_neighbors_max: int = 20
-    whitewater_seed_rate: float = 12.0
+    whitewater_seed_rate: float = 300.0
 
 
 @dataclass(slots=True)
@@ -363,23 +363,26 @@ def classify_whitewater_fast(frame: FluidFrame, config: FluidConfig) -> tuple[np
     densities = frame.densities.astype(np.float32, copy=False)
     if positions.shape[0] == 0:
         return positions, DiffuseState()
-    h = config.support_radius
     tree = cKDTree(positions)
-    counts = tree.query_ball_point(positions, r=1.5 * h, workers=-1, return_length=True).astype(np.float32)
-    support_ref = max(float(np.quantile(counts, 0.80)), 1.0)
-    support_deficit = np.clip((support_ref - counts) / support_ref, 0.0, 1.0)
-    density_ratio = densities / max(config.density0, 1.0e-6)
-    density_deficit = np.clip(1.0 - density_ratio, 0.0, 1.0)
     k = min(12, positions.shape[0])
+    h = config.support_radius
     if k > 1:
-        _, nn_idx = tree.query(positions, k=k, workers=-1)
+        distances, nn_idx = tree.query(positions, k=k, workers=-1)
         if nn_idx.ndim == 1:
+            distances = distances[:, None]
             nn_idx = nn_idx[:, None]
-        neighbor_idx = nn_idx[:, 1:] if nn_idx.shape[1] > 1 else nn_idx
+        neighbor_idx = nn_idx[:, 1:]
         neighbor_mean_vel = velocities[neighbor_idx].mean(axis=1)
         velocity_mismatch = np.linalg.norm(velocities - neighbor_mean_vel, axis=1)
+        local_span = distances[:, -1]
+        dense_span = float(np.quantile(local_span, 0.80))
+        exposed_span = max(float(np.quantile(local_span, 0.99)), dense_span + 1.0e-6)
+        support_deficit = np.clip((local_span - dense_span) / (exposed_span - dense_span), 0.0, 1.0)
     else:
         velocity_mismatch = np.linalg.norm(velocities, axis=1)
+        support_deficit = np.ones(positions.shape[0], dtype=np.float32)
+    density_ratio = densities / max(config.density0, 1.0e-6)
+    density_deficit = np.clip(1.0 - density_ratio, 0.0, 1.0)
     speed = np.linalg.norm(velocities, axis=1)
     vaxis = vertical_axis_from_gravity(config.gravity)
     upward_speed = np.maximum(velocities[:, vaxis], 0.0)
@@ -392,8 +395,20 @@ def classify_whitewater_fast(frame: FluidFrame, config: FluidConfig) -> tuple[np
     surface_level = float(np.quantile(heights, 0.88))
     height_score = np.clip((heights - surface_level + 0.15 * h) / (0.35 * h), 0.0, 1.0)
     spray_mask = (0.45 * exposure + 0.30 * mismatch_score + 0.25 * upward_score > 0.55) & ((upward_score > 0.10) | (height_score > 0.25))
-    foam_mask = (~spray_mask) & (0.65 * exposure + 0.35 * mismatch_score > 0.42) & (mismatch_score > 0.08)
-    bubble_mask = (~spray_mask) & (~foam_mask) & (counts > np.quantile(counts, 0.965)) & (speed < np.quantile(speed, 0.45))
+    foam_mask = (
+        (~spray_mask)
+        & (exposure > 0.18)
+        & (0.65 * exposure + 0.35 * mismatch_score > 0.42)
+        & (mismatch_score > 0.08)
+    )
+    bubble_mask = (
+        (~spray_mask)
+        & (~foam_mask)
+        & (exposure > 0.22)
+        & (density_deficit > 0.02)
+        & (mismatch_score > 0.12)
+        & (speed < np.quantile(speed, 0.60))
+    )
     diffuse_positions = np.concatenate((positions[spray_mask], positions[foam_mask], positions[bubble_mask]), axis=0)
     diffuse_velocities = np.concatenate((velocities[spray_mask], velocities[foam_mask], velocities[bubble_mask]), axis=0)
     diffuse_kinds = np.concatenate(
@@ -411,13 +426,14 @@ def classify_whitewater_fast(frame: FluidFrame, config: FluidConfig) -> tuple[np
         lifetime=np.zeros(diffuse_positions.shape[0], dtype=np.float32),
         age=np.zeros(diffuse_positions.shape[0], dtype=np.float32),
     )
-    return positions[~spray_mask].astype(np.float32, copy=False), state
+    return positions, state
 
 
 @dataclass(slots=True)
 class WhitewaterPotentials:
     trapped_air: np.ndarray
     wave_crest: np.ndarray
+    vorticity: np.ndarray
     kinetic_energy: np.ndarray
     neighbor_count: np.ndarray
     normals: np.ndarray
@@ -439,7 +455,7 @@ class SPlisWhitewaterSimulator:
         self.rng = np.random.default_rng(options.seed)
         self.state = DiffuseState()
         self._potentials: dict[int, WhitewaterPotentials] = {}
-        self._limits: tuple[float, float, float] | None = None
+        self._limits: tuple[float, float, float, float] | None = None
 
     def prepare(self, frames: list[FluidFrame]) -> None:
         if not frames:
@@ -452,6 +468,7 @@ class SPlisWhitewaterSimulator:
                 (
                     float(np.max(potentials.trapped_air, initial=0.0)),
                     float(np.max(potentials.wave_crest, initial=0.0)),
+                    float(np.max(potentials.vorticity, initial=0.0)),
                     float(np.max(potentials.kinetic_energy, initial=0.0)),
                 )
             )
@@ -466,6 +483,7 @@ class SPlisWhitewaterSimulator:
             self._limits = (
                 max(float(np.max(potentials.trapped_air, initial=0.0)), 1.0e-6),
                 max(float(np.max(potentials.wave_crest, initial=0.0)), 1.0e-6),
+                max(float(np.max(potentials.vorticity, initial=0.0)), 1.0e-6),
                 max(float(np.max(potentials.kinetic_energy, initial=0.0)), 1.0e-6),
             )
         tree = cKDTree(frame.positions)
@@ -481,7 +499,14 @@ class SPlisWhitewaterSimulator:
         n = positions.shape[0]
         if n == 0:
             empty = np.empty((0,), dtype=np.float32)
-            return WhitewaterPotentials(empty, empty, empty, np.empty((0,), dtype=np.int16), np.empty((0, 3), dtype=np.float32))
+            return WhitewaterPotentials(
+                empty,
+                empty,
+                empty,
+                empty,
+                np.empty((0,), dtype=np.int16),
+                np.empty((0, 3), dtype=np.float32),
+            )
         tree = cKDTree(positions)
         h = float(self.config.support_radius)
         neighbor_count = np.zeros(n, dtype=np.int16)
@@ -505,6 +530,7 @@ class SPlisWhitewaterSimulator:
 
         trapped_air = np.zeros(n, dtype=np.float32)
         wave_crest = np.zeros(n, dtype=np.float32)
+        vorticity = np.zeros(n, dtype=np.float32)
         for start, stop, distances, indices in self._neighbor_chunks(tree, positions, h):
             valid = (indices < n) & (distances > 1.0e-7)
             safe_indices = np.minimum(indices, n - 1)
@@ -529,9 +555,19 @@ class SPlisWhitewaterSimulator:
             convex = np.sum(direction * normal_i[:, None, :], axis=2) > 0.0
             curvature = (1.0 - np.sum(normal_i[:, None, :] * normal_j, axis=2)) * weight * convex
             wave_crest[start:stop] = np.where(crest_active, np.sum(curvature, axis=1, dtype=np.float32), 0.0)
+            angular = np.cross(disp, dv) * np.divide(
+                1.0,
+                np.maximum(distances[..., None] ** 2, 1.0e-8),
+            )
+            angular *= weight[..., None]
+            weight_sum = np.sum(weight, axis=1)
+            vorticity[start:stop] = np.divide(
+                np.linalg.norm(np.sum(angular, axis=1), axis=1),
+                np.maximum(weight_sum, 1.0e-6),
+            ).astype(np.float32)
 
         kinetic = (0.5 * np.einsum("ij,ij->i", velocities, velocities)).astype(np.float32)
-        return WhitewaterPotentials(trapped_air, wave_crest, kinetic, neighbor_count, normals)
+        return WhitewaterPotentials(trapped_air, wave_crest, vorticity, kinetic, neighbor_count, normals)
 
     def _neighbor_chunks(self, tree: cKDTree, positions: np.ndarray, radius: float):
         n = positions.shape[0]
@@ -586,11 +622,12 @@ class SPlisWhitewaterSimulator:
 
     def _spawn(self, frame: FluidFrame, potentials: WhitewaterPotentials) -> None:
         assert self._limits is not None
-        trapped_limit, crest_limit, energy_limit = self._limits
+        trapped_limit, crest_limit, vorticity_limit, energy_limit = self._limits
         ita = np.clip(potentials.trapped_air / trapped_limit, 0.0, 1.0)
         iwc = np.clip(potentials.wave_crest / crest_limit, 0.0, 1.0)
+        ivo = np.clip(potentials.vorticity / vorticity_limit, 0.0, 1.0)
         ike = np.clip(potentials.kinetic_energy / energy_limit, 0.0, 1.0)
-        source = ike * (0.48 * ita + 0.52 * iwc)
+        source = ike * (0.36 * ita + 0.34 * iwc + 0.30 * ivo)
         eligible = potentials.neighbor_count >= 15
         expected = self.options.whitewater_seed_rate * source * self.options.frame_dt
         counts = np.floor(expected).astype(np.int32)
