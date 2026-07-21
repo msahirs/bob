@@ -24,6 +24,15 @@ from scipy.ndimage import gaussian_filter
 _PLOTOPTIX_WORKER_ENV = "PLOTOPTIX_INTERNAL_WORKER"
 _PLOTOPTIX_SUCCESS_MARKER_ENV = "PLOTOPTIX_SUCCESS_MARKER"
 
+# Keep the ray-traced renderer on the same visual palette as render_vispy.py.
+# PlotOptiX applies these RGB values as primitive colours, while each material
+# below supplies the physical response appropriate to that particle type.
+VISPY_WATER_SHALLOW = (0.72, 0.85, 0.95)
+VISPY_WATER_DEEP = (0.34, 0.56, 0.72)
+VISPY_SPRAY = (0.98, 0.99, 1.00)
+VISPY_FOAM = (0.95, 0.97, 0.99)
+VISPY_BUBBLES = (0.80, 0.88, 0.95)
+
 
 @dataclass(slots=True)
 class PlotOptiXRenderOptions:
@@ -32,27 +41,27 @@ class PlotOptiXRenderOptions:
     fps: int = 30
     stride: int = 1
     max_frames: int = 0
-    accum_frames: int = 12
+    accum_frames: int = 16
     use_denoiser: bool = True
     # This grid resolves the simulation particle spacing. Keep it as the
     # production default; use --surface-dims only for an explicitly requested
     # diagnostic override.
     surface_dims: tuple[int, int, int] = (280, 160, 160)
-    surface_splat_scale: float = 1.48
-    surface_sigma: float = 1.7
+    surface_splat_scale: float = 1.2
+    surface_sigma: float = 1.4
     surface_iso_ratio: float = 0.22
     surface_iso_floor: float = 0.03
     surface_iso_peak_blend: float = 0.16
-    field_diffusion_iterations: int = 0
+    field_diffusion_iterations: int = 1
     field_diffusion_factor: float = 0.16
     field_diffusion_threshold: float = 1.4
-    laplacian_iterations: int = 1
-    laplacian_relaxation: float = 0.15
+    laplacian_iterations: int = 12
+    laplacian_relaxation: float = 0.2
     decimate_reduction: float = 0.00
-    water_attenuation: tuple[float, float, float] = (0.60, 0.78, 1.0)
-    spray_radius_scale: float = 1.0
-    foam_radius_scale: float = 1.0
-    bubble_radius_scale: float = 1.0
+    water_attenuation: tuple[float, float, float] = VISPY_WATER_SHALLOW
+    spray_radius_scale: float = 0.38
+    foam_radius_scale: float = 0.32
+    bubble_radius_scale: float = 0.24
 
 
 @dataclass(slots=True)
@@ -216,19 +225,23 @@ def make_environment_map(width: int = 512, height: int = 256) -> np.ndarray:
     return rgba
 
 
+def make_foam_sprite(size: int = 32) -> np.ndarray:
+    """Soft alpha mask for flat foam-film particles."""
+    coord = (np.arange(size, dtype=np.float32) + 0.5) / size * 2.0 - 1.0
+    x, y = np.meshgrid(coord, coord)
+    coverage = np.clip(1.0 - x * x - y * y, 0.0, 1.0) ** 1.7
+    sprite = np.ones((size, size, 4), dtype=np.float32)
+    sprite[..., 3] = 0.22 * coverage
+    return sprite
+
+
 def make_domain_box_graph(domain_min: np.ndarray, domain_max: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     x0, y0, z0 = (float(v) for v in domain_min)
     x1, y1, z1 = (float(v) for v in domain_max)
     vertices = np.asarray(
         [
-            [x0, y0, z0],
-            [x1, y0, z0],
-            [x1, y1, z0],
-            [x0, y1, z0],
-            [x0, y0, z1],
-            [x1, y0, z1],
-            [x1, y1, z1],
-            [x0, y1, z1],
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
         ],
         dtype=np.float32,
     )
@@ -319,26 +332,8 @@ class DensitySurfaceExtractor:
         self.clean = vtk.vtkCleanPolyData()
         self.clean.SetInputConnection(self.triangles.GetOutputPort())
 
-        if clip_to_domain:
-            self.domain_clip = vtk.vtkBox()
-            self.domain_clip.SetBounds(
-                float(config.domain_min[0]), float(config.domain_max[0]),
-                float(config.domain_min[1]), float(config.domain_max[1]),
-                float(config.domain_min[2]), float(config.domain_max[2]),
-            )
-            self.clip_surface = vtk.vtkClipPolyData()
-            self.clip_surface.SetInputConnection(self.clean.GetOutputPort())
-            self.clip_surface.SetClipFunction(self.domain_clip)
-            self.clip_surface.SetValue(0.0)
-            self.clip_surface.InsideOutOn()
-            clipped_output = self.clip_surface.GetOutputPort()
-        else:
-            self.domain_clip = None
-            self.clip_surface = None
-            clipped_output = self.clean.GetOutputPort()
-
         self.laplacian = vtk.vtkSmoothPolyDataFilter()
-        self.laplacian.SetInputConnection(clipped_output)
+        self.laplacian.SetInputConnection(self.clean.GetOutputPort())
         self.laplacian.SetNumberOfIterations(options.laplacian_iterations)
         self.laplacian.SetRelaxationFactor(options.laplacian_relaxation)
         self.laplacian.SetConvergence(0.0)
@@ -346,6 +341,33 @@ class DensitySurfaceExtractor:
         self.laplacian.FeatureEdgeSmoothingOff()
 
         mesh_output = self.laplacian.GetOutputPort()
+        if clip_to_domain:
+            # Clip after smoothing: smoothing a closed cap bends its large
+            # boundary triangles, which produces visibly incorrect refraction
+            # through the bottom and side walls of the fluid volume.
+            self.domain_clip = vtk.vtkPlaneCollection()
+            for axis in range(3):
+                for coordinate, direction in (
+                    (float(config.domain_min[axis]), 1.0),
+                    (float(config.domain_max[axis]), -1.0),
+                ):
+                    plane = vtk.vtkPlane()
+                    origin = [0.0, 0.0, 0.0]
+                    normal = [0.0, 0.0, 0.0]
+                    origin[axis] = coordinate
+                    normal[axis] = direction
+                    plane.SetOrigin(origin)
+                    plane.SetNormal(normal)
+                    self.domain_clip.AddItem(plane)
+            self.clip_surface = vtk.vtkClipClosedSurface()
+            self.clip_surface.SetInputConnection(mesh_output)
+            self.clip_surface.SetClippingPlanes(self.domain_clip)
+            self.clip_surface.GenerateFacesOn()
+            mesh_output = self.clip_surface.GetOutputPort()
+        else:
+            self.domain_clip = None
+            self.clip_surface = None
+
         if options.decimate_reduction > 0.0:
             self.decimate = vtk.vtkQuadricDecimation()
             self.decimate.SetInputConnection(mesh_output)
@@ -462,7 +484,7 @@ class PlotOptiXRenderer:
         rt.set_param(
             min_accumulation_step=self.options.accum_frames,
             max_accumulation_frames=self.options.accum_frames,
-            light_shading="Soft",
+            light_shading="Hard",
         )
         rt.set_uint("path_seg_range", 8, 16)
         rt.set_float("tonemap_exposure", 1.10)
@@ -480,40 +502,46 @@ class PlotOptiXRenderer:
         rt.set_background_mode("TextureEnvironment")
         rt.set_background(make_environment_map())
         rt.set_ambient([0.0, 0.0, 0.0])
+        rt.set_texture_2d("foam_sprite", make_foam_sprite())
 
         water = make_material(
             MaterialType.Transmissive,
-            color=[1.15, 1.85, 4.10, 1.0],
-            roughness=0.0012,
-            refraction_index=1.34,
-            albedo_color=[1.0, 1.0, 1.0],
-            subsurface_color=[1.0, 1.0, 1.0],
+            # For PlotOptiX glass, base colour is the per-channel attenuation
+            # length, rather than a display RGB value.  Values below one made
+            # the tank-sized volume absorb most light and look muddy.
+            color=[1.35, 2.35, 4.25, 1.0],
+            roughness=0.0025,
+            refraction_index=1.333,
+            albedo_color=[0.36, 0.49, 0.69],
+            subsurface_color=VISPY_WATER_DEEP,
             radiation_length=0.0,
             light_emission=0.0,
         )
         rt.setup_material("water", water)
         foam = make_material(
-            MaterialType.Diffuse,
-            color=[0.98, 0.98, 0.97, 1.0],
-            roughness=0.32,
-            albedo_color=[0.94, 0.94, 0.92],
+            MaterialType.TransparentDiffuse,
+            color=[1.0, 1.0, 1.0, 1.0],
+            color_tex="foam_sprite",
+            roughness=0.48,
+            albedo_color=[1.0, 1.0, 1.0],
             light_emission=0.0,
         )
         rt.setup_material("foam", foam)
         bubble = make_material(
             MaterialType.ThinWalled,
-            color=[0.72, 0.84, 0.92, 1.0],
-            roughness=0.06,
-            refraction_index=1.12,
-            albedo_color=[0.82, 0.90, 0.96],
+            color=[1.0, 1.0, 1.0, 0.14],
+            roughness=0.035,
+            refraction_index=1.05,
+            albedo_color=[0.90, 0.95, 1.0],
             light_emission=0.0,
         )
         rt.setup_material("bubble", bubble)
         spray = make_material(
-            MaterialType.Diffuse,
-            color=[0.94, 0.97, 1.0, 1.0],
-            roughness=0.24,
-            albedo_color=[0.92, 0.95, 1.0],
+            MaterialType.ThinWalled,
+            color=[1.0, 1.0, 1.0, 0.28],
+            roughness=0.025,
+            refraction_index=1.333,
+            albedo_color=[0.96, 0.98, 1.0],
             light_emission=0.0,
         )
         rt.setup_material("spray", spray)
@@ -525,7 +553,6 @@ class PlotOptiXRenderer:
             albedo_color=[1.0, 1.0, 1.0],
         )
         rt.setup_material("box_wire", box_wire)
-
         span = self.config.domain_max - self.config.domain_min
         floor_y = float(self.config.domain_min[1]) - 0.005 * float(span[1])
         wall_height = 2.35 * float(span[1])
@@ -626,7 +653,7 @@ class PlotOptiXRenderer:
                 np.asarray([[1.0e6, 1.0e6, 1.0e6]], dtype=np.float32),
                 np.asarray([self.config.particle_radius * radius_scale], dtype=np.float32),
                 np.asarray([base_color], dtype=np.float32),
-            )
+        )
         colors = np.broadcast_to(np.asarray(base_color, dtype=np.float32), points.shape).copy()
         return (
             np.ascontiguousarray(points.astype(np.float32, copy=False)),
@@ -659,21 +686,26 @@ class PlotOptiXRenderer:
             c=np.asarray(self.options.water_attenuation, dtype=np.float32),
         )
         self._set_or_create_diffuse(diffuse, create=False)
+        # Updating OptiX buffers does not itself invalidate a completed
+        # accumulation. Explicitly restart it so the completion callback and
+        # saved image always belong to this frame rather than the previous one.
+        self.rt.refresh_scene()
+        self._done.clear()
 
     def _set_or_create_diffuse(self, diffuse: DiffuseState, create: bool) -> None:
         spray, spray_radius, spray_color = self._particle_payload(
-            diffuse, 0, self.options.spray_radius_scale, (0.94, 0.97, 1.0)
+            diffuse, 0, self.options.spray_radius_scale, VISPY_SPRAY
         )
         foam, foam_radius, foam_color = self._particle_payload(
-            diffuse, 1, self.options.foam_radius_scale, (0.98, 0.98, 0.97)
+            diffuse, 1, self.options.foam_radius_scale, VISPY_FOAM
         )
         bubbles, bubble_radius, bubble_color = self._particle_payload(
-            diffuse, 2, self.options.bubble_radius_scale, (0.72, 0.84, 0.92)
+            diffuse, 2, self.options.bubble_radius_scale, VISPY_BUBBLES
         )
 
         if create:
             self.rt.set_data("spray", pos=spray, r=spray_radius, geom="ParticleSetConstSize", c=spray_color, mat="spray")
-            self.rt.set_data("foam", pos=foam, r=foam_radius, geom="ParticleSetConstSize", c=foam_color, mat="foam")
+            self.rt.set_data("foam", pos=foam, r=foam_radius, geom="ParticleSetTextured", c=foam_color, mat="foam")
             self.rt.set_data("bubbles", pos=bubbles, r=bubble_radius, geom="ParticleSetConstSize", c=bubble_color, mat="bubble")
             return
 
@@ -733,7 +765,7 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Directory created by prepare_splishsplash_foam.py (default: <input-dir>/splishsplash_foam).",
     )
-    parser.add_argument("--spp", type=int, default=12, help="Accumulation frames per rendered frame.")
+    parser.add_argument("--spp", type=int, default=16, help="Accumulation frames per rendered frame.")
     parser.add_argument(
         "--preview-fast",
         action="store_true",
