@@ -53,6 +53,8 @@ class CameraState:
 class FluidConfig:
     domain_min: np.ndarray
     domain_max: np.ndarray
+    fluid_min: np.ndarray
+    fluid_max: np.ndarray
     gravity: np.ndarray
     dt: float
     particle_diameter: float
@@ -69,6 +71,8 @@ class FluidConfig:
         return cls(
             domain_min=np.asarray(data["domain_min"], dtype=np.float32),
             domain_max=np.asarray(data["domain_max"], dtype=np.float32),
+            fluid_min=np.asarray(data["fluid_min"], dtype=np.float32),
+            fluid_max=np.asarray(data["fluid_max"], dtype=np.float32),
             gravity=np.asarray(data["gravity"], dtype=np.float32),
             dt=float(data["dt"]),
             particle_diameter=float(data["particle_diameter"]),
