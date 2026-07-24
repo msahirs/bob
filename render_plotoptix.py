@@ -638,7 +638,7 @@ class PlotOptiXRenderer:
         rt.setup_material("box_wire", box_glass)
 
         span = self.config.domain_max - self.config.domain_min
-        floor_y = float(self.config.domain_min[1]) - 0.55 * float(span[1])
+        floor_y = float(self.config.domain_min[1]) - 0.15 * float(span[1])
         wall_height = 2.35 * float(span[1])
         x_pad = 1.55 * float(span[0])
         z_front_pad = 1.45 * float(span[2])
