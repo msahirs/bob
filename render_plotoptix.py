@@ -219,8 +219,8 @@ def make_environment_map(width: int = 512, height: int = 256) -> np.ndarray:
     u = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
     v = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
 
-    top = np.array([0.32, 0.34, 0.40], dtype=np.float32)
-    bottom = np.array([0.18, 0.20, 0.25], dtype=np.float32)
+    top = np.array([0.14, 0.15, 0.18], dtype=np.float32)
+    bottom = np.array([0.08, 0.085, 0.105], dtype=np.float32)
     env = bottom[None, None, :] * (1.0 - v[..., None]) + top[None, None, :] * v[..., None]
     env = np.repeat(env, width, axis=1)
 
@@ -546,9 +546,9 @@ class PlotOptiXRenderer:
             max_accumulation_frames=self.options.accum_frames,
             light_shading="Hard",
         )
-        rt.set_uint("path_seg_range", 14, 26)
-        rt.set_float("tonemap_exposure", 1.9)
-        rt.set_float("tonemap_gamma", 2.2)
+        rt.set_uint("path_seg_range", 18, 40)
+        rt.set_float("tonemap_exposure", 1.0)
+        rt.set_float("tonemap_gamma", 2.5)
         if self.options.use_denoiser:
             # Apply denoising only after the requested accumulation is complete;
             # filtering partial hard-light samples destroys focused caustic detail.
@@ -564,7 +564,7 @@ class PlotOptiXRenderer:
 
         rt.set_background_mode("TextureEnvironment")
         rt.set_background(make_environment_map())
-        rt.set_ambient([0.0, 0.0, 0.0])
+        rt.set_ambient([1.0, 1.0, 1.0], refresh=False)
         rt.set_texture_2d("foam_sprite", make_foam_sprite())
 
         # Real clear water is a dielectric that transmits almost everything and
@@ -583,27 +583,32 @@ class PlotOptiXRenderer:
         # solid blue plastic block instead of transmitting.
         water = make_material(
             MaterialType.Transmissive,
-            color=[1.0, 1.0, 1.0, 1.0],
-            roughness=0.00,
+            # Base colour is per-channel attenuation length (not display RGB):
+            # short red / long blue gives blue-green Beer-Lambert water that
+            # deepens with depth. A near-mirror interface (tiny roughness) keeps
+            # refracted rays coherent so they focus into the bright caustic
+            # filaments seen playing through the water body, rather than a wash.
+            color=[2.0, 4.0, 7.0, 1.0],
+            roughness=0.0005*0.2,
             refraction_index=1.333,
-            albedo_color=[1.0, 1.0, 1.0],
-            subsurface_color=[1.0, 1.0, 1.0],
+            albedo_color=[0.55, 0.70, 0.75],
+            subsurface_color=VISPY_WATER_DEEP,
             radiation_length=0.0,
             light_emission=0.0,
         )
         rt.setup_material("water", water)
         foam = make_material(
             MaterialType.TransparentDiffuse,
-            color=[1.0, 1.0, 1.0, 1.0],
+            color=[1.0, 1.0, 1.0, 0.8],
             color_tex="foam_sprite",
             roughness=0.48,
-            albedo_color=[1.0, 1.0, 1.0],
+            albedo_color=[0.8, 0.8, 0.8],
             light_emission=0.0,
         )
         rt.setup_material("foam", foam)
         bubble = make_material(
             MaterialType.ThinWalled,
-            color=[1.0, 1.0, 1.0, 0.14],
+            color=[1.0, 1.0, 1.0, 0.15],
             roughness=0.035,
             refraction_index=1.05,
             albedo_color=[0.90, 0.95, 1.0],
@@ -628,17 +633,17 @@ class PlotOptiXRenderer:
         box_glass = make_material(
             MaterialType.Transmissive,
             color=[1.0, 1.0, 1.0, 1.0],
-            roughness=0.05,
+            roughness=0.02,
             refraction_index=1.5,
             albedo_color=[1.0, 1.0, 1.0],
             subsurface_color=[1.0, 1.0, 1.0],
             radiation_length=0.0,
-            light_emission=0.3,
+            light_emission=0.4,
         )
         rt.setup_material("box_wire", box_glass)
 
         span = self.config.domain_max - self.config.domain_min
-        floor_y = float(self.config.domain_min[1]) - 0.15 * float(span[1])
+        floor_y = float(self.config.domain_min[1]) - 0.1 * float(span[1])
         wall_height = 2.35 * float(span[1])
         x_pad = 1.55 * float(span[0])
         z_front_pad = 1.45 * float(span[2])
@@ -650,7 +655,7 @@ class PlotOptiXRenderer:
         ]
         floor_u = [float(span[0] + 2.0 * x_pad), 0.0, 0.0]
         floor_v = [0.0, 0.0, float(span[2] + z_front_pad + z_back_pad)]
-        rt.set_data("floor", geom="Parallelograms", pos=[floor_pos], u=floor_u, v=floor_v, c=[0.22, 0.24, 0.29])
+        rt.set_data("floor", geom="Parallelograms", pos=[floor_pos], u=floor_u, v=floor_v, c=[0.09, 0.10, 0.13])
 
         back_wall_pos = [
             float(self.config.domain_min[0] - x_pad),
@@ -675,46 +680,23 @@ class PlotOptiXRenderer:
         # read as glass rather than near-invisible threads. The large per-channel
         # `c=` values are attenuation lengths (as for the water): nearly clear
         # with a faint cool tint over the rod thickness.
-        box_radius = np.asarray([0.0050 * float(np.max(span))], dtype=np.float32)
+        box_radius = np.asarray([0.0075 * float(np.max(span))], dtype=np.float32)
         rt.set_graph("domain_box", pos=box_vertices, edges=box_edges, r=box_radius, c=[6.0, 8.0, 11.0], mat="box_wire")
 
+        # Single light. Starting the lighting from scratch: one spherical key
+        # placed high and overhead the tank centre. Moderate radius and intensity
+        # as a neutral baseline to tune from before any fill/rim is added back.
         rt.setup_light(
             "key",
-            light_type="Parallelogram",
+            light_type="Spherical",
             pos=[
-                float(self.config.domain_min[0] + 0.66 * span[0]),
-                float(self.config.domain_max[1] + 0.36 * span[1]),
-                float(self.config.domain_max[2] + 0.10 * span[2]),
+                float(self.config.domain_min[0] + 0.6 * span[0]),
+                float(self.config.domain_max[1] - 0.85 * span[1]),
+                float(self.config.domain_min[2] + 0.4 * span[2]),
             ],
-            u=[float(0.10 * span[0]), 0.0, 0.0],
-            v=[0.0, 0.0, float(0.10 * span[2])],
-            color=[35.0, 34.0, 33.0],
-            in_geometry=False,
-        )
-        rt.setup_light(
-            "fill",
-            light_type="Parallelogram",
-            pos=[
-                float(self.config.domain_max[0] + 0.50 * span[0]),
-                float(self.config.domain_max[1] + 0.25 * span[1]),
-                float(self.config.domain_min[2] + 0.86 * span[2]),
-            ],
-            u=[0.0, float(-0.85 * span[1]), 0.0],
-            v=[0.0, 0.0, float(-0.80 * span[2])],
-            color=[0.80, 0.88, 1.05],
-            in_geometry=False,
-        )
-        rt.setup_light(
-            "rim",
-            light_type="Parallelogram",
-            pos=[
-                float(self.config.domain_min[0] - 0.18 * span[0]),
-                float(self.config.domain_max[1] + 0.40 * span[1]),
-                float(self.config.domain_min[2] - 0.20 * span[2]),
-            ],
-            u=[float(0.55 * span[0]), 0.0, 0.0],
-            v=[0.0, float(-0.55 * span[1]), 0.0],
-            color=[0.22, 0.26, 0.34],
+            radius=float(0.05 * span[0]),
+            # color=[600.0, 600.0, 600.0],
+            color=500.0,
             in_geometry=False,
         )
 
