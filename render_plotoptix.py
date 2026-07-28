@@ -9,7 +9,9 @@ representation that gives coherent refraction instead of a cloud of beads.
 """
 
 import argparse
+import copy
 import json
+import math
 import os
 import subprocess
 import sys
@@ -30,8 +32,8 @@ _PLOTOPTIX_SUCCESS_MARKER_ENV = "PLOTOPTIX_SUCCESS_MARKER"
 VISPY_WATER_SHALLOW = (0.72, 0.85, 0.95)
 VISPY_WATER_DEEP = (0.34, 0.56, 0.72)
 
-VISPY_SPRAY = (0.98, 0.99, 1.00)
-VISPY_FOAM = (0.95, 0.97, 0.99)
+VISPY_SPRAY = (1.00, 1.00, 1.00)
+VISPY_FOAM = (1.00, 1.00, 1.00)
 VISPY_BUBBLES = (0.80, 0.88, 0.95)
 
 
@@ -47,6 +49,10 @@ class PlotOptiXRenderOptions:
     # GPU driver watchdog on heavy frames; the accumulated result is identical.
     accum_step: int = 10
     use_denoiser: bool = True
+    # 0 means denoiser-only output. Retaining even a small fraction of the raw
+    # HDR buffer leaves the isolated high-energy samples (fireflies) visible.
+    denoiser_blend: float = 0.0
+    path_segment_range: tuple[int, int] = (18, 40)
     # This grid resolves the simulation particle spacing. Keep it as the
     # production default; use --surface-dims only for an explicitly requested
     # diagnostic override.
@@ -219,8 +225,8 @@ def make_environment_map(width: int = 512, height: int = 256) -> np.ndarray:
     u = np.linspace(0.0, 1.0, width, dtype=np.float32)[None, :]
     v = np.linspace(0.0, 1.0, height, dtype=np.float32)[:, None]
 
-    top = np.array([0.14, 0.15, 0.18], dtype=np.float32)
-    bottom = np.array([0.08, 0.085, 0.105], dtype=np.float32)
+    top = np.array([0.32, 0.34, 0.40], dtype=np.float32)
+    bottom = np.array([0.18, 0.20, 0.25], dtype=np.float32)
     env = bottom[None, None, :] * (1.0 - v[..., None]) + top[None, None, :] * v[..., None]
     env = np.repeat(env, width, axis=1)
 
@@ -245,7 +251,7 @@ def make_foam_sprite(size: int = 32) -> np.ndarray:
     x, y = np.meshgrid(coord, coord)
     coverage = np.clip(1.0 - x * x - y * y, 0.0, 1.0) ** 1.7
     sprite = np.ones((size, size, 4), dtype=np.float32)
-    sprite[..., 3] = 0.22 * coverage
+    sprite[..., 3] = 0.28 * coverage
     return sprite
 
 
@@ -529,8 +535,8 @@ class PlotOptiXRenderer:
         self._accum_done.set()
 
     def _configure_scene(self, camera: CameraState) -> None:
-        from plotoptix.enums import MaterialType
-        from plotoptix.materials import make_material
+        from plotoptix.enums import DenoiserKind, MaterialType
+        from plotoptix.materials import m_clear_glass, make_material
 
         rt = self.rt
         # Split the accumulation into several launches instead of running all
@@ -546,64 +552,48 @@ class PlotOptiXRenderer:
             max_accumulation_frames=self.options.accum_frames,
             light_shading="Hard",
         )
-        rt.set_uint("path_seg_range", 18, 40)
-        rt.set_float("tonemap_exposure", 1.0)
-        rt.set_float("tonemap_gamma", 2.5)
+        rt.set_uint("path_seg_range", *self.options.path_segment_range)
+        rt.set_float("tonemap_exposure", 1.70)
+        rt.set_float("tonemap_gamma", 2.2)
         if self.options.use_denoiser:
-            # Apply denoising only after the requested accumulation is complete;
-            # filtering partial hard-light samples destroys focused caustic detail.
-            rt.set_uint("denoiser_start", self.options.accum_frames)
-            rt.set_float("denoiser_blend", 0.01)
-            try:
-                rt.add_postproc("Denoiser")
-            except Exception:
-                rt.add_postproc("Gamma")
+            # Start denoising in the final fifth of the accumulation. This lets
+            # OIDN stabilize the last passes while preserving the caustics that
+            # form during the bulk of the render (64 for an 80-spp frame).
+            denoiser_start = max(1, math.ceil(0.8 * self.options.accum_frames))
+            rt.set_uint("denoiser_start", denoiser_start)
+            rt.set_float("denoiser_blend", self.options.denoiser_blend)
+            # The local glass examples do not feed surface normals to the
+            # denoiser. On a refractive interface those guides describe the
+            # first visible hit, not the transported light pattern, and flatten
+            # the very reflections/refractions we need to preserve.
+            rt.set_int("denoiser_kind", DenoiserKind.Rgb.value)
+            # OIDN's offline HDR model is more robust than the interactive
+            # denoiser for sparse high-energy caustic samples.
+            rt.add_postproc("OIDenoiserHDR")
         else:
-            # PlotOptiX denoiser aborts on shutdown in the current environment.
             rt.add_postproc("Gamma")
 
         rt.set_background_mode("TextureEnvironment")
         rt.set_background(make_environment_map())
-        rt.set_ambient([1.0, 1.0, 1.0], refresh=False)
+        # Keep ambient disabled, as in the reference glass examples, so the
+        # explicit area lights retain contrast and directionality.
+        rt.set_ambient([0.0, 0.0, 0.0], refresh=False)
         rt.set_texture_2d("foam_sprite", make_foam_sprite())
 
-        # Real clear water is a dielectric that transmits almost everything and
-        # only tints light by Beer-Lambert absorption over the path length. This
-        # follows PlotOptiX's own colored-glass recipe (examples/1_basics/
-        # 4_materials_and_glass_colors): use the clear-glass shader (white
-        # surface albedo + white subsurface, so no diffuse plastic look and a
-        # clean Fresnel interface) and carry the COLOR entirely through the mesh
-        # per-vertex `c=`, which the glass shader reads as a per-channel
-        # ATTENUATION LENGTH. Large values are transparent; short values absorb
-        # that channel. WATER_ATTENUATION below gives a short red / long blue
-        # length, i.e. blue-green Beer-Lambert water that deepens with depth.
-        # A mirror-smooth interface (roughness 0) keeps refracted rays coherent
-        # so they focus into caustics rather than a soft glow. The previous
-        # setup put the tint in surface/subsurface albedo, which scattered like a
-        # solid blue plastic block instead of transmitting.
-        water = make_material(
-            MaterialType.Transmissive,
-            # Base colour is per-channel attenuation length (not display RGB):
-            # short red / long blue gives blue-green Beer-Lambert water that
-            # deepens with depth. A near-mirror interface (tiny roughness) keeps
-            # refracted rays coherent so they focus into the bright caustic
-            # filaments seen playing through the water body, rather than a wash.
-            color=[2.0, 4.0, 7.0, 1.0],
-            roughness=0.0005*0.2,
-            refraction_index=1.333,
-            albedo_color=[0.55, 0.70, 0.75],
-            subsurface_color=VISPY_WATER_DEEP,
-            radiation_length=0.0,
-            light_emission=0.0,
-        )
+        # Follow the local PlotOptiX glass examples: start from the predefined
+        # clear-glass shader, change only water's IOR, and carry the Beer-Lambert
+        # tint in the mesh primitive color. The short RGB attenuation lengths are
+        # retained from plotoptix_lighting_nice to preserve its blue water look.
+        water = copy.deepcopy(m_clear_glass)
+        water["VarFloat3"]["refraction_index"] = [1.333, 1.333, 1.333]
         rt.setup_material("water", water)
         foam = make_material(
             MaterialType.TransparentDiffuse,
             color=[1.0, 1.0, 1.0, 0.8],
             color_tex="foam_sprite",
             roughness=0.48,
-            albedo_color=[0.8, 0.8, 0.8],
-            light_emission=0.0,
+            albedo_color=[1.0, 1.0, 1.0],
+            light_emission=0.05,
         )
         rt.setup_material("foam", foam)
         bubble = make_material(
@@ -620,8 +610,8 @@ class PlotOptiXRenderer:
             color=[1.0, 1.0, 1.0, 0.28],
             roughness=0.025,
             refraction_index=1.333,
-            albedo_color=[0.96, 0.98, 1.0],
-            light_emission=0.0,
+            albedo_color=[1.0, 1.0, 1.0],
+            light_emission=0.02,
         )
         rt.setup_material("spray", spray)
         # Frosted glass frame: the rods holding the tank are solid glass, but
@@ -655,7 +645,7 @@ class PlotOptiXRenderer:
         ]
         floor_u = [float(span[0] + 2.0 * x_pad), 0.0, 0.0]
         floor_v = [0.0, 0.0, float(span[2] + z_front_pad + z_back_pad)]
-        rt.set_data("floor", geom="Parallelograms", pos=[floor_pos], u=floor_u, v=floor_v, c=[0.09, 0.10, 0.13])
+        rt.set_data("floor", geom="Parallelograms", pos=[floor_pos], u=floor_u, v=floor_v, c=[0.22, 0.24, 0.29])
 
         back_wall_pos = [
             float(self.config.domain_min[0] - x_pad),
@@ -683,20 +673,46 @@ class PlotOptiXRenderer:
         box_radius = np.asarray([0.0075 * float(np.max(span))], dtype=np.float32)
         rt.set_graph("domain_box", pos=box_vertices, edges=box_edges, r=box_radius, c=[6.0, 8.0, 11.0], mat="box_wire")
 
-        # Single light. Starting the lighting from scratch: one spherical key
-        # placed high and overhead the tank centre. Moderate radius and intensity
-        # as a neutral baseline to tune from before any fill/rim is added back.
+        # Restore the external three-panel placement from plotoptix_lighting_nice.
+        # The overhead panel is smaller at equal total power, sharpening coherent
+        # water-light bands; denoising and noise-balanced sampling provide stability.
         rt.setup_light(
             "key",
-            light_type="Spherical",
+            light_type="Parallelogram",
             pos=[
-                float(self.config.domain_min[0] + 0.6 * span[0]),
-                float(self.config.domain_max[1] - 0.85 * span[1]),
-                float(self.config.domain_min[2] + 0.4 * span[2]),
+                float(self.config.domain_min[0] + 0.66 * span[0]),
+                float(self.config.domain_max[1] + 0.36 * span[1]),
+                float(self.config.domain_max[2] + 0.10 * span[2]),
             ],
-            radius=float(0.05 * span[0]),
-            # color=[600.0, 600.0, 600.0],
-            color=500.0,
+            u=[float(0.06 * span[0]), 0.0, 0.0],
+            v=[0.0, 0.0, float(0.06 * span[2])],
+            color=[98.0, 95.0, 92.0],
+            in_geometry=False,
+        )
+        rt.setup_light(
+            "fill",
+            light_type="Parallelogram",
+            pos=[
+                float(self.config.domain_max[0] + 0.50 * span[0]),
+                float(self.config.domain_max[1] + 0.25 * span[1]),
+                float(self.config.domain_min[2] + 0.86 * span[2]),
+            ],
+            u=[0.0, float(-0.85 * span[1]), 0.0],
+            v=[0.0, 0.0, float(-0.80 * span[2])],
+            color=[0.80, 0.88, 1.05],
+            in_geometry=False,
+        )
+        rt.setup_light(
+            "rim",
+            light_type="Parallelogram",
+            pos=[
+                float(self.config.domain_min[0] - 0.18 * span[0]),
+                float(self.config.domain_max[1] + 0.40 * span[1]),
+                float(self.config.domain_min[2] - 0.20 * span[2]),
+            ],
+            u=[float(0.55 * span[0]), 0.0, 0.0],
+            v=[0.0, float(-0.55 * span[1]), 0.0],
+            color=[0.22, 0.26, 0.34],
             in_geometry=False,
         )
 
@@ -706,6 +722,7 @@ class PlotOptiXRenderer:
             target=list(camera.focal_point),
             up=list(camera.view_up),
             fov=26.0,
+            work_distribution="AbsNoiseBalanced",
             make_current=True,
         )
 
