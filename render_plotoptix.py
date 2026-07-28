@@ -553,7 +553,7 @@ class PlotOptiXRenderer:
             light_shading="Hard",
         )
         rt.set_uint("path_seg_range", *self.options.path_segment_range)
-        rt.set_float("tonemap_exposure", 1.70)
+        rt.set_float("tonemap_exposure", 1.60)
         rt.set_float("tonemap_gamma", 2.2)
         if self.options.use_denoiser:
             # Start denoising in the final fifth of the accumulation. This lets
@@ -562,11 +562,11 @@ class PlotOptiXRenderer:
             denoiser_start = max(1, math.ceil(0.8 * self.options.accum_frames))
             rt.set_uint("denoiser_start", denoiser_start)
             rt.set_float("denoiser_blend", self.options.denoiser_blend)
-            # The local glass examples do not feed surface normals to the
-            # denoiser. On a refractive interface those guides describe the
-            # first visible hit, not the transported light pattern, and flatten
-            # the very reflections/refractions we need to preserve.
-            rt.set_int("denoiser_kind", DenoiserKind.Rgb.value)
+            # Albedo guidance lets OIDN reject isolated samples on the diffuse
+            # floor. Normals remain disabled: on a refractive interface they
+            # describe the first hit rather than the transported light pattern
+            # and flatten the water bands.
+            rt.set_int("denoiser_kind", DenoiserKind.RgbAlbedo.value)
             # OIDN's offline HDR model is more robust than the interactive
             # denoiser for sparse high-energy caustic samples.
             rt.add_postproc("OIDenoiserHDR")
@@ -674,8 +674,8 @@ class PlotOptiXRenderer:
         rt.set_graph("domain_box", pos=box_vertices, edges=box_edges, r=box_radius, c=[6.0, 8.0, 11.0], mat="box_wire")
 
         # Restore the external three-panel placement from plotoptix_lighting_nice.
-        # The overhead panel is smaller at equal total power, sharpening coherent
-        # water-light bands; denoising and noise-balanced sampling provide stability.
+        # The compact overhead panel sharpens coherent water-light bands;
+        # denoising and noise-balanced sampling provide stability.
         rt.setup_light(
             "key",
             light_type="Parallelogram",
@@ -686,7 +686,61 @@ class PlotOptiXRenderer:
             ],
             u=[float(0.06 * span[0]), 0.0, 0.0],
             v=[0.0, 0.0, float(0.06 * span[2])],
-            color=[98.0, 95.0, 92.0],
+            color=[44.0, 45.0, 48.0],
+            in_geometry=False,
+        )
+        # Two external, aimed parallelograms send narrow beams through only part
+        # of the water. Their targets are below the free surface, so they create
+        # transmitted caustic bands instead of adding broad frontal glare.
+        rt.setup_area_light(
+            "caustic_warm",
+            center=[
+                float(self.config.domain_min[0] - 0.20 * span[0]),
+                float(self.config.domain_max[1] + 0.55 * span[1]),
+                float(self.config.domain_max[2] + 0.65 * span[2]),
+            ],
+            target=[
+                float(self.config.domain_min[0] + 0.55 * span[0]),
+                float(self.config.domain_min[1] - 0.08 * span[1]),
+                float(self.config.domain_min[2] + 0.55 * span[2]),
+            ],
+            u=float(0.10 * np.max(span)),
+            v=float(0.035 * np.max(span)),
+            color=[190.0, 76.0, 16.0],
+            in_geometry=False,
+        )
+        rt.setup_area_light(
+            "caustic_cool",
+            center=[
+                float(self.config.domain_max[0] + 0.18 * span[0]),
+                float(self.config.domain_max[1] + 0.42 * span[1]),
+                float(self.config.domain_min[2] - 0.35 * span[2]),
+            ],
+            target=[
+                float(self.config.domain_min[0] + 0.72 * span[0]),
+                float(self.config.domain_min[1] + 0.02 * span[1]),
+                float(self.config.domain_min[2] + 0.48 * span[2]),
+            ],
+            u=float(0.08 * np.max(span)),
+            v=float(0.035 * np.max(span)),
+            color=[12.0, 32.0, 72.0],
+            in_geometry=False,
+        )
+        rt.setup_area_light(
+            "sunset_graze",
+            center=[
+                float(self.config.domain_min[0] - 0.42 * span[0]),
+                float(self.config.domain_max[1] + 0.28 * span[1]),
+                float(self.config.domain_max[2] + 0.45 * span[2]),
+            ],
+            target=[
+                float(self.config.domain_min[0] + 0.34 * span[0]),
+                float(self.config.domain_min[1] + 0.30 * span[1]),
+                float(self.config.domain_min[2] + 0.48 * span[2]),
+            ],
+            u=float(0.30 * np.max(span)),
+            v=float(0.20 * np.max(span)),
+            color=[10.0, 4.8, 1.8],
             in_geometry=False,
         )
         rt.setup_light(
