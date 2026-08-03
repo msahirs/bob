@@ -29,7 +29,7 @@ _PLOTOPTIX_SUCCESS_MARKER_ENV = "PLOTOPTIX_SUCCESS_MARKER"
 # Keep the ray-traced renderer on the same visual palette as render_vispy.py.
 # PlotOptiX applies these RGB values as primitive colours, while each material
 # below supplies the physical response appropriate to that particle type.
-VISPY_WATER_SHALLOW = (0.72, 0.85, 0.95)
+VISPY_WATER_SHALLOW = (0.64, 0.84, 1.02)
 VISPY_WATER_DEEP = (0.34, 0.56, 0.72)
 
 VISPY_SPRAY = (1.00, 1.00, 1.00)
@@ -536,7 +536,7 @@ class PlotOptiXRenderer:
 
     def _configure_scene(self, camera: CameraState) -> None:
         from plotoptix.enums import DenoiserKind, MaterialType
-        from plotoptix.materials import m_clear_glass, make_material
+        from plotoptix.materials import m_matt_glass, make_material
 
         rt = self.rt
         # Split the accumulation into several launches instead of running all
@@ -562,11 +562,9 @@ class PlotOptiXRenderer:
             denoiser_start = max(1, math.ceil(0.8 * self.options.accum_frames))
             rt.set_uint("denoiser_start", denoiser_start)
             rt.set_float("denoiser_blend", self.options.denoiser_blend)
-            # Albedo guidance lets OIDN reject isolated samples on the diffuse
-            # floor. Normals remain disabled: on a refractive interface they
-            # describe the first hit rather than the transported light pattern
-            # and flatten the water bands.
-            rt.set_int("denoiser_kind", DenoiserKind.RgbAlbedo.value)
+            # Albedo and normal guidance let OIDN reject isolated high-energy
+            # samples on the static diffuse floor at only 80 accumulated passes.
+            rt.set_int("denoiser_kind", DenoiserKind.RgbAlbedoNormal.value)
             # OIDN's offline HDR model is more robust than the interactive
             # denoiser for sparse high-energy caustic samples.
             rt.add_postproc("OIDenoiserHDR")
@@ -580,12 +578,16 @@ class PlotOptiXRenderer:
         rt.set_ambient([0.0, 0.0, 0.0], refresh=False)
         rt.set_texture_2d("foam_sprite", make_foam_sprite())
 
-        # Follow the local PlotOptiX glass examples: start from the predefined
-        # clear-glass shader, change only water's IOR, and carry the Beer-Lambert
-        # tint in the mesh primitive color. The short RGB attenuation lengths are
-        # retained from plotoptix_lighting_nice to preserve its blue water look.
-        water = copy.deepcopy(m_clear_glass)
+        # Use PlotOptiX's rough transmissive glass program so the requested
+        # roughness and volume scattering are active shader inputs. Primitive
+        # RGB remains the Beer-Lambert attenuation length used by this shader.
+        water = copy.deepcopy(m_matt_glass)
         water["VarFloat3"]["refraction_index"] = [1.333, 1.333, 1.333]
+        water["VarFloat"]["base_roughness"] = 0.00075
+        water["VarFloat"]["radiation_length"] = 1.5 * float(
+            np.max(self.config.domain_max - self.config.domain_min)
+        )
+        water["VarFloat3"]["subsurface_color"] = [0.72, 0.86, 1.0]
         rt.setup_material("water", water)
         foam = make_material(
             MaterialType.TransparentDiffuse,
