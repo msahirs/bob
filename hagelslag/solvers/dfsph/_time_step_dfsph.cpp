@@ -58,7 +58,8 @@ inline DfsphScratch& Scratch(int64_t n) {
 
 void ClearBodyReaction(const FluidModelView& fluid) {
   if (fluid.body_force == nullptr || fluid.body_torque == nullptr) return;
-  const int64_t count = fluid.boundary_body_count * fluid.force_thread_stride * 3;
+  const int64_t count =
+      fluid.boundary_body_count * fluid.force_thread_stride * fluid.force_slot_reals;
   std::fill(fluid.body_force, fluid.body_force + count, Real{0});
   std::fill(fluid.body_torque, fluid.body_torque + count, Real{0});
 }
@@ -86,7 +87,7 @@ void ComputeTrialBodyAcceleration(const FluidModelView& fluid, DfsphScratch& scr
     Real force[3] = {0, 0, 0};
     Real torque[3] = {0, 0, 0};
     for (int64_t t = 0; t < fluid.force_thread_stride; ++t) {
-      const int64_t base = 3 * (b * fluid.force_thread_stride + t);
+      const int64_t base = fluid.BodyForceBase(b, t);
       for (int c = 0; c < 3; ++c) {
         force[c] += fluid.body_force[base + c];
         torque[c] += fluid.body_torque[base + c];
@@ -160,7 +161,7 @@ void ComputePressureAccel(
               const Real rx = xj[0] - c[0];
               const Real ry = xj[1] - c[1];
               const Real rz = xj[2] - c[2];
-              const int64_t fbase = 3 * (body * fluid.force_thread_stride + tid);
+              const int64_t fbase = fluid.BodyForceBase(body, tid);
               fluid.body_force[fbase + 0] += fx;
               fluid.body_force[fbase + 1] += fy;
               fluid.body_force[fbase + 2] += fz;

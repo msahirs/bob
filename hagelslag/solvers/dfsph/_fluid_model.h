@@ -35,8 +35,14 @@ struct FluidModelView {
   // Fluid -> rigid reaction force accumulation (dynamic Bender bodies only).
   // When body_force/body_torque are non-null, ComputePressureAccel adds the
   // reaction -m_i*a at the boundary contact point into per-thread, per-body
-  // slots: index = (body * thread_stride + tid) * 3. body_position holds each
-  // body's centre of mass [boundary_body_count, 3] for the torque arm.
+  // slots. body_position holds each body's centre of mass
+  // [boundary_body_count, 3] for the torque arm.
+  //
+  // Each (body, thread) slot is padded out to force_slot_reals rather than
+  // packed at 3, so that two threads never share a cache line. Packed at 3 a
+  // float slot is 12 bytes, putting 5 threads on one 64-byte line, all doing
+  // read-modify-write inside the boundary loop -- the line then ping-pongs
+  // between cores on every contact.  Only the first 3 entries of a slot are used.
   Real* body_force = nullptr;
   Real* body_torque = nullptr;
   const Real* body_position = nullptr;
@@ -45,6 +51,12 @@ struct FluidModelView {
   const bool* body_dynamic = nullptr;
   const Real* body_angular_velocity = nullptr;
   int64_t force_thread_stride = 0;
+  int64_t force_slot_reals = 3;
+
+  // Element offset of the (body, thread) force/torque accumulator slot.
+  inline int64_t BodyForceBase(int64_t body, int64_t thread) const {
+    return (body * force_thread_stride + thread) * force_slot_reals;
+  }
 
   // Offset (in elements) of body b's boundary volume for fluid particle i.
   inline int64_t BoundaryVolumeIndex(int64_t b, int64_t i) const {

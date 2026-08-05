@@ -2,7 +2,8 @@
 
     python play_particles.py                          # outputs/dambreak_T2
     python play_particles.py outputs/dambreak_T2
-    python play_particles.py <dir> --stride 4 --fps 30
+    python play_particles.py <dir> --stride 4 --fps 30      # every 4th particle
+    python play_particles.py <dir> --frame-stride 10        # every 10th frame
 
 Drag the slider to scrub, or:
     space = play/pause,  left/right = step,  r = reset view,  q = quit
@@ -25,11 +26,18 @@ from vispy.color import get_colormap  # noqa: E402
 
 
 class Player(QtWidgets.QMainWindow):
-    def __init__(self, out: Path, stride: int, fps: int, vmax: float | None):
+    def __init__(self, out: Path, stride: int, fps: int, vmax: float | None,
+                 size_scale: float = 1.6, frame_stride: int = 1):
         super().__init__()
         self.paths = sorted(glob.glob(str(out / "snapshot_*.npz")))
         if not self.paths:
             raise SystemExit(f"no snapshot_*.npz in {out}")
+        # Temporal decimation, independent of the per-particle `stride`. A
+        # save-every-step run is thousands of frames; keeping them all makes the
+        # slider useless at one frame per pixel and stalls playback on IO.
+        self.n_available = len(self.paths)
+        self.frame_stride = max(1, frame_stride)
+        self.paths = self.paths[:: self.frame_stride]
         cfg_file = out / "config.json"
         cfg = json.loads(cfg_file.read_text()) if cfg_file.exists() else {}
         self.lo = np.asarray(cfg.get("domain_min", [0, 0, 0]), float)
@@ -37,6 +45,7 @@ class Player(QtWidgets.QMainWindow):
         self.diameter = float(cfg.get("particle_diameter", 0.01))
         self.stride = max(1, stride)
         self.vmax = vmax
+        self.size_scale = size_scale
         self.index = 0
         self.playing = True
         self.setWindowTitle(f"particles — {out.name}")
@@ -99,9 +108,11 @@ class Player(QtWidgets.QMainWindow):
         v = np.linalg.norm(s["velocities"][::self.stride], axis=1)
         top = self.vmax or max(float(np.percentile(v, 99)), 1e-3)
         self.pts.set_data(p, face_color=self.cmap.map(np.clip(v / top, 0, 1)),
-                          size=self.diameter, edge_width=0)
+                          size=self.diameter * self.size_scale, edge_width=0)
         self.label.setText(
-            f"frame {self.index + 1:>4}/{len(self.paths)}   t={float(s['time']):6.3f}s   "
+            f"frame {self.index + 1:>4}/{len(self.paths)}"
+            f"{f' (of {self.n_available} every {self.frame_stride})' if self.frame_stride > 1 else ''}"
+            f"   t={float(s['time']):6.3f}s   "
             f"N={len(p):,}   max|v|={v.max():.2f} m/s"
             f"{'' if self.playing else '   [paused]'}"
         )
@@ -141,13 +152,21 @@ class Player(QtWidgets.QMainWindow):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("output_dir", nargs="?", default="outputs/dambreak_T2")
-    ap.add_argument("--stride", type=int, default=1, help="draw every Nth particle")
+    ap.add_argument("--stride", type=int, default=1,
+                    help="spatial: draw every Nth particle within a frame")
+    ap.add_argument("--frame-stride", type=int, default=1,
+                    help="temporal: load every Nth snapshot (skips frames)")
     ap.add_argument("--fps", type=int, default=4)
     ap.add_argument("--vmax", type=float, default=None, help="speed for the top colour")
+    ap.add_argument("--size-scale", type=float, default=1.6,
+                    help="sphere diameter as a multiple of the true particle "
+                         "diameter (1.0 = physically exact, but leaves visible "
+                         "gaps because only the packed core is opaque)")
     a = ap.parse_args()
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
-    w = Player(Path(a.output_dir), a.stride, a.fps, a.vmax)
+    w = Player(Path(a.output_dir), a.stride, a.fps, a.vmax, a.size_scale,
+               a.frame_stride)
     w.show()
     print(f"{len(w.paths)} frames — slider to scrub, space=play/pause, arrows=step, r=reset, q=quit")
     app.exec()

@@ -144,7 +144,7 @@ void ApplyStandardViscosity(
                   -mass * sample_accel[0], -mass * sample_accel[1], -mass * sample_accel[2]};
               const Real* center = fluid.body_position + 3 * body;
               const Real arm[3] = {xk[0] - center[0], xk[1] - center[1], xk[2] - center[2]};
-              const int64_t base = 3 * (body * fluid.force_thread_stride + omp_get_thread_num());
+              const int64_t base = fluid.BodyForceBase(body, omp_get_thread_num());
               for (int c = 0; c < 3; ++c) fluid.body_force[base + c] += force[c];
               fluid.body_torque[base + 0] += arm[1] * force[2] - arm[2] * force[1];
               fluid.body_torque[base + 1] += arm[2] * force[0] - arm[0] * force[2];

@@ -65,6 +65,68 @@ class DFSPHStepReport:
             "divergence_actual_error": self.divergence.actual_error,
         }
 
+    @staticmethod
+    def format_timing_line(stats: dict[str, float]) -> str:
+        """Per-phase native timings from the solver's own instrumentation.
+
+        Every one of these is already measured inside the FFI kernels and stashed
+        in the diagnostics buffer; nothing here adds work.  Percentages are of
+        the summed phases, not of wall time, so a large gap between the two
+        indicates time spent outside the native step (host sync, Python, IO).
+        """
+        phases = (
+            ("search", "native_search_s"),
+            ("bndry", "native_bender_boundary_s"),
+            ("dens", "native_density_s"),
+            ("div", "native_divergence_s"),
+            ("npf", "native_nonpressure_s"),
+            ("cfl", "native_cfl_s"),
+            ("press", "native_pressure_s"),
+            ("integ", "native_integrate_s"),
+            ("sort", "native_sort_s"),
+        )
+        vals = [(name, float(stats.get(key, 0.0))) for name, key in phases]
+        total = sum(v for _, v in vals) or 1.0
+        wall = float(stats.get("elapsed_s", 0.0))
+        threads = int(stats.get("native_omp_max_threads", 0))
+        body = "  ".join(f"{n}={1e3*v:6.2f}ms({100*v/total:4.1f}%)" for n, v in vals)
+        return (
+            f"    native={1e3*total:7.2f}ms  wall={1e3*wall:7.2f}ms  "
+            f"other={1e3*(wall-total):6.2f}ms  threads={threads}\n"
+            f"    {body}"
+        )
+
+    @staticmethod
+    def summarise_timing(samples: list[dict[str, float]], warmup: int = 5) -> str:
+        """Median per-phase cost over a whole run.
+
+        Sampling the breakdown at a few log points is far too noisy to compare
+        builds -- step-to-step wall time on this workload varies by well over
+        10%.  The median across every step is stable enough to attribute a
+        change to a code edit rather than to scheduling noise.  The first
+        `warmup` steps are dropped (JIT, first-touch page faults, cold caches).
+        """
+        import statistics
+
+        rows = samples[warmup:] or samples
+        phases = [
+            ("search", "native_search_s"), ("bndry", "native_bender_boundary_s"),
+            ("dens", "native_density_s"), ("div", "native_divergence_s"),
+            ("npf", "native_nonpressure_s"), ("cfl", "native_cfl_s"),
+            ("press", "native_pressure_s"), ("integ", "native_integrate_s"),
+            ("sort", "native_sort_s"),
+        ]
+        med = {n: statistics.median([float(r.get(k, 0.0)) for r in rows]) for n, k in phases}
+        tot = sum(med.values()) or 1.0
+        wall = statistics.median([float(r.get("elapsed_s", 0.0)) for r in rows])
+        nz = {n: sum(1 for r in rows if float(r.get(k, 0.0)) > 0) for n, k in phases}
+        out = [f"\n=== per-phase median over {len(rows)} steps (warmup {warmup} dropped) ==="]
+        out.append(f"{'phase':>8} {'median ms':>11} {'share':>7} {'steps>0':>9}")
+        for n, _ in phases:
+            out.append(f"{n:>8} {1e3*med[n]:11.2f} {100*med[n]/tot:6.1f}% {nz[n]:9d}")
+        out.append(f"{'TOTAL':>8} {1e3*tot:11.2f}   median wall {1e3*wall:.2f} ms")
+        return "\n".join(out)
+
     def format_log_line(self, step: int, total_steps: int, sim_time: float) -> str:
         return (
             f"step={step}/{total_steps} "

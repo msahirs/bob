@@ -251,8 +251,11 @@ int64_t SetupBodyForceAccumulators(
     std::vector<Real>& torque_scratch) {
   const int max_threads = std::max(1, omp_get_max_threads());
   const int64_t stride = static_cast<int64_t>(max_threads);
-  force_scratch.assign(static_cast<size_t>(body_count) * stride * 3, Real{0});
-  torque_scratch.assign(static_cast<size_t>(body_count) * stride * 3, Real{0});
+  // One cache line per (body, thread) slot so concurrent accumulation by
+  // different threads never shares a line. Only the first 3 entries are used.
+  const int64_t slot = std::max<int64_t>(3, 64 / static_cast<int64_t>(sizeof(Real)));
+  force_scratch.assign(static_cast<size_t>(body_count) * stride * slot, Real{0});
+  torque_scratch.assign(static_cast<size_t>(body_count) * stride * slot, Real{0});
   fluid.body_force = force_scratch.data();
   fluid.body_torque = torque_scratch.data();
   fluid.body_position = body_position.typed_data();
@@ -260,6 +263,7 @@ int64_t SetupBodyForceAccumulators(
   fluid.body_world_inertia_inverse = body_world_inertia_inverse.typed_data();
   fluid.body_dynamic = body_dynamic.typed_data();
   fluid.force_thread_stride = stride;
+  fluid.force_slot_reals = slot;
   return stride;
 }
 
@@ -269,13 +273,14 @@ void ReduceBodyForces(
     const std::vector<Real>& torque_scratch,
     int64_t body_count,
     int64_t stride,
+    int64_t slot,
     Real* force_out,
     Real* torque_out) {
   #pragma omp parallel for schedule(static)
   for (int64_t b = 0; b < body_count; ++b) {
     Real fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
     for (int64_t t = 0; t < stride; ++t) {
-      const int64_t base = 3 * (b * stride + t);
+      const int64_t base = (b * stride + t) * slot;
       fx += force_scratch[base + 0];
       fy += force_scratch[base + 1];
       fz += force_scratch[base + 2];
@@ -352,7 +357,8 @@ xffi::Error DivergenceSolveImpl(
   SolveDivergence(
       fluid, data, *ps, dt_buf.typed_data()[0], config, neighbor_counts.typed_data(),
       velocities_out->typed_data(), pressure_out->typed_data(), diagnostics->typed_data());
-  ReduceBodyForces(force_scratch, torque_scratch, body_count, stride,
+  ReduceBodyForces(
+      force_scratch, torque_scratch, body_count, stride, fluid.force_slot_reals,
                    body_force_out->typed_data(), body_torque_out->typed_data());
   diagnostics->typed_data()[14] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
@@ -413,7 +419,8 @@ xffi::Error NonpressureImpl(
   config.gravity[2] = gravity_z;
   const double t0 = omp_get_wtime();
   ComputeNonPressureForces(fluid, *ps, config, accelerations->typed_data(), diagnostics->typed_data());
-  ReduceBodyForces(force_scratch, torque_scratch, body_count, stride,
+  ReduceBodyForces(
+      force_scratch, torque_scratch, body_count, stride, fluid.force_slot_reals,
                    body_force_out->typed_data(), body_torque_out->typed_data());
   diagnostics->typed_data()[15] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
@@ -510,7 +517,8 @@ xffi::Error PressureSolveImpl(
   SolvePressure(
       fluid, data, *ps, dt_buf.typed_data()[0], config,
       velocities_out->typed_data(), pressure_out->typed_data(), diagnostics->typed_data());
-  ReduceBodyForces(force_scratch, torque_scratch, body_count, stride,
+  ReduceBodyForces(
+      force_scratch, torque_scratch, body_count, stride, fluid.force_slot_reals,
                    body_force_out->typed_data(), body_torque_out->typed_data());
   diagnostics->typed_data()[17] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();

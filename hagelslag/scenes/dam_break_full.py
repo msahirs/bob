@@ -36,14 +36,22 @@ from ..boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
 from ..runtime.config import DamBreakConfig
 from ..sim import Simulation
 
+# Container extent as multiples of the fluid-block side. The reference
+# DamBreakModel.json uses 4:3:1.5; the height is trimmed to 2.5 here so the fluid
+# occupies more of the frame -- at 3.0 the block tops out at ~35% of the box
+# height and the run reads as a few small particles in a large empty volume.
+DOMAIN_EXTENT = (4.0, 2.5, 1.5)
+
 CUBE_SIZE = (0.15, 0.15, 0.15)
 # Rests on the floor at 60% along x, centered in z; density < water (1000) so
 # it floats once the wave reaches it.
-CUBE_CENTER = (0.60 * (4.0 * 0.7175), 0.5 * CUBE_SIZE[1], 0.5 * (1.5 * 0.7175))
+CUBE_CENTER = (0.60 * (DOMAIN_EXTENT[0] * 0.7175), 0.5 * CUBE_SIZE[1],
+               0.5 * (DOMAIN_EXTENT[2] * 0.7175))
 CUBE_DENSITY = 500.0
 
 
-def build_config(output_dir: str, dt: float, particle_count: int, with_cube: bool) -> DamBreakConfig:
+def build_config(output_dir: str, dt: float, particle_count: int, with_cube: bool,
+                 z_sort: int | None = None) -> DamBreakConfig:
     """Build the source-aligned dam break with exactly count³ particles.
 
     ``0.7175`` is the fluid-block side used by the requested reference run.
@@ -56,7 +64,7 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
 
     fluid_side = 0.7175
     particle_diameter = fluid_side / (particle_count + 1)
-    domain_max = (4.0 * fluid_side, 3.0 * fluid_side, 1.5 * fluid_side)
+    domain_max = tuple(k * fluid_side for k in DOMAIN_EXTENT)
     # SPlisHSPlasH creates particles one diameter inside the FluidBlock.  With
     # this run's unchanged 20³ volume map, place the block three diameters from
     # the x/y walls so the first centres are 4d from them.  A source-style 2d
@@ -112,6 +120,7 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         max_divergence_error_percent=0.1,
         rigid_bodies=rigid_bodies,
         output_dir=output_dir,
+        **({} if z_sort is None else {"steps_per_z_sort": z_sort}),
     )
 
 
@@ -124,8 +133,10 @@ def run(
     with_cube: bool,
     save_every: int = 1,
     end_time: float | None = None,
+    timing: bool = False,
+    z_sort: int | None = None,
 ) -> None:
-    config = build_config(output_dir, dt, particle_count, with_cube)
+    config = build_config(output_dir, dt, particle_count, with_cube, z_sort)
 
     sim = Simulation(config)
     time_step = sim.time_step
@@ -143,6 +154,7 @@ def run(
         flush=True,
     )
 
+    timing_samples: list[dict[str, float]] = []
     cube_trajectory: list[tuple[int, float, np.ndarray, np.ndarray]] = []
     sim_wall_t0 = time.perf_counter()
     sim_time = 0.0
@@ -163,6 +175,8 @@ def run(
         step += 1
         state = sim.step()
         report = time_step.last_step_report
+        if timing and time_step.last_step_stats is not None:
+            timing_samples.append(dict(time_step.last_step_stats))
         dt_used = report.dt_used if report is not None else float(state.time)
         sim_time += dt_used
 
@@ -213,6 +227,10 @@ def run(
                 f"{conv}max_v={max_v:.3f}  wall={elapsed:7.1f}s",
                 flush=True,
             )
+            if timing and time_step.last_step_stats is not None:
+                from ..solvers.dfsph.report import DFSPHStepReport
+
+                print(DFSPHStepReport.format_timing_line(time_step.last_step_stats), flush=True)
 
     if cube_trajectory:
         np.savez_compressed(
@@ -222,6 +240,11 @@ def run(
             positions=np.asarray([p for _, _, p, _ in cube_trajectory], dtype=np.float32),
             rotations=np.asarray([r for _, _, _, r in cube_trajectory], dtype=np.float32),
         )
+
+    if timing_samples:
+        from ..solvers.dfsph.report import DFSPHStepReport
+
+        print(DFSPHStepReport.summarise_timing(timing_samples), flush=True)
 
     total_wall = time.perf_counter() - sim_wall_t0
     print(f"\n=== done: {step} steps, T={sim_time:.6f}s, {total_wall/60:.1f} min wall time ===", flush=True)
@@ -239,6 +262,8 @@ def main() -> None:
     parser.add_argument("--log-every", type=int, default=10)
     parser.add_argument("--save-every", type=int, default=1, help="Save a snapshot every N steps (final step always saved).")
     parser.add_argument("--with-cube", action="store_true", help="Drop a lighter-than-water rigid cube into the flood region.")
+    parser.add_argument("--timing", action="store_true", help="Log the solver's per-phase native timing breakdown.")
+    parser.add_argument("--z-sort", type=int, default=None, help="Override steps_per_z_sort.")
     args = parser.parse_args()
     run(
         None if args.end_time is not None else args.steps,
@@ -249,6 +274,8 @@ def main() -> None:
         args.with_cube,
         args.save_every,
         args.end_time,
+        args.timing,
+        args.z_sort,
     )
 
 

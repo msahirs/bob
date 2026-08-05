@@ -35,6 +35,19 @@ class DamBreakConfig:
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
     solver_method: str = "dfsph"
+    # Deliberately NOT SPlisHSPlasH's m_stepsPerZSort = 500 (Simulation.cpp:84).
+    # Measured at 216k particles, 400 steps, median over every step (noise floor
+    # ~2% on TOTAL, established by repeat runs):
+    #     z-sort never :  search 56.6   bndry 24.0   TOTAL 217.2 ms
+    #     z-sort / 100 :  search 51.6   bndry 47.5   TOTAL 239.2 ms
+    # Z-ordering does speed the neighbour gather up ~10%, but it roughly doubles
+    # the Bender2019 boundary phase and loses ~9% overall.  The volume map is
+    # indexed lexicographically (cell = mi.x + res.x*(mi.y + res.y*mi.z)), so the
+    # particles' original creation order -- a lexicographic lattice -- is already
+    # near-optimal for it, and Morton order scrambles exactly that.
+    # Caveat: measured from a freshly-ordered lattice, which favours not sorting.
+    # Sorting should become more attractive once a long run has mixed particles;
+    # re-measure over a full run before raising this.
     steps_per_z_sort: int = 1000
     support_radius: float | None = None
     density0: float = 1000.0

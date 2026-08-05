@@ -1,0 +1,92 @@
+particles=343000 T=4.000s dt_max=0.004 with_cube=False output_dir=outputs/dambreak_70_T4
+step     1  t= 0.004s  dt=0.00400  p_it= 2 p_err=0.0000% d_it= 1 d_err=0.0000%  max_v=0.039  wall=    0.8s
+    native= 268.01ms  wall= 585.85ms  other=317.85ms  threads=8
+    search=138.62ms(51.7%)  bndry= 17.61ms( 6.6%)  dens= 26.79ms(10.0%)  div= 33.73ms(12.6%)  npf= 11.05ms( 4.1%)  cfl=  0.11ms( 0.0%)  press= 39.89ms(14.9%)  integ=  0.22ms( 0.1%)  sort=  0.00ms( 0.0%)
+step   200  t= 0.222s  dt=0.00056  p_it= 6 p_err=0.0492% d_it= 1 d_err=0.0620%  max_v=7.250  wall=  124.4s
+    native= 301.36ms  wall= 306.52ms  other=  5.17ms  threads=8
+    search= 72.51ms(24.1%)  bndry= 26.98ms( 9.0%)  dens= 34.03ms(11.3%)  div= 35.26ms(11.7%)  npf= 13.26ms( 4.4%)  cfl=  0.28ms( 0.1%)  press=118.58ms(39.3%)  integ=  0.45ms( 0.2%)  sort=  0.00ms( 0.0%)
+step   400  t= 0.324s  dt=0.00051  p_it= 4 p_err=0.0500% d_it= 1 d_err=0.0111%  max_v=7.896  wall=  280.8s
+    native= 287.10ms  wall= 295.00ms  other=  7.90ms  threads=8
+    search= 83.80ms(29.2%)  bndry= 22.39ms( 7.8%)  dens= 35.03ms(12.2%)  div= 38.69ms(13.5%)  npf= 16.11ms( 5.6%)  cfl=  0.36ms( 0.1%)  press= 90.26ms(31.4%)  integ=  0.46ms( 0.2%)  sort=  0.00ms( 0.0%)
+step   600  t= 0.434s  dt=0.00059  p_it= 4 p_err=0.0494% d_it= 1 d_err=0.0049%  max_v=6.886  wall=  448.9s
+    native= 353.43ms  wall= 358.85ms  other=  5.43ms  threads=8
+    search=113.35ms(32.1%)  bndry= 39.31ms(11.1%)  dens= 44.81ms(12.7%)  div= 39.11ms(11.1%)  npf= 20.14ms( 5.7%)  cfl=  0.43ms( 0.1%)  press= 95.71ms(27.1%)  integ=  0.57ms( 0.2%)  sort=  0.00ms( 0.0%)
+step   800  t= 0.561s  dt=0.00071  p_it= 3 p_err=0.0496% d_it= 1 d_err=0.0047%  max_v=5.720  wall=  613.3s
+    native= 352.81ms  wall= 358.38ms  other=  5.57ms  threads=8
+    search=111.53ms(31.6%)  bndry= 48.32ms(13.7%)  dens= 38.92ms(11.0%)  div= 42.72ms(12.1%)  npf= 23.39ms( 6.6%)  cfl=  0.56ms( 0.2%)  press= 86.67ms(24.6%)  integ=  0.70ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  1000  t= 0.705s  dt=0.00068  p_it= 2 p_err=0.0485% d_it= 1 d_err=0.0058%  max_v=5.925  wall=  781.5s
+    native= 438.83ms  wall= 445.16ms  other=  6.32ms  threads=8
+    search=131.04ms(29.9%)  bndry= 40.21ms( 9.2%)  dens= 41.97ms( 9.6%)  div= 41.51ms( 9.5%)  npf= 16.83ms( 3.8%)  cfl=  0.61ms( 0.1%)  press= 64.39ms(14.7%)  integ=  0.53ms( 0.1%)  sort=101.74ms(23.2%)
+step  1200  t= 0.824s  dt=0.00054  p_it= 2 p_err=0.0344% d_it= 1 d_err=0.0100%  max_v=7.444  wall=  946.1s
+    native= 349.85ms  wall= 354.93ms  other=  5.08ms  threads=8
+    search=120.07ms(34.3%)  bndry= 67.50ms(19.3%)  dens= 46.82ms(13.4%)  div= 38.70ms(11.1%)  npf= 15.99ms( 4.6%)  cfl=  0.40ms( 0.1%)  press= 59.85ms(17.1%)  integ=  0.53ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  1400  t= 0.939s  dt=0.00055  p_it= 2 p_err=0.0367% d_it= 1 d_err=0.0097%  max_v=7.333  wall= 1111.8s
+    native= 330.55ms  wall= 336.03ms  other=  5.48ms  threads=8
+    search=115.29ms(34.9%)  bndry= 59.87ms(18.1%)  dens= 43.83ms(13.3%)  div= 38.82ms(11.7%)  npf= 15.86ms( 4.8%)  cfl=  0.48ms( 0.1%)  press= 55.86ms(16.9%)  integ=  0.53ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  1600  t= 1.047s  dt=0.00058  p_it= 2 p_err=0.0305% d_it= 1 d_err=0.0111%  max_v=6.928  wall= 1278.6s
+    native= 365.92ms  wall= 371.20ms  other=  5.28ms  threads=8
+    search=159.59ms(43.6%)  bndry= 52.38ms(14.3%)  dens= 42.03ms(11.5%)  div= 37.36ms(10.2%)  npf= 17.32ms( 4.7%)  cfl=  0.38ms( 0.1%)  press= 56.20ms(15.4%)  integ=  0.67ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  1800  t= 1.174s  dt=0.00063  p_it= 2 p_err=0.0326% d_it= 1 d_err=0.0163%  max_v=6.388  wall= 1457.2s
+    native= 359.29ms  wall= 364.10ms  other=  4.81ms  threads=8
+    search=182.28ms(50.7%)  bndry= 48.51ms(13.5%)  dens= 36.16ms(10.1%)  div= 33.09ms( 9.2%)  npf= 10.96ms( 3.1%)  cfl=  0.30ms( 0.1%)  press= 47.65ms(13.3%)  integ=  0.35ms( 0.1%)  sort=  0.00ms( 0.0%)
+step  2000  t= 1.308s  dt=0.00069  p_it= 2 p_err=0.0388% d_it= 1 d_err=0.0239%  max_v=5.802  wall= 1625.1s
+    native= 520.51ms  wall= 527.86ms  other=  7.35ms  threads=8
+    search=197.83ms(38.0%)  bndry= 51.72ms( 9.9%)  dens= 33.65ms( 6.5%)  div= 33.36ms( 6.4%)  npf= 12.21ms( 2.3%)  cfl=  0.39ms( 0.1%)  press= 47.97ms( 9.2%)  integ=  0.46ms( 0.1%)  sort=142.91ms(27.5%)
+step  2200  t= 1.439s  dt=0.00061  p_it= 2 p_err=0.0265% d_it= 1 d_err=0.0166%  max_v=6.678  wall= 1774.2s
+    native= 279.15ms  wall= 284.09ms  other=  4.94ms  threads=8
+    search= 97.92ms(35.1%)  bndry= 60.52ms(21.7%)  dens= 28.90ms(10.4%)  div= 32.64ms(11.7%)  npf=  9.97ms( 3.6%)  cfl=  0.38ms( 0.1%)  press= 48.48ms(17.4%)  integ=  0.34ms( 0.1%)  sort=  0.00ms( 0.0%)
+step  2400  t= 1.566s  dt=0.00071  p_it= 2 p_err=0.0485% d_it= 1 d_err=0.0283%  max_v=5.713  wall= 1929.4s
+    native= 306.53ms  wall= 311.31ms  other=  4.78ms  threads=8
+    search=121.09ms(39.5%)  bndry= 56.92ms(18.6%)  dens= 32.54ms(10.6%)  div= 33.66ms(11.0%)  npf= 11.84ms( 3.9%)  cfl=  0.38ms( 0.1%)  press= 49.68ms(16.2%)  integ=  0.42ms( 0.1%)  sort=  0.00ms( 0.0%)
+step  2600  t= 1.707s  dt=0.00073  p_it= 2 p_err=0.0447% d_it= 1 d_err=0.0180%  max_v=5.510  wall= 2088.7s
+    native= 316.74ms  wall= 321.54ms  other=  4.80ms  threads=8
+    search=118.93ms(37.5%)  bndry= 50.04ms(15.8%)  dens= 39.56ms(12.5%)  div= 36.42ms(11.5%)  npf= 16.22ms( 5.1%)  cfl=  0.36ms( 0.1%)  press= 54.70ms(17.3%)  integ=  0.52ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  2800  t= 1.852s  dt=0.00076  p_it= 2 p_err=0.0453% d_it= 1 d_err=0.0226%  max_v=5.293  wall= 2257.4s
+    native= 350.01ms  wall= 355.36ms  other=  5.34ms  threads=8
+    search=141.39ms(40.4%)  bndry= 48.81ms(13.9%)  dens= 41.19ms(11.8%)  div= 37.99ms(10.9%)  npf= 21.00ms( 6.0%)  cfl=  0.46ms( 0.1%)  press= 58.48ms(16.7%)  integ=  0.69ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  3000  t= 2.019s  dt=0.00105  p_it= 5 p_err=0.0482% d_it= 1 d_err=0.0285%  max_v=3.862  wall= 2436.1s
+    native= 585.30ms  wall= 591.07ms  other=  5.77ms  threads=8
+    search=154.81ms(26.4%)  bndry= 41.80ms( 7.1%)  dens= 51.95ms( 8.9%)  div= 39.39ms( 6.7%)  npf= 20.61ms( 3.5%)  cfl=  0.62ms( 0.1%)  press=119.92ms(20.5%)  integ=  0.72ms( 0.1%)  sort=155.50ms(26.6%)
+step  3200  t= 2.220s  dt=0.00111  p_it= 4 p_err=0.0499% d_it= 1 d_err=0.0222%  max_v=3.652  wall= 2609.1s
+    native= 310.42ms  wall= 315.76ms  other=  5.34ms  threads=8
+    search= 83.35ms(26.8%)  bndry= 58.93ms(19.0%)  dens= 34.07ms(11.0%)  div= 35.79ms(11.5%)  npf= 10.96ms( 3.5%)  cfl=  0.27ms( 0.1%)  press= 86.60ms(27.9%)  integ=  0.47ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  3400  t= 2.431s  dt=0.00144  p_it= 8 p_err=0.0494% d_it= 1 d_err=0.0182%  max_v=2.797  wall= 2786.4s
+    native= 429.33ms  wall= 434.87ms  other=  5.54ms  threads=8
+    search= 90.04ms(21.0%)  bndry= 60.53ms(14.1%)  dens= 51.24ms(11.9%)  div= 40.39ms( 9.4%)  npf= 15.98ms( 3.7%)  cfl=  0.38ms( 0.1%)  press=170.18ms(39.6%)  integ=  0.60ms( 0.1%)  sort=  0.00ms( 0.0%)
+step  3600  t= 2.690s  dt=0.00120  p_it= 6 p_err=0.0498% d_it= 1 d_err=0.0093%  max_v=3.370  wall= 2973.3s
+    native= 408.08ms  wall= 413.55ms  other=  5.48ms  threads=8
+    search=100.81ms(24.7%)  bndry= 58.60ms(14.4%)  dens= 47.49ms(11.6%)  div= 44.54ms(10.9%)  npf= 17.81ms( 4.4%)  cfl=  0.58ms( 0.1%)  press=137.51ms(33.7%)  integ=  0.74ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  3800  t= 2.937s  dt=0.00181  p_it=12 p_err=0.0498% d_it= 1 d_err=0.0101%  max_v=2.235  wall= 3159.7s
+    native= 542.10ms  wall= 547.90ms  other=  5.81ms  threads=8
+    search=101.82ms(18.8%)  bndry= 53.84ms( 9.9%)  dens= 48.91ms( 9.0%)  div= 41.46ms( 7.6%)  npf= 21.56ms( 4.0%)  cfl=  0.60ms( 0.1%)  press=273.27ms(50.4%)  integ=  0.64ms( 0.1%)  sort=  0.00ms( 0.0%)
+step  4000  t= 3.352s  dt=0.00243  p_it=19 p_err=0.0491% d_it= 1 d_err=0.0103%  max_v=1.661  wall= 3400.4s
+    native= 780.66ms  wall= 786.82ms  other=  6.16ms  threads=8
+    search=132.47ms(17.0%)  bndry= 58.02ms( 7.4%)  dens= 56.67ms( 7.3%)  div= 40.67ms( 5.2%)  npf= 22.01ms( 2.8%)  cfl=  0.60ms( 0.1%)  press=388.41ms(49.8%)  integ=  0.32ms( 0.0%)  sort= 81.51ms(10.4%)
+step  4200  t= 3.781s  dt=0.00111  p_it= 7 p_err=0.0490% d_it= 1 d_err=0.0051%  max_v=4.084  wall= 3641.6s
+    native= 411.19ms  wall= 416.71ms  other=  5.52ms  threads=8
+    search= 80.35ms(19.5%)  bndry= 65.06ms(15.8%)  dens= 42.56ms(10.4%)  div= 45.04ms(11.0%)  npf= 16.67ms( 4.1%)  cfl=  0.54ms( 0.1%)  press=160.27ms(39.0%)  integ=  0.70ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  4400  t= 3.957s  dt=0.00098  p_it= 4 p_err=0.0497% d_it= 1 d_err=0.0030%  max_v=4.122  wall= 3814.9s
+    native= 344.49ms  wall= 350.56ms  other=  6.07ms  threads=8
+    search= 80.63ms(23.4%)  bndry= 63.51ms(18.4%)  dens= 43.94ms(12.8%)  div= 41.44ms(12.0%)  npf= 17.45ms( 5.1%)  cfl=  0.51ms( 0.1%)  press= 96.31ms(28.0%)  integ=  0.69ms( 0.2%)  sort=  0.00ms( 0.0%)
+step  4443  t= 4.000s  dt=0.00055  p_it= 2 p_err=0.0461% d_it= 1 d_err=0.0019%  max_v=3.939  wall= 3852.9s
+    native= 328.72ms  wall= 334.71ms  other=  5.99ms  threads=8
+    search= 91.01ms(27.7%)  bndry= 68.01ms(20.7%)  dens= 46.19ms(14.1%)  div= 43.22ms(13.1%)  npf= 18.28ms( 5.6%)  cfl=  0.78ms( 0.2%)  press= 60.30ms(18.3%)  integ=  0.92ms( 0.3%)  sort=  0.00ms( 0.0%)
+step  4444  t= 4.000s  dt=0.00000  p_it= 2 p_err=0.0397% d_it= 1 d_err=0.0000%  max_v=2378471.750  wall= 3853.8s
+    native= 309.66ms  wall= 315.42ms  other=  5.76ms  threads=8
+    search= 83.31ms(26.9%)  bndry= 66.22ms(21.4%)  dens= 38.25ms(12.4%)  div= 42.12ms(13.6%)  npf= 16.07ms( 5.2%)  cfl=  0.41ms( 0.1%)  press= 62.10ms(20.1%)  integ=  1.17ms( 0.4%)  sort=  0.00ms( 0.0%)
+
+=== per-phase median over 4439 steps (warmup 5 dropped) ===
+   phase   median ms   share   steps>0
+  search      104.73   32.0%      4439
+   bndry       56.64   17.3%      4439
+    dens       41.12   12.6%      4439
+     div       38.53   11.8%      4439
+     npf       16.25    5.0%      4439
+     cfl        0.40    0.1%      4439
+   press       68.95   21.1%      4439
+   integ        0.55    0.2%      4439
+    sort        0.00    0.0%      4439
+   TOTAL      327.16   median wall 353.10 ms
+
+=== done: 4444 steps, T=4.000000s, 64.2 min wall time ===
+wrote 4444 snapshots + config.json to outputs/dambreak_70_T4
