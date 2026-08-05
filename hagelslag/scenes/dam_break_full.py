@@ -1,17 +1,21 @@
-"""Full-resolution dam break, water-like settings, optional floating cube.
+"""Full-resolution SPlisHSPlasH-style dam break, water-like settings.
 
-A dam-break water column releases into an open region of a closed container.
-Domain box is fixed (2:1:1 x:y:z) so the wave has a long open run to flood
-into; the fluid box is shaped as a dam-break column (not a full-domain fill)
-so the water actually collapses. particle_count sets the total particle
-budget (particle_count^3); since the column's extents are unequal,
-fluid_counts is derived proportionally from a uniform spacing (not set equal
-on all three axes). Every --save-every'th step's positions/velocities/
-densities/pressure are saved to disk (streamed one frame at a time, not
-buffered in memory; the final step is always saved) for later offline
-rendering. Pass --with-cube to drop a lighter-than-water rigid cube into the
-open region; its trajectory is tracked every step and saved alongside the
-fluid snapshots regardless of --save-every.
+The initial layout follows the supplied ``DamBreakModel.json``: a 4:3:1.5
+closed container and a cubic fluid column in its lower-left region.  The
+fluid block deliberately does *not* touch the container at startup.  Its
+first particle centres are four particle diameters from the x/y walls and six
+diameters from the z walls.  The extra x/y clearance is necessary with this
+run's existing 20³ interpolated volume map: it ensures that its boundary
+volume is identically zero at t=0, avoiding an artificial wall-pressure spike
+before the dam breaks.
+
+``particle_count`` is the count on every fluid-block axis, so the run has
+exactly ``particle_count ** 3`` fluid particles.  Every --save-every'th
+step's positions/velocities/densities/pressure are saved to disk (streamed
+one frame at a time, not buffered in memory; the final step is always saved)
+for later offline rendering. Pass --with-cube to drop a lighter-than-water
+rigid cube into the open region; its trajectory is tracked every step and
+saved alongside the fluid snapshots regardless of --save-every.
 
 Run:
     JAX_PLATFORMS=cpu OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_full
@@ -35,24 +39,36 @@ from ..sim import Simulation
 CUBE_SIZE = (0.15, 0.15, 0.15)
 # Rests on the floor at 60% along x, centered in z; density < water (1000) so
 # it floats once the wave reaches it.
-CUBE_CENTER = (0.60 * 2.2, 0.5 * CUBE_SIZE[1], 0.5 * 1.1)
+CUBE_CENTER = (0.60 * (4.0 * 0.7175), 0.5 * CUBE_SIZE[1], 0.5 * (1.5 * 0.7175))
 CUBE_DENSITY = 500.0
 
 
 def build_config(output_dir: str, dt: float, particle_count: int, with_cube: bool) -> DamBreakConfig:
-    """Dam-break column at approximately particle_count^3 fluid particles,
-    with an optional floating rigid cube. Domain is a 2:1:1 (x:y:z) box so
-    the wave has a long open run along x to flood into."""
-    domain_max = (2.2, 1.1, 1.1)
-    # Dam-break column: lower-left region of the domain, leaving an open region
-    # (x > 0.55) for the wave to flood into (and for the cube to float in).
-    fluid_min = (0.05, 0.05, 0.05)
-    fluid_max = (0.55, 0.95, 1.05)
-    extents = tuple(fluid_max[i] - fluid_min[i] for i in range(3))
-    target_particles = particle_count**3
-    volume = extents[0] * extents[1] * extents[2]
-    spacing = (volume / target_particles) ** (1.0 / 3.0)
-    fluid_counts = tuple(max(round(extents[i] / spacing), 1) for i in range(3))
+    """Build the source-aligned dam break with exactly count³ particles.
+
+    ``0.7175`` is the fluid-block side used by the requested reference run.
+    The container dimensions are the SPlisHSPlasH scene dimensions scaled by
+    that side.  Boundary-map resolution is intentionally left at the existing
+    configuration default; this scene builder does not change it.
+    """
+    if particle_count <= 0:
+        raise ValueError("particle_count must be positive")
+
+    fluid_side = 0.7175
+    particle_diameter = fluid_side / (particle_count + 1)
+    domain_max = (4.0 * fluid_side, 3.0 * fluid_side, 1.5 * fluid_side)
+    # SPlisHSPlasH creates particles one diameter inside the FluidBlock.  With
+    # this run's unchanged 20³ volume map, place the block three diameters from
+    # the x/y walls so the first centres are 4d from them.  A source-style 2d
+    # centre clearance activates the interpolated map at t=0.  The source
+    # scene's 6d z clearance is already safely outside that interpolation band.
+    fluid_min = (
+        3.0 * particle_diameter,
+        3.0 * particle_diameter,
+        5.0 * particle_diameter,
+    )
+    fluid_max = tuple(fluid_min[axis] + fluid_side for axis in range(3))
+    fluid_counts = (particle_count, particle_count, particle_count)
     rigid_bodies = (
         (RigidBodyDefinition(BoxGeometry(CUBE_SIZE), CUBE_CENTER, CUBE_DENSITY),)
         if with_cube
@@ -67,21 +83,47 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         boundary_method="bender2019",
         density0=1000.0,
         dt=dt,
-        cfl_min_time_step_size=dt,
+        # The supplied SPlisHSPlasH scene uses adaptive CFL stepping.  ``dt``
+        # is the upper bound requested for this run, not a forced fixed step.
+        # DamBreakModel.json sets "cflFactor": 1, which is also the bound stated
+        # in [BK17] Section 3.1: dt <= 0.4 * d / ||v_max||, with no extra factor.
+        # (SPlisHSPlasH's *library* default is 0.5; the scene overrides it.)
+        cfl_factor=1.0,
+        cfl_min_time_step_size=0.0001,
         cfl_max_time_step_size=dt,
+        # Matched to the supplied DamBreakModel.json.  Every one of these was
+        # previously set harder than the reference scene, which is what drove the
+        # pressure solve to its iteration cap:
+        #   bnd. viscosity 1e-6  -> 0.0    (m_boundaryViscosity defaults to 0)
+        #   maxError       0.01% -> 0.05%  (scene "maxError": 0.05)
+        #   maxIterations  32    -> 100    (scene "maxIterations": 100)
+        #
+        # viscosity is deliberately kept at 1e-3 rather than the reference
+        # scene's 1e-2: this is an XSPH damping constant, not a kinematic
+        # viscosity (water is ~1e-6 m^2/s), and 1e-2 visibly over-damps the
+        # splash.  The cost is that less damping leaves more velocity divergence
+        # for the pressure solve, so expect a higher max_v, a correspondingly
+        # smaller CFL step, and more solver iterations than the reference scene.
+        viscosity=1.0e-3,
+        boundary_viscosity=0.0,
+        max_pressure_iterations=100,
+        max_divergence_iterations=100,
+        max_density_error_percent=0.05,
+        max_divergence_error_percent=0.1,
         rigid_bodies=rigid_bodies,
         output_dir=output_dir,
     )
 
 
 def run(
-    steps: int,
+    steps: int | None,
     dt: float,
     output_dir: str,
     log_every: int,
     particle_count: int,
     with_cube: bool,
     save_every: int = 1,
+    end_time: float | None = None,
 ) -> None:
     config = build_config(output_dir, dt, particle_count, with_cube)
 
@@ -94,8 +136,9 @@ def run(
 
     cube_index = 1 if with_cube else None  # body 0 is the container, body 1 is the cube.
     n_particles = int(time_step.particle_capacity)
+    target = f"T={end_time:.3f}s" if end_time is not None else f"steps={steps}"
     print(
-        f"particles={n_particles} steps={steps} dt={dt} sim_time={steps * dt:.3f}s "
+        f"particles={n_particles} {target} dt_max={dt} "
         f"with_cube={with_cube} output_dir={out}",
         flush=True,
     )
@@ -103,7 +146,21 @@ def run(
     cube_trajectory: list[tuple[int, float, np.ndarray, np.ndarray]] = []
     sim_wall_t0 = time.perf_counter()
     sim_time = 0.0
-    for step in range(1, steps + 1):
+    step = 0
+    n_snapshots = 0
+    while (steps is None or step < steps) and (end_time is None or sim_time < end_time):
+        is_final_time_step = False
+        if end_time is not None:
+            remaining = end_time - sim_time
+            next_dt = float(np.asarray(time_step.dt))
+            if remaining <= next_dt:
+                # Preserve adaptive CFL stepping while making the final step
+                # exactly reach the requested physical end time.
+                time_step.dt = time_step.execution.put_particles(
+                    np.asarray(remaining, dtype=np.asarray(time_step.dt).dtype)
+                )
+                is_final_time_step = True
+        step += 1
         state = sim.step()
         report = time_step.last_step_report
         dt_used = report.dt_used if report is not None else float(state.time)
@@ -115,7 +172,8 @@ def run(
             cube_rot = np.asarray(time_step._body_rotations[cube_index], dtype=np.float32)
             cube_trajectory.append((step, sim_time, cube_pos.copy(), cube_rot.copy()))
 
-        if save_every > 0 and (step % save_every == 0 or step == steps):
+        is_final_step = is_final_time_step or (steps is not None and step == steps)
+        if save_every > 0 and (step % save_every == 0 or is_final_step):
             snapshot_kwargs = dict(
                 positions=np.asarray(state.positions, dtype=np.float32),
                 velocities=np.asarray(state.velocities, dtype=np.float32),
@@ -128,19 +186,31 @@ def run(
                 snapshot_kwargs["cube_position"] = cube_pos
                 snapshot_kwargs["cube_rotation"] = cube_rot
             np.savez_compressed(out / f"snapshot_{step:05d}.npz", **snapshot_kwargs)
+            n_snapshots += 1
 
-        if log_every > 0 and (step % log_every == 0 or step == 1 or step == steps):
+        if log_every > 0 and (step % log_every == 0 or step == 1 or is_final_step):
             elapsed = time.perf_counter() - sim_wall_t0
             max_v = float(report.max_velocity) if report is not None else 0.0
-            eta_s = elapsed / step * (steps - step)
             cube_info = (
                 f"cube=({cube_pos[0]:.3f},{cube_pos[1]:.3f},{cube_pos[2]:.3f})  "
                 if cube_pos is not None
                 else ""
             )
+            # Solver convergence belongs in the step log: max_v alone cannot
+            # distinguish a converged step from one that hit max_iterations and
+            # gave up, which is the difference between a stable run and a run
+            # that is quietly being rescued by the CFL controller.
+            conv = (
+                f"p_it={report.pressure.iterations:2d} "
+                f"p_err={report.pressure_actual_percent:.4f}% "
+                f"d_it={report.divergence.iterations:2d} "
+                f"d_err={report.divergence_actual_percent:.4f}%  "
+                if report is not None
+                else ""
+            )
             print(
-                f"step {step:5d}/{steps}  t={sim_time:6.3f}s  {cube_info}"
-                f"max_v={max_v:.3f}  wall={elapsed:7.1f}s  eta={eta_s/60:5.1f}min",
+                f"step {step:5d}  t={sim_time:6.3f}s  dt={dt_used:.5f}  {cube_info}"
+                f"{conv}max_v={max_v:.3f}  wall={elapsed:7.1f}s",
                 flush=True,
             )
 
@@ -154,10 +224,7 @@ def run(
         )
 
     total_wall = time.perf_counter() - sim_wall_t0
-    n_snapshots = len(range(save_every, steps + 1, save_every)) if save_every > 0 else 0
-    if save_every > 0 and steps % save_every != 0:
-        n_snapshots += 1  # final step is always saved even if off-cadence
-    print(f"\n=== done: {steps} steps, {total_wall/60:.1f} min wall time ===", flush=True)
+    print(f"\n=== done: {step} steps, T={sim_time:.6f}s, {total_wall/60:.1f} min wall time ===", flush=True)
     extra = " + cube_trajectory.npz" if cube_trajectory else ""
     print(f"wrote {n_snapshots} snapshots{extra} + config.json to {out}", flush=True)
 
@@ -165,6 +232,7 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Full-res dam break, optional floating cube.")
     parser.add_argument("--steps", type=int, default=1000)
+    parser.add_argument("--end-time", type=float, default=None, help="Run adaptively until this physical time.")
     parser.add_argument("--dt", type=float, default=0.002)
     parser.add_argument("--particle-count", type=int, default=60, help="Particles per axis (particle_count^3 total).")
     parser.add_argument("--output-dir", type=str, default="outputs/dam_break_full")
@@ -172,7 +240,16 @@ def main() -> None:
     parser.add_argument("--save-every", type=int, default=1, help="Save a snapshot every N steps (final step always saved).")
     parser.add_argument("--with-cube", action="store_true", help="Drop a lighter-than-water rigid cube into the flood region.")
     args = parser.parse_args()
-    run(args.steps, args.dt, args.output_dir, args.log_every, args.particle_count, args.with_cube, args.save_every)
+    run(
+        None if args.end_time is not None else args.steps,
+        args.dt,
+        args.output_dir,
+        args.log_every,
+        args.particle_count,
+        args.with_cube,
+        args.save_every,
+        args.end_time,
+    )
 
 
 if __name__ == "__main__":

@@ -58,8 +58,9 @@ struct BenderBoundaryBatchView {
   const int32_t* closed_faces = nullptr;      // [B,6]
 };
 
-// Runs the boundary update for every body in one call. Output buffers are
-// [B*N, .] body-major, indexed body b / particle i at row b*N + i.
+// Runs the boundary update for every body in one call. Only the contact point
+// and volume are materialized per fluid particle. Rigid point velocities are
+// evaluated from the small body kinematics arrays where they are consumed.
 void ComputeBenderBoundaryStateBatched(
     const Real* positions,
     const Real* velocities,
@@ -72,7 +73,6 @@ void ComputeBenderBoundaryStateBatched(
     Real* boundary_positions,
     Real* boundary_volumes,
     Real* boundary_velocities,
-    Real* boundary_normals,
     Real* diagnostics);
 
 }  // namespace hagelslag

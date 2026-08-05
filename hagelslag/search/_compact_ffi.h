@@ -27,33 +27,25 @@ SearchStats UpdateNeighborhoodSearch(
 
 CompactNSearch::PointSet const* FluidPointSet(int64_t cache_id);
 
-// Per-step precomputed V_j * gradW_ij for every fluid-fluid neighbor entry,
-// laid out CSR-style: pair_offsets has active_count+1 entries; particle i's
-// entries occupy v_gradW[3*pair_offsets[i] .. 3*pair_offsets[i+1]) in the same
-// order as PointSet::neighbor_list(0, i). Skipped neighbors (self, inactive,
-// out-of-range) get a zero vector so the index stays aligned with the list.
-// Returns nullptr if not computed for this cache. Computed once per step by the
-// density-factor kernel and reused by the divergence/pressure solves.
+// V_j*gradW_ij values computed from the scalar g(q) lookup table once per
+// step. Flat neighbor ids share the same offsets so the hot solver sweeps can
+// read contiguous streams.
 struct PrecomputedVGradW {
-  const Real* v_gradW = nullptr;      // 3 * total_pairs
-  const int64_t* pair_offsets = nullptr;  // active_count + 1
-  const unsigned int* neighbor_ids = nullptr;  // total_pairs, aligned with v_gradW rows
+  const Real* values = nullptr;
+  const int64_t* offsets = nullptr;
+  const unsigned int* neighbor_ids = nullptr;
   int64_t active_count = 0;
 };
 
-PrecomputedVGradW GetPrecomputedVGradW(int64_t cache_id);
-
-// Provides mutable storage sized for the given active_count and per-particle
-// neighbor counts so a kernel can fill it in place. total_pairs must equal the
-// sum of neighbor-list lengths over active particles.
 struct PrecomputedVGradWStorage {
-  Real* v_gradW = nullptr;
-  int64_t* pair_offsets = nullptr;
+  Real* values = nullptr;
+  int64_t* offsets = nullptr;
   unsigned int* neighbor_ids = nullptr;
 };
 
 PrecomputedVGradWStorage PreparePrecomputedVGradW(
     int64_t cache_id, int64_t active_count, int64_t total_pairs);
+PrecomputedVGradW GetPrecomputedVGradW(int64_t cache_id);
 
 bool SortParticleFields(
     int64_t cache_id,
@@ -64,9 +56,7 @@ bool SortParticleFields(
     Real* positions,
     Real* velocities,
     Real* densities,
-    Real* masses,
     Real* volumes,
-    Real* factors,
     Real* pressure_rho2,
     Real* pressure_rho2_v,
     bool* active);

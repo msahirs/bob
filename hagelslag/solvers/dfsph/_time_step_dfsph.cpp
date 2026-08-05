@@ -41,11 +41,8 @@ inline void Mat3Vec(const Real* matrix, const Real* vector, Real* out) {
 }
 
 struct DfsphScratch {
-  std::vector<Real> density_change;
-  std::vector<Real> density_adv;
-  std::vector<Real> pressure;
+  std::vector<Real> source;
   std::vector<Real> accel;
-  std::vector<Real> aij;
   std::vector<Real> body_linear_accel;
   std::vector<Real> body_angular_accel;
 };
@@ -54,11 +51,8 @@ thread_local DfsphScratch g_scratch;
 
 inline DfsphScratch& Scratch(int64_t n) {
   DfsphScratch& scratch = g_scratch;
-  scratch.density_change.resize(n);
-  scratch.density_adv.resize(n);
-  scratch.pressure.resize(n);
+  scratch.source.resize(n);
   scratch.accel.resize(3 * n);
-  scratch.aij.resize(n);
   return scratch;
 }
 
@@ -132,19 +126,14 @@ void ComputePressureAccel(
     for (int64_t i = 0; i < n; ++i) {
       Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
       if (fluid.active[i]) {
-        const int64_t row_begin = fluid.pair_offsets[i];
-        const int64_t row_count = fluid.pair_offsets[i + 1] - row_begin;
-        const unsigned int* ids = fluid.neighbor_ids + row_begin;
+        const int64_t row_begin = fluid.v_gradW_offsets[i];
+        const int64_t row_count = fluid.v_gradW_offsets[i + 1] - row_begin;
         const Real* vg_row = fluid.v_gradW + 3 * row_begin;
-        // No validity guard: the density pass zeroed vg for any pair whose
-        // neighbor is outside the active range, so those contributions are
-        // exactly zero; skipping the per-neighbor active[] load saves a random
-        // byte read in every solver sweep.
+        const unsigned int* ids = fluid.neighbor_ids + row_begin;
         for (int64_t k = 0; k < row_count; ++k) {
           const int64_t j = static_cast<int64_t>(ids[k]);
-          // coeff*grad == -(p_i+p_j) * (V_j*gradW) == -(p_i+p_j) * vg.
-          const Real coeff = -(pressure[i] + pressure[j]);
           const Real* vg = vg_row + 3 * k;
+          const Real coeff = -(pressure[i] + pressure[j]);
           ax += coeff * vg[0];
           ay += coeff * vg[1];
           az += coeff * vg[2];
@@ -198,18 +187,17 @@ void ComputeDensityChange(
   for (int64_t i = 0; i < n; ++i) {
     Real change = Real{0.0};
     if (fluid.active[i]) {
-      const int64_t row_begin = fluid.pair_offsets[i];
-      const int64_t row_count = fluid.pair_offsets[i + 1] - row_begin;
-      const unsigned int* ids = fluid.neighbor_ids + row_begin;
+      const int64_t row_begin = fluid.v_gradW_offsets[i];
+      const int64_t row_count = fluid.v_gradW_offsets[i + 1] - row_begin;
       const Real* vg_row = fluid.v_gradW + 3 * row_begin;
-      // No validity guard: vg is zero for pairs the old guard skipped (see
-      // ComputePressureAccel).
+      const unsigned int* ids = fluid.neighbor_ids + row_begin;
       for (int64_t k = 0; k < row_count; ++k) {
         const int64_t j = static_cast<int64_t>(ids[k]);
         const Real* vg = vg_row + 3 * k;
-        change += ((velocities[3 * i + 0] - velocities[3 * j + 0]) * vg[0] +
-                   (velocities[3 * i + 1] - velocities[3 * j + 1]) * vg[1] +
-                   (velocities[3 * i + 2] - velocities[3 * j + 2]) * vg[2]);
+        change +=
+            (velocities[3 * i + 0] - velocities[3 * j + 0]) * vg[0] +
+            (velocities[3 * i + 1] - velocities[3 * j + 1]) * vg[1] +
+            (velocities[3 * i + 2] - velocities[3 * j + 2]) * vg[2];
       }
       ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t /*body*/) {
           Real dx[3], grad[3];
@@ -234,30 +222,27 @@ void ComputeDensityChange(
   }
 }
 
-void ComputeAijPj(
+Real ComputeAijPj(
     CompactNSearch::PointSet const& ps,
     const FluidModelView& fluid,
     const Real* accel,
     const Real* body_linear_accel,
     const Real* body_angular_accel,
-    Real* out) {
+    int64_t i) {
   const int64_t n = fluid.active_count;
-  HAGELSLAG_GATHER_PARALLEL_FOR
-  for (int64_t i = 0; i < n; ++i) {
-    Real value = Real{0.0};
-    if (fluid.active[i]) {
-      const int64_t row_begin = fluid.pair_offsets[i];
-      const int64_t row_count = fluid.pair_offsets[i + 1] - row_begin;
-      const unsigned int* ids = fluid.neighbor_ids + row_begin;
+  Real value = Real{0};
+  if (fluid.active[i]) {
+      const int64_t row_begin = fluid.v_gradW_offsets[i];
+      const int64_t row_count = fluid.v_gradW_offsets[i + 1] - row_begin;
       const Real* vg_row = fluid.v_gradW + 3 * row_begin;
-      // No validity guard: vg is zero for pairs the old guard skipped (see
-      // ComputePressureAccel).
+      const unsigned int* ids = fluid.neighbor_ids + row_begin;
       for (int64_t k = 0; k < row_count; ++k) {
         const int64_t j = static_cast<int64_t>(ids[k]);
         const Real* vg = vg_row + 3 * k;
-        value += ((accel[3 * i + 0] - accel[3 * j + 0]) * vg[0] +
-                  (accel[3 * i + 1] - accel[3 * j + 1]) * vg[1] +
-                  (accel[3 * i + 2] - accel[3 * j + 2]) * vg[2]);
+        value +=
+            (accel[3 * i + 0] - accel[3 * j + 0]) * vg[0] +
+            (accel[3 * i + 1] - accel[3 * j + 1]) * vg[1] +
+            (accel[3 * i + 2] - accel[3 * j + 2]) * vg[2];
       }
       ForEachBoundaryNeighbor(fluid, ps, i, [&](int64_t j, int64_t body) {
           Real dx[3], grad[3];
@@ -283,9 +268,8 @@ void ComputeAijPj(
               + (accel[3 * i + 1] - boundary_accel[1]) * vg[1]
               + (accel[3 * i + 2] - boundary_accel[2]) * vg[2];
       });
-    }
-    out[i] = value;
   }
+  return value;
 }
 
 }  // namespace
@@ -298,44 +282,22 @@ void ComputeDensitiesAndFactors(
     Real* neighbor_counts,
     Real* boundary_kernel_sums,
     Real* v_gradW,
-    int64_t* pair_offsets,
+    int64_t* v_gradW_offsets,
     unsigned int* neighbor_ids) {
   const int64_t n = fluid.active_count;
   const Real w0 = CubicKernel(Real{0.0}, fluid.support_radius);
-  // Parallel blocked prefix sum for the CSR row offsets of precomputed
-  // V_j*gradW. Every size-dependent phase is distributed across the OpenMP
-  // team; only the prefix over the team-sized block totals is scalar.
-  const int thread_count = std::max(1, omp_get_max_threads());
-  std::vector<int64_t> block_sums(static_cast<size_t>(thread_count), 0);
-  std::vector<int64_t> block_offsets(static_cast<size_t>(thread_count), 0);
   #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
-    pair_offsets[i + 1] = static_cast<int64_t>(ps.neighbor_list(0, static_cast<unsigned int>(i)).size());
+    v_gradW_offsets[i + 1] = static_cast<int64_t>(
+        ps.neighbor_list(0, static_cast<unsigned int>(i)).size());
   }
-  #pragma omp parallel for schedule(static)
-  for (int t = 0; t < thread_count; ++t) {
-    const int64_t begin = n * t / thread_count;
-    const int64_t end = n * (t + 1) / thread_count;
-    int64_t sum = 0;
-    for (int64_t i = begin; i < end; ++i) sum += pair_offsets[i + 1];
-    block_sums[static_cast<size_t>(t)] = sum;
+  int64_t offset = 0;
+  for (int64_t i = 0; i < n; ++i) {
+    const int64_t count = v_gradW_offsets[i + 1];
+    v_gradW_offsets[i] = offset;
+    offset += count;
   }
-  for (int t = 1; t < thread_count; ++t) {
-    block_offsets[static_cast<size_t>(t)] =
-        block_offsets[static_cast<size_t>(t - 1)] + block_sums[static_cast<size_t>(t - 1)];
-  }
-  #pragma omp parallel for schedule(static)
-  for (int t = 0; t < thread_count; ++t) {
-    const int64_t begin = n * t / thread_count;
-    const int64_t end = n * (t + 1) / thread_count;
-    int64_t offset = block_offsets[static_cast<size_t>(t)];
-    for (int64_t i = begin; i < end; ++i) {
-      const int64_t count = pair_offsets[i + 1];
-      pair_offsets[i] = offset;
-      offset += count;
-    }
-    if (t == thread_count - 1) pair_offsets[n] = offset;
-  }
+  v_gradW_offsets[n] = offset;
   HAGELSLAG_GATHER_PARALLEL_FOR
   for (int64_t i = 0; i < n; ++i) {
     Real rho_sum = fluid.active[i] ? fluid.volumes[i] * w0 : Real{0.0};
@@ -343,23 +305,24 @@ void ComputeDensitiesAndFactors(
     Real sum_grad_sq = Real{0.0};
     Real boundary_kernel_sum = Real{0.0};
     Real count = Real{0.0};
-    Real* vg_row = v_gradW + 3 * pair_offsets[i];
-    unsigned int* ids_row = neighbor_ids + pair_offsets[i];
     {
       auto const& neighbors = ps.neighbor_list(0, static_cast<unsigned int>(i));
       const bool active_i = fluid.active[i];
+      Real* vg_row = v_gradW + 3 * v_gradW_offsets[i];
+      unsigned int* ids_row = neighbor_ids + v_gradW_offsets[i];
       for (size_t k = 0; k < neighbors.size(); ++k) {
-        const int64_t j = static_cast<int64_t>(neighbors[k]);
-        ids_row[k] = neighbors[k];
-        Real* vg = vg_row + 3 * k;
+        const unsigned int j_u = neighbors[k];
+        const int64_t j = static_cast<int64_t>(j_u);
+        ids_row[k] = j_u;
         if (!active_i || j < 0 || j >= n || !fluid.active[j]) {
-          vg[0] = Real{0}; vg[1] = Real{0}; vg[2] = Real{0};
+          Real* vg = vg_row + 3 * k;
+          vg[0] = vg[1] = vg[2] = Real{0};
           continue;
         }
         Real dx[3], grad[3];
         Displacement(fluid.positions, i, j, dx);
         rho_sum += fluid.volumes[j] * CubicKernelAndGrad(dx, fluid.support_radius, grad);
-        // V_j*gradW: used here for the factor AND stored for the solves.
+        Real* vg = vg_row + 3 * k;
         vg[0] = fluid.volumes[j] * grad[0];
         vg[1] = fluid.volumes[j] * grad[1];
         vg[2] = fluid.volumes[j] * grad[2];
@@ -386,6 +349,8 @@ void ComputeDensitiesAndFactors(
     }
     sum_grad_sq += grad_i[0] * grad_i[0] + grad_i[1] * grad_i[1] + grad_i[2] * grad_i[2];
     densities[i] = fluid.active[i] ? fluid.density0 * rho_sum : fluid.density0;
+    // Equation (8): reject an ill-conditioned alpha denominator. This is the
+    // m_eps=1e-5 clamp used by the supplied SPlisHSPlasH implementation.
     factors[i] = (sum_grad_sq > Real{1.0e-5}) ? Real{1.0} / sum_grad_sq : Real{0.0};
     neighbor_counts[i] = count;
     boundary_kernel_sums[i] = boundary_kernel_sum;
@@ -412,10 +377,9 @@ void SolveDivergence(
   const int64_t n = fluid.active_count;
   Copy3(fluid.velocities, velocities_out, fluid.capacity);
   DfsphScratch& scratch = Scratch(n);
-  Real* density_change = scratch.density_change.data();
-  Real* pressure = scratch.pressure.data();
+  Real* density_change = scratch.source.data();
+  Real* pressure = pressure_out;
   Real* accel = scratch.accel.data();
-  Real* aij = scratch.aij.data();
   ComputeDensityChange(ps, fluid, fluid.velocities, density_change);
   const Real eta = (config.max_error_percent * Real{0.01} * fluid.density0) / dt;
   #pragma omp parallel for schedule(static)
@@ -423,6 +387,10 @@ void SolveDivergence(
     const bool valid = fluid.active[i] && neighbor_counts[i] >= Real{20.0};
     const Real dc = valid ? std::max(density_change[i], Real{0.0}) : Real{0.0};
     density_change[i] = dc;
+    // DFSPH warm start, mirroring SPlisHSPlasH warmstartDivergenceSolve:
+    // 0.5 * min(pv_rho2, 0.5) * invH.  The 0.5 relaxation is not IISPH-specific
+    // -- TimeStepDFSPH::divergenceSolve applies it verbatim.  Reusing the full
+    // previous stiffness overshoots on the first iteration.
     pressure[i] = (config.warmstart && dc > Real{0.0})
         ? Real{0.5} * std::min(data.pressure_rho2_v[i], Real{0.5}) / dt
         : dc * data.factors[i] / dt;
@@ -433,15 +401,16 @@ void SolveDivergence(
     ClearBodyReaction(fluid);
     ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
     ComputeTrialBodyAcceleration(fluid, scratch);
-    ComputeAijPj(ps, fluid, accel, scratch.body_linear_accel.data(),
-                 scratch.body_angular_accel.data(), aij);
-    // Fused pressure update + mean-error reduction: one sweep instead of an
-    // update pass followed by a separate residual-array reduction.
+    // Compute A*p directly in the pressure update. It is consumed once, so a
+    // per-particle intermediate array only adds memory traffic and storage.
     double err_sum = 0.0;
     int64_t err_count = 0;
     #pragma omp parallel for schedule(static) reduction(+:err_sum,err_count)
     for (int64_t i = 0; i < n; ++i) {
-      const Real diff = -density_change[i] - dt * aij[i];
+      const Real aij = ComputeAijPj(
+          ps, fluid, accel, scratch.body_linear_accel.data(),
+          scratch.body_angular_accel.data(), i);
+      const Real diff = -density_change[i] - dt * aij;
       if (fluid.active[i]) {
         Real value = std::min(diff, Real{0.0});
         if (neighbor_counts[i] < Real{20.0}) value = Real{0.0};
@@ -464,7 +433,7 @@ void SolveDivergence(
       velocities_out[3 * i + 0] = fluid.velocities[3 * i + 0] + dt * accel[3 * i + 0];
       velocities_out[3 * i + 1] = fluid.velocities[3 * i + 1] + dt * accel[3 * i + 1];
       velocities_out[3 * i + 2] = fluid.velocities[3 * i + 2] + dt * accel[3 * i + 2];
-      pressure_out[i] = pressure[i] * dt;
+      pressure_out[i] *= dt;
     } else {
       pressure_out[i] = Real{0.0};
     }
@@ -539,15 +508,15 @@ void SolvePressure(
   const int64_t n = fluid.active_count;
   Copy3(fluid.velocities, velocities_out, fluid.capacity);
   DfsphScratch& scratch = Scratch(n);
-  Real* density_change = scratch.density_change.data();
-  Real* density_adv = scratch.density_adv.data();
-  Real* pressure = scratch.pressure.data();
+  Real* density_adv = scratch.source.data();
+  Real* pressure = pressure_out;
   Real* accel = scratch.accel.data();
-  Real* aij = scratch.aij.data();
-  ComputeDensityChange(ps, fluid, fluid.velocities, density_change);
+  ComputeDensityChange(ps, fluid, fluid.velocities, density_adv);
   #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < n; ++i) {
-    density_adv[i] = fluid.densities[i] / fluid.density0 + dt * density_change[i];
+    density_adv[i] = fluid.densities[i] / fluid.density0 + dt * density_adv[i];
+    // DFSPH warm start, mirroring SPlisHSPlasH pressureSolve:
+    // 0.5 * min(p_rho2, 0.00025) * invH2.
     pressure[i] = (config.warmstart && density_adv[i] > Real{1.0})
         ? Real{0.5} * std::min(data.pressure_rho2[i], Real{0.00025}) / (dt * dt)
         : std::max(density_adv[i] - Real{1.0}, Real{0.0}) * data.factors[i] / (dt * dt);
@@ -559,15 +528,16 @@ void SolvePressure(
     ClearBodyReaction(fluid);
     ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/true);
     ComputeTrialBodyAcceleration(fluid, scratch);
-    ComputeAijPj(ps, fluid, accel, scratch.body_linear_accel.data(),
-                 scratch.body_angular_accel.data(), aij);
-    // Fused pressure update + mean-error reduction: one sweep instead of an
-    // update pass followed by a separate residual-array reduction.
+    // As in the divergence solve, consume A*p immediately and avoid an aij[]
+    // intermediate that has no reuse.
     double err_sum = 0.0;
     int64_t err_count = 0;
     #pragma omp parallel for schedule(static) reduction(+:err_sum,err_count)
     for (int64_t i = 0; i < n; ++i) {
-      const Real diff = Real{1.0} - density_adv[i] - dt * dt * aij[i];
+      const Real aij = ComputeAijPj(
+          ps, fluid, accel, scratch.body_linear_accel.data(),
+          scratch.body_angular_accel.data(), i);
+      const Real diff = Real{1.0} - density_adv[i] - dt * dt * aij;
       if (fluid.active[i]) {
         err_sum += static_cast<double>(-fluid.density0 * std::min(diff, Real{0.0}));
         err_count += 1;
@@ -588,7 +558,7 @@ void SolvePressure(
       velocities_out[3 * i + 0] = fluid.velocities[3 * i + 0] + dt * accel[3 * i + 0];
       velocities_out[3 * i + 1] = fluid.velocities[3 * i + 1] + dt * accel[3 * i + 1];
       velocities_out[3 * i + 2] = fluid.velocities[3 * i + 2] + dt * accel[3 * i + 2];
-      pressure_out[i] = pressure[i] * dt * dt;
+      pressure_out[i] *= dt * dt;
     } else {
       pressure_out[i] = Real{0.0};
     }
@@ -603,9 +573,7 @@ void Integrate(
     const Real* positions,
     const Real* velocities,
     const Real* densities,
-    const Real* masses,
     const Real* volumes,
-    const Real* factors,
     const Real* pressure_rho2,
     const Real* pressure_rho2_v,
     const bool* active,
@@ -615,9 +583,7 @@ void Integrate(
     Real* positions_out,
     Real* velocities_out,
     Real* densities_out,
-    Real* masses_out,
     Real* volumes_out,
-    Real* factors_out,
     Real* pressure_out,
     Real* pressure_v_out,
     bool* active_out,
@@ -625,9 +591,7 @@ void Integrate(
   Copy3(positions, positions_out, capacity);
   Copy3(velocities, velocities_out, capacity);
   Copy1(densities, densities_out, capacity);
-  Copy1(masses, masses_out, capacity);
   Copy1(volumes, volumes_out, capacity);
-  Copy1(factors, factors_out, capacity);
   Copy1(pressure_rho2, pressure_out, capacity);
   Copy1(pressure_rho2_v, pressure_v_out, capacity);
   Copy1(active, active_out, capacity);

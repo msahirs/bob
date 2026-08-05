@@ -54,7 +54,10 @@ class DamBreakConfig:
     max_divergence_iterations: int = 100
     min_pressure_iterations: int = 2
     min_divergence_iterations: int = 1
-    max_density_error_percent: float = 0.02
+    # DFSPH paper / supplied SPlisHSPlasH defaults: maintain average density
+    # error below 0.01% and the density change induced by divergence below
+    # 0.1%.  Both solvers additionally clamp negative stiffness to zero.
+    max_density_error_percent: float = 0.01
     max_divergence_error_percent: float = 0.1
     jacobi_omega: float = 0.5
     enable_pressure_warmstart: bool = True
@@ -210,6 +213,16 @@ class DamBreakConfig:
     @property
     def fluid_volume(self) -> float:
         sx, sy, sz = self.spacing_vec
+        # SPlisHSPlasH FluidModel::initMasses: V = 0.8*d^3.  The 0.8 is NOT an
+        # optional startup heuristic -- it is the volume fraction the Bender2019
+        # volume map is calibrated against.  _build_boundary_volume_nodes scales
+        # the boundary volume integral by the same 0.8, so dropping it here (and
+        # only here) leaves the wall contributing ~13% less density than the
+        # fluid does for the same geometry.  Particles then have to pack closer
+        # to a wall than to each other to reach rho0, which is what destabilises
+        # the solver on boundary contact.  Both factors must agree; keep them at
+        # SPlisHSPlasH's value.  A rest lattice therefore starts at 0.8*rho0 and
+        # settles, which also avoids a pressure shock on the first step.
         return 0.8 * sx * sy * sz
 
     @property

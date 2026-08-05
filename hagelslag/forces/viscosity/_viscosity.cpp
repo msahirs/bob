@@ -57,14 +57,10 @@ void ApplyStandardViscosity(
   for (int64_t i = 0; i < n; ++i) {
     if (!fluid.active[i]) continue;
     Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
-    const int64_t row_begin = fluid.pair_offsets[i];
-    const int64_t row_count = fluid.pair_offsets[i + 1] - row_begin;
-    const unsigned int* ids = fluid.neighbor_ids + row_begin;
-    // V_j*gradW is precomputed by the density pass; coeff below therefore
-    // omits the V_j factor that the recomputed-gradient form carried.
+    const int64_t row_begin = fluid.v_gradW_offsets[i];
+    const int64_t row_count = fluid.v_gradW_offsets[i + 1] - row_begin;
     const Real* vg_row = fluid.v_gradW + 3 * row_begin;
-    // No validity guard: the density pass zeroed vg for any pair the guard
-    // would have skipped, so those contributions are exactly zero.
+    const unsigned int* ids = fluid.neighbor_ids + row_begin;
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       Real dx[3];

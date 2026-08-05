@@ -136,17 +136,14 @@ inline void BoundaryPointVelocity(const BenderBoundaryView& b, const Real* x, Re
   v[2] = b.rigid_velocity[2] + b.rigid_angular_velocity[0] * rel[1] - b.rigid_angular_velocity[1] * rel[0];
 }
 
-// Boundary state of one active fluid particle against one body. The three
-// out-slots (each already initialized to the copy-through/zero defaults by the
-// caller) are overwritten only when the particle maps into the body's contact
-// band or has tunneled. Counter deltas are accumulated into the reduction
-// variables. Extracted verbatim from the single-body loop so the single-body
-// and batched entry points stay bit-identical.
+// Boundary state of one active fluid particle against one body. The contact
+// point and volume are overwritten only when the particle maps into the body's
+// contact band or has tunneled.
 inline void ProcessBoundaryParticle(
     const BenderBoundaryView& boundary, const Real* xi,
     Real* boundary_position, Real* boundary_volume, Real* boundary_velocity,
-    Real* boundary_normal, int64_t& active_boundary_count,
-    int64_t& tunneled_count) {
+    Real* position_out, Real* velocity_out,
+    int64_t& active_boundary_count, int64_t& tunneled_count) {
   Real local[3];
   WorldToLocal(boundary, xi, local);
   int cell_id = -1;
@@ -183,16 +180,21 @@ inline void ProcessBoundaryParticle(
       boundary_position[0] = xi[0] - d * normal[0];
       boundary_position[1] = xi[1] - d * normal[1];
       boundary_position[2] = xi[2] - d * normal[2];
-      boundary_normal[0] = normal[0];
-      boundary_normal[1] = normal[1];
-      boundary_normal[2] = normal[2];
       BoundaryPointVelocity(boundary, boundary_position, boundary_velocity);
       *boundary_volume = volume;
       active_boundary_count += 1;
     }
   } else if (dist <= Real{0}) {
-    // Preserve particle momentum and keep a penetrated query coupled to the
-    // boundary. Nonpenetration belongs to the interface solve.
+    // Particle has tunneled into the solid. Mirrors SPlisHSPlasH
+    // TimeStep::computeVolumeAndBoundaryX's animateParticle fallback: drop the
+    // boundary coupling for this step and walk the particle back out along the
+    // surface normal in small steps.
+    //
+    // The coupling MUST be dropped rather than kept. The contact point for a
+    // penetrated particle would be xi - dist*n, which for dist <= 0 lies on the
+    // *fluid* side of xi, so xi - xj points into the solid and the pressure
+    // acceleration -p_i*V_j*gradW then drives the particle further in -- a
+    // penetrated particle could never recover.
     Real normal[3];
     RotateVectorToWorld(boundary, grad_local, normal);
     const Real normal_len = std::sqrt(Dot3(normal, normal));
@@ -200,18 +202,14 @@ inline void ProcessBoundaryParticle(
       normal[0] /= normal_len;
       normal[1] /= normal_len;
       normal[2] /= normal_len;
-      const Real volume =
-          QueryFieldAtCell(boundary, boundary.volume_nodes, cell_id, cell_xi);
-      boundary_position[0] = xi[0] - dist * normal[0];
-      boundary_position[1] = xi[1] - dist * normal[1];
-      boundary_position[2] = xi[2] - dist * normal[2];
-      boundary_normal[0] = normal[0];
-      boundary_normal[1] = normal[1];
-      boundary_normal[2] = normal[2];
-      BoundaryPointVelocity(boundary, boundary_position, boundary_velocity);
-      *boundary_volume = std::max(volume, Real{0});
-      if (*boundary_volume > Real{0}) active_boundary_count += 1;
+      Real delta = Real{2} * boundary.particle_radius - dist;
+      delta = std::min(delta, Real{0.1} * boundary.particle_radius);
+      position_out[0] = xi[0] + delta * normal[0];
+      position_out[1] = xi[1] + delta * normal[1];
+      position_out[2] = xi[2] + delta * normal[2];
+      velocity_out[0] = velocity_out[1] = velocity_out[2] = Real{0};
     }
+    *boundary_volume = Real{0};
     tunneled_count += 1;
   }
   // The map includes eight support radii of padding; out-of-map particles have
@@ -221,17 +219,12 @@ inline void ProcessBoundaryParticle(
 // Writes the copy-through / zeroed defaults for one particle's boundary slot.
 inline void DefaultBoundarySlot(
     const Real* xi, Real* boundary_position, Real* boundary_volume,
-    Real* boundary_velocity, Real* boundary_normal) {
+    Real* boundary_velocity) {
   *boundary_volume = Real{0};
   boundary_position[0] = xi[0];
   boundary_position[1] = xi[1];
   boundary_position[2] = xi[2];
-  boundary_velocity[0] = Real{0};
-  boundary_velocity[1] = Real{0};
-  boundary_velocity[2] = Real{0};
-  boundary_normal[0] = Real{0};
-  boundary_normal[1] = Real{0};
-  boundary_normal[2] = Real{0};
+  boundary_velocity[0] = boundary_velocity[1] = boundary_velocity[2] = Real{0};
 }
 
 // Extracts body b's single-body view from a batched, offset-indexed batch view.
@@ -274,7 +267,6 @@ void ComputeBenderBoundaryStateBatched(
     Real* boundary_positions,
     Real* boundary_volumes,
     Real* boundary_velocities,
-    Real* boundary_normals,
     Real* diagnostics) {
   const int64_t body_count = batch.body_count;
   const int64_t n = std::min<int64_t>(capacity, active_count);
@@ -304,12 +296,13 @@ void ComputeBenderBoundaryStateBatched(
     const Real* xi = positions + 3 * i;
     DefaultBoundarySlot(
         xi, boundary_positions + 3 * slot, boundary_volumes + slot,
-        boundary_velocities + 3 * slot, boundary_normals + 3 * slot);
+        boundary_velocities + 3 * slot);
     if (active[i]) {
       const BenderBoundaryView view = ViewForBody(batch, b);
       ProcessBoundaryParticle(
           view, xi, boundary_positions + 3 * slot, boundary_volumes + slot,
-          boundary_velocities + 3 * slot, boundary_normals + 3 * slot,
+          boundary_velocities + 3 * slot,
+          positions_out + 3 * i, velocities_out + 3 * i,
           active_boundary_count, tunneled_count);
     }
   }
@@ -323,7 +316,7 @@ void ComputeBenderBoundaryStateBatched(
     const int64_t slot = b * capacity + i;
     DefaultBoundarySlot(
         positions + 3 * i, boundary_positions + 3 * slot, boundary_volumes + slot,
-        boundary_velocities + 3 * slot, boundary_normals + 3 * slot);
+        boundary_velocities + 3 * slot);
     if (b == 0) {
       positions_out[3 * i + 0] = positions[3 * i + 0];
       positions_out[3 * i + 1] = positions[3 * i + 1];

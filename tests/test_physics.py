@@ -23,6 +23,7 @@ from hagelslag.kernels import (
 )
 from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
+from hagelslag.boundaries.volume_map import BoxVolumeMap
 from hagelslag.solvers.dfsph import DFSPH
 from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_all, _build_boundary_map_plan
 
@@ -71,22 +72,21 @@ class TestCubicKernel:
         A dense, regular 3D lattice should satisfy
         sum_j V_j * W(|xi - xj|) ≈ 1  (after density-normalisation).
         Here we verify the interior-particle reststate with the
-        standard volume V = 0.8 * d^3, h = 2*d.
+        standard volume V = d^3, h = 2*d.
         """
         h = 0.16
         d = 0.08  # diameter = h/2
-        V = 0.8 * d ** 3  # fluid_volume from DamBreakConfig
+        V = d ** 3  # fluid_volume from DamBreakConfig
         # Build a 5^3 lattice of interior neighbours
         coords = np.arange(-2, 3) * d
         gx, gy, gz = np.meshgrid(coords, coords, coords, indexing="ij")
         pts = np.column_stack((gx.ravel(), gy.ravel(), gz.ravel()))
         dists = np.linalg.norm(pts, axis=1)
         w_vals = cubic_kernel_value(jnp.asarray(dists, dtype=jnp.float32), h)
-        # With V = 0.8*d^3 and lattice spacing d, the discrete sum approximates:
-        # sum_j V * W(r_j) ≈ (V/d^3) * integral(W dr) = 0.8 * 1 = 0.8
-        # (not 1.0, because V < d^3; packing fraction is 0.8)
+        # With V = d^3 and lattice spacing d, the discrete sum approximates:
+        # sum_j V * W(r_j) ≈ (V/d^3) * integral(W dr) = 1.
         total = float(np.sum(V * w_vals))
-        assert abs(total - 0.8) < 0.03, f"Kernel normalisation error (expected ~0.8): {total:.4f}"
+        assert abs(total - 1.0) < 0.03, f"Kernel normalisation error (expected ~1.0): {total:.4f}"
 
     def test_gradW_direction(self):
         """gradient of W(|r|) points from xi toward xj (inward, in the -r direction).
@@ -301,25 +301,86 @@ class TestDensityComputation:
                 f"Density exceeds rho0 at init with {method}: {rho.max():.2f}"
             )
 
-    def test_interior_density_close_to_density0(self):
+    def test_interior_density_matches_rest_lattice(self):
         """
-        Interior particles (far from boundaries) should have density
-        within 5% of rho0 in the initial configuration.
+        A fully supported interior particle must read back the density its own
+        sampling implies: rho = rho0 * fluid_volume / (dx*dy*dz), because the
+        cubic-spline lattice sum sum_j W(r_j) * d^3 is 1 to within 0.01%.
+
+        The previous form of this test asserted rho within 5% of rho0 under a
+        ``if interior.sum() > 10`` guard.  The default DamBreakConfig yields 30
+        particles of which 6 are interior, so the guard was never true and the
+        assertions never ran.  This uses a block large enough to contain genuinely
+        bulk-supported particles, and states the expected value in terms of
+        fluid_volume so it stays correct under either volume convention.
         """
-        rho, solver = self._initial_densities("akinci2012")
-        h = solver.config.support_radius
-        domain_min = np.asarray(solver.config.domain_min)
-        domain_max = np.asarray(solver.config.domain_max)
-        pos = solver.positions
-        interior = np.all(
-            (pos > domain_min[None, :] + h) & (pos < domain_max[None, :] - h),
-            axis=1,
+        cfg = DamBreakConfig(
+            boundary_method="akinci2012",
+            dt=0.01,
+            domain_min=(0.0, 0.0, 0.0),
+            domain_max=(1.2, 1.2, 1.2),
+            fluid_min=(0.2, 0.2, 0.2),
+            fluid_max=(1.0, 1.0, 1.0),
+            fluid_counts=(12, 12, 12),
         )
-        if interior.sum() > 10:
-            rho_interior = rho[interior]
-            rho0 = solver.config.density0
-            assert rho_interior.max() <= 1.05 * rho0
-            assert rho_interior.min() >= 0.85 * rho0
+        solver = DFSPH(cfg)
+        solver._find_neighbors()
+        rho = np.asarray(solver.compute_densities())
+
+        spacing = np.asarray(cfg.spacing_vec)
+        h = cfg.support_radius
+        pos = np.asarray(solver.positions)
+        fluid_min = np.asarray(cfg.fluid_min)
+        fluid_max = np.asarray(cfg.fluid_max)
+        # "Interior" means a full kernel support of fluid on every side, so the
+        # particle sees no free surface and no boundary.
+        interior = np.all(
+            (pos > fluid_min[None, :] + h) & (pos < fluid_max[None, :] - h), axis=1
+        )
+        assert interior.sum() > 10, (
+            f"test is vacuous: only {interior.sum()} bulk-supported particles"
+        )
+
+        expected = cfg.density0 * cfg.fluid_volume / float(np.prod(spacing))
+        rho_interior = rho[interior]
+        np.testing.assert_allclose(rho_interior, expected, rtol=0.02)
+
+    def test_fluid_and_boundary_share_the_volume_convention(self):
+        """
+        The fluid's rest volume fraction and the Bender2019 volume map's scale
+        factor must be the same number (SPlisHSPlasH uses 0.8 for both:
+        FluidModel::initMasses and generateVolumeMap's ``0.8 * integrate(...)``).
+
+        rho_B = rho0 * V_B * W(|x - x*|) is summed directly alongside the fluid's
+        rho0 * sum_j V_j * W_ij, so if the two fractions disagree the wall
+        contributes proportionally more or less density than fluid does for the
+        same geometry.  Particles then equilibrate at the wrong distance from a
+        boundary, which destabilises the solver on contact while leaving bulk
+        flow looking correct.
+        """
+        cfg = DamBreakConfig(boundary_method="bender2019", dt=0.01)
+        fluid_fraction = cfg.fluid_volume / float(np.prod(np.asarray(cfg.spacing_vec)))
+
+        volume_map = BoxVolumeMap(
+            box_min=jnp.asarray(cfg.domain_min),
+            box_max=jnp.asarray(cfg.domain_max, dtype=jnp.float32),
+            support_radius=cfg.support_radius,
+            particle_radius=cfg.particle_radius,
+            map_resolution=jnp.asarray(cfg.boundary_map_resolution, dtype=jnp.int32),
+            map_thickness=cfg.boundary_map_thickness,
+            cache_dir=None,
+        )
+        # m_full_volume_value is scale * (volume of the quadrature ball), and the
+        # weights sum to that ball volume, so their ratio recovers the scale.
+        map_scale = volume_map.m_full_volume_value / float(
+            jnp.sum(volume_map.m_integration_weights)
+        )
+
+        assert map_scale == pytest.approx(fluid_fraction, rel=1e-6), (
+            f"fluid rest volume is {fluid_fraction:.4f}*d^3 but the volume map is "
+            f"built with scale {map_scale:.4f}; the wall would contribute "
+            f"{100 * (map_scale / fluid_fraction - 1):+.1f}% density relative to fluid"
+        )
 
 
 # ===========================================================================
@@ -347,9 +408,10 @@ class TestNativeFFITimestep:
     def test_lowered_step_contains_native_custom_calls(self):
         solver = DFSPH(self._small_cfg("akinci2012"))
         carry = solver._carry()
-        # Mirror _single_step: 12 fluid state values, boundary buffers, then the
-        # 4 rigid-body kinematics arrays (carry[13:17]).
-        args = carry[:12] + (solver.boundary_positions, solver.boundary_volumes) + carry[13:17]
+        # Mirror _single_step: 10 fluid/workspace values, boundary buffers, then
+        # the 4 rigid-body kinematics arrays (the diagnostic carry at index 10 is
+        # produced by, not consumed by, a step).
+        args = carry[:10] + (solver.boundary_positions, solver.boundary_volumes) + carry[11:15]
         hlo = solver._step_fn.lower(*args).compiler_ir(dialect="hlo").as_hlo_text()
         expected = (
             "hagelslag_search_update",
@@ -523,7 +585,7 @@ class TestBenderBoundaryXj:
         container = solver._bender_bodies()[0]
         diag_aval = jax.ShapeDtypeStruct((32,), solver.dtype)
         plan = _build_boundary_map_plan((container,), solver.dtype)
-        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _, _ = _boundary_update_all(
+        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_all(
             plan,
             solver._positions,
             solver._velocities,

@@ -48,7 +48,6 @@ FluidModelView MakeFluid(
   fluid.active = active.typed_data();
   fluid.boundary_positions = boundary_positions.typed_data();
   fluid.boundary_volumes = boundary_volumes.typed_data();
-  fluid.boundary_velocities = nullptr;
   fluid.capacity = positions.dimensions()[0];
   fluid.active_count = std::min<int64_t>(active_count, fluid.capacity);
   // Boundary buffers are laid out [boundary_body_count, boundary_count, .].
@@ -122,7 +121,6 @@ xffi::Error BenderBoundaryUpdateAllImpl(
     xffi::ResultBufferR2<XffiReal> boundary_positions,   // [B*N,3]
     xffi::ResultBufferR1<XffiReal> boundary_volumes,     // [B*N]
     xffi::ResultBufferR2<XffiReal> boundary_velocities,  // [B*N,3]
-    xffi::ResultBufferR2<XffiReal> boundary_normals,     // [B*N,3]
     xffi::ResultBufferR1<XffiReal> diagnostics,
     int64_t active_count) {
   if (auto err = CheckVec3(positions, "positions"); err.failure()) return err;
@@ -162,7 +160,6 @@ xffi::Error BenderBoundaryUpdateAllImpl(
       boundary_positions->typed_data(),
       boundary_volumes->typed_data(),
       boundary_velocities->typed_data(),
-      boundary_normals->typed_data(),
       diagnostics->typed_data());
   return xffi::Error::Success();
 }
@@ -174,6 +171,8 @@ xffi::Error DensityFactorImpl(
     xffi::BufferR2<XffiReal> boundary_positions,
     xffi::BufferR1<XffiReal> boundary_volumes,
     xffi::BufferR1<XffiReal> search_token,
+    xffi::BufferR1<XffiReal> /*densities_workspace*/,
+    xffi::BufferR1<XffiReal> /*factors_workspace*/,
     xffi::ResultBufferR1<XffiReal> densities,
     xffi::ResultBufferR1<XffiReal> factors,
     xffi::ResultBufferR1<XffiReal> neighbor_counts,
@@ -208,16 +207,14 @@ xffi::Error DensityFactorImpl(
       boundary_body_count,
       support_radius,
       density0);
-  // Allocate the per-step V_j*gradW storage; the density pass fills it in the
-  // same neighbor sweep it uses for densities/factors, and the divergence and
-  // pressure solves read it back (see AttachPrecomputedVGradW).
-  const int64_t n_active = fluid.active_count;
   int64_t total_pairs = 0;
   #pragma omp parallel for reduction(+:total_pairs) schedule(static)
-  for (int64_t i = 0; i < n_active; ++i) {
-    total_pairs += static_cast<int64_t>(ps->neighbor_list(0, static_cast<unsigned int>(i)).size());
+  for (int64_t i = 0; i < fluid.active_count; ++i) {
+    total_pairs += static_cast<int64_t>(
+        ps->neighbor_list(0, static_cast<unsigned int>(i)).size());
   }
-  PrecomputedVGradWStorage store = PreparePrecomputedVGradW(cache_id, n_active, total_pairs);
+  PrecomputedVGradWStorage lookup = PreparePrecomputedVGradW(
+      cache_id, fluid.active_count, total_pairs);
   const double t0 = omp_get_wtime();
   ComputeDensitiesAndFactors(
       fluid,
@@ -226,24 +223,18 @@ xffi::Error DensityFactorImpl(
       factors->typed_data(),
       neighbor_counts->typed_data(),
       boundary_kernel_sums->typed_data(),
-      store.v_gradW,
-      store.pair_offsets,
-      store.neighbor_ids);
+      lookup.values,
+      lookup.offsets,
+      lookup.neighbor_ids);
   diagnostics->typed_data()[3] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
 }
 
-// Attaches the per-step precomputed V_j*gradW (filled by the density pass) to
-// the fluid view for the divergence/pressure solves. Returns false if it is not
-// available for this cache/active_count, in which case the caller must error
-// rather than run without it (there is no separate recompute path).
-bool AttachPrecomputedVGradW(FluidModelView& fluid, int64_t cache_id) {
-  PrecomputedVGradW pre = GetPrecomputedVGradW(cache_id);
-  if (pre.v_gradW == nullptr || pre.active_count != fluid.active_count) return false;
-  fluid.v_gradW = pre.v_gradW;
-  fluid.pair_offsets = pre.pair_offsets;
-  fluid.neighbor_ids = pre.neighbor_ids;
-  return true;
+void AttachPrecomputedVGradW(FluidModelView& fluid, int64_t cache_id) {
+  const PrecomputedVGradW lookup = GetPrecomputedVGradW(cache_id);
+  fluid.v_gradW = lookup.values;
+  fluid.v_gradW_offsets = lookup.offsets;
+  fluid.neighbor_ids = lookup.neighbor_ids;
 }
 
 // Allocates a zeroed per-thread, per-body force/torque scratch buffer and wires
@@ -341,9 +332,7 @@ xffi::Error DivergenceSolveImpl(
       positions, velocities, densities_alias, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
   fluid.boundary_velocities = boundary_velocities.typed_data();
-  if (!AttachPrecomputedVGradW(fluid, cache_id)) {
-    return xffi::Error::InvalidArgument("density_factor must run before divergence_solve (missing precomputed V*gradW)");
-  }
+  AttachPrecomputedVGradW(fluid, cache_id);
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
   std::vector<Real> force_scratch, torque_scratch;
   const int64_t stride = SetupBodyForceAccumulators(
@@ -405,10 +394,8 @@ xffi::Error NonpressureImpl(
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
-  if (!AttachPrecomputedVGradW(fluid, cache_id)) {
-    return xffi::Error::InvalidArgument("density_factor must run before nonpressure_forces");
-  }
   fluid.boundary_velocities = boundary_velocities.typed_data();
+  AttachPrecomputedVGradW(fluid, cache_id);
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
   std::vector<Real> force_scratch, torque_scratch;
   const int64_t stride = SetupBodyForceAccumulators(
@@ -503,9 +490,7 @@ xffi::Error PressureSolveImpl(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
   fluid.boundary_velocities = boundary_velocities.typed_data();
-  if (!AttachPrecomputedVGradW(fluid, cache_id)) {
-    return xffi::Error::InvalidArgument("density_factor must run before pressure_solve (missing precomputed V*gradW)");
-  }
+  AttachPrecomputedVGradW(fluid, cache_id);
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
   std::vector<Real> force_scratch, torque_scratch;
   const int64_t stride = SetupBodyForceAccumulators(
@@ -535,9 +520,7 @@ xffi::Error IntegrateEmitSortImpl(
     xffi::BufferR2<XffiReal> positions,
     xffi::BufferR2<XffiReal> velocities,
     xffi::BufferR1<XffiReal> densities,
-    xffi::BufferR1<XffiReal> masses,
     xffi::BufferR1<XffiReal> volumes,
-    xffi::BufferR1<XffiReal> factors,
     xffi::BufferR1<XffiReal> pressure,
     xffi::BufferR1<XffiReal> pressure_v,
     xffi::BufferR1<xffi::PRED> active,
@@ -546,9 +529,7 @@ xffi::Error IntegrateEmitSortImpl(
     xffi::ResultBufferR2<XffiReal> positions_out,
     xffi::ResultBufferR2<XffiReal> velocities_out,
     xffi::ResultBufferR1<XffiReal> densities_out,
-    xffi::ResultBufferR1<XffiReal> masses_out,
     xffi::ResultBufferR1<XffiReal> volumes_out,
-    xffi::ResultBufferR1<XffiReal> factors_out,
     xffi::ResultBufferR1<XffiReal> pressure_out,
     xffi::ResultBufferR1<XffiReal> pressure_v_out,
     xffi::ResultBufferR1<xffi::PRED> active_out,
@@ -565,9 +546,7 @@ xffi::Error IntegrateEmitSortImpl(
       positions.typed_data(),
       velocities.typed_data(),
       densities.typed_data(),
-      masses.typed_data(),
       volumes.typed_data(),
-      factors.typed_data(),
       pressure.typed_data(),
       pressure_v.typed_data(),
       active.typed_data(),
@@ -577,9 +556,7 @@ xffi::Error IntegrateEmitSortImpl(
       positions_out->typed_data(),
       velocities_out->typed_data(),
       densities_out->typed_data(),
-      masses_out->typed_data(),
       volumes_out->typed_data(),
-      factors_out->typed_data(),
       pressure_out->typed_data(),
       pressure_v_out->typed_data(),
       active_out->typed_data(),
@@ -594,9 +571,7 @@ xffi::Error IntegrateEmitSortImpl(
       positions_out->typed_data(),
       velocities_out->typed_data(),
       densities_out->typed_data(),
-      masses_out->typed_data(),
       volumes_out->typed_data(),
-      factors_out->typed_data(),
       pressure_out->typed_data(),
       pressure_v_out->typed_data(),
       active_out->typed_data());
@@ -652,7 +627,6 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Ret<xffi::BufferR2<XffiReal>>()   // boundary_positions [B*N,3]
         .Ret<xffi::BufferR1<XffiReal>>()   // boundary_volumes [B*N]
         .Ret<xffi::BufferR2<XffiReal>>()   // boundary_velocities [B*N,3]
-        .Ret<xffi::BufferR2<XffiReal>>()   // boundary_normals [B*N,3]
         .Ret<xffi::BufferR1<XffiReal>>()   // diagnostics
         .Attr<int64_t>("active_count"));
 
@@ -665,6 +639,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR2<XffiReal>>()    // boundary_positions
         .Arg<xffi::BufferR1<XffiReal>>()    // boundary_volumes
         .Arg<xffi::BufferR1<XffiReal>>()    // search_token
+        .Arg<xffi::BufferR1<XffiReal>>()    // densities workspace
+        .Arg<xffi::BufferR1<XffiReal>>()    // factors workspace
         .Ret<xffi::BufferR1<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
@@ -804,15 +780,11 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
-        .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR1<xffi::PRED>>()
         .Arg<xffi::BufferR0<XffiReal>>()
         .Arg<xffi::BufferR0<xffi::S32>>()
         .Ret<xffi::BufferR2<XffiReal>>()
         .Ret<xffi::BufferR2<XffiReal>>()
-        .Ret<xffi::BufferR1<XffiReal>>()
-        .Ret<xffi::BufferR1<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()

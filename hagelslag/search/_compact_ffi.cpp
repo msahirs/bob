@@ -18,14 +18,11 @@ struct SearchCache {
   int64_t boundary_count = -1;
   std::unique_ptr<CompactNSearch::NeighborhoodSearch> search;
   bool initialized = false;
-  // Per-step precomputed V_j * gradW_ij and the matching flat neighbor-id CSR
-  // (see header). Reused across the divergence and pressure solves within a
-  // step.
   std::vector<Real> v_gradW;
-  std::vector<int64_t> pair_offsets;
+  std::vector<int64_t> v_gradW_offsets;
   std::vector<unsigned int> neighbor_ids;
-  int64_t vgradw_active_count = 0;
-  bool vgradw_ready = false;
+  int64_t v_gradW_active_count = 0;
+  bool v_gradW_ready = false;
 };
 
 std::mutex g_cache_mutex;
@@ -94,7 +91,7 @@ SearchStats UpdateNeighborhoodSearch(
   cache.search->find_neighbors();
   cache.active_count = stats.active_count;
   cache.boundary_count = search_boundary_count;
-  cache.vgradw_ready = false;  // neighbor topology changed; precompute is stale
+  cache.v_gradW_ready = false;
   stats.search_seconds = omp_get_wtime() - t0;
   return stats;
 }
@@ -110,18 +107,19 @@ PrecomputedVGradWStorage PreparePrecomputedVGradW(
   SearchCache* cache = CacheIfReady(cache_id);
   if (cache == nullptr) return {};
   cache->v_gradW.resize(static_cast<size_t>(3 * total_pairs));
-  cache->pair_offsets.resize(static_cast<size_t>(active_count + 1));
+  cache->v_gradW_offsets.resize(static_cast<size_t>(active_count + 1));
   cache->neighbor_ids.resize(static_cast<size_t>(total_pairs));
-  cache->vgradw_active_count = active_count;
-  cache->vgradw_ready = true;
-  return {cache->v_gradW.data(), cache->pair_offsets.data(), cache->neighbor_ids.data()};
+  cache->v_gradW_active_count = active_count;
+  cache->v_gradW_ready = true;
+  return {cache->v_gradW.data(), cache->v_gradW_offsets.data(),
+          cache->neighbor_ids.data()};
 }
 
 PrecomputedVGradW GetPrecomputedVGradW(int64_t cache_id) {
   SearchCache* cache = CacheIfReady(cache_id);
-  if (cache == nullptr || !cache->vgradw_ready) return {};
-  return {cache->v_gradW.data(), cache->pair_offsets.data(), cache->neighbor_ids.data(),
-          cache->vgradw_active_count};
+  if (cache == nullptr || !cache->v_gradW_ready) return {};
+  return {cache->v_gradW.data(), cache->v_gradW_offsets.data(), cache->neighbor_ids.data(),
+          cache->v_gradW_active_count};
 }
 
 bool SortParticleFields(
@@ -133,9 +131,7 @@ bool SortParticleFields(
     Real* positions,
     Real* velocities,
     Real* densities,
-    Real* masses,
     Real* volumes,
-    Real* factors,
     Real* pressure_rho2,
     Real* pressure_rho2_v,
     bool* active) {
@@ -154,9 +150,7 @@ bool SortParticleFields(
   ps.sort_field(reinterpret_cast<Vec3*>(positions));
   ps.sort_field(reinterpret_cast<Vec3*>(velocities));
   ps.sort_field(densities);
-  ps.sort_field(masses);
   ps.sort_field(volumes);
-  ps.sort_field(factors);
   ps.sort_field(pressure_rho2);
   ps.sort_field(pressure_rho2_v);
   ps.sort_field(active);

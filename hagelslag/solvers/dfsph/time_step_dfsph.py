@@ -57,14 +57,15 @@ class DFSPH:
         self._active_mask = self.execution.put_particles(jnp.ones(capacity, dtype=jnp.bool_))
         self._positions = self.execution.put_particles(initial_positions)
         self._velocities = self.execution.put_particles(jnp.zeros((capacity, 3), dtype=self.dtype))
-        self._accelerations = self.execution.put_particles(jnp.zeros((capacity, 3), dtype=self.dtype))
         self._densities = self.execution.put_particles(
             jnp.full((capacity,), float(self.config.density0), dtype=self.dtype)
+        )
+        self._factor_workspace = self.execution.put_particles(
+            jnp.zeros((capacity,), dtype=self.dtype)
         )
         self._volumes = self.execution.put_particles(
             jnp.full((capacity,), float(self.config.fluid_volume), dtype=self.dtype)
         )
-        self._masses = self.execution.put_particles(self._volumes * jnp.asarray(float(self.config.density0), dtype=self.dtype))
 
         # Selected non-pressure force models (pluggable, mirrors SPlisHSPlasH).
         self._viscosity = create_viscosity(self.config.viscosity_method)
@@ -144,9 +145,6 @@ class DFSPH:
         self.dt = jnp.asarray(float(self.config.dt), dtype=self.dtype)
         self.simulation_data = DFSPHSimulationData.allocate(self.particle_capacity, self.dtype)
         self.simulation_data = DFSPHSimulationData(
-            density_adv=self.execution.put_particles(self.simulation_data.density_adv),
-            factors=self.execution.put_particles(self.simulation_data.factors),
-            pressure_accel=self.execution.put_particles(self.simulation_data.pressure_accel),
             pressure_rho2=self.execution.put_particles(self.simulation_data.pressure_rho2),
             pressure_rho2_v=self.execution.put_particles(self.simulation_data.pressure_rho2_v),
         )
@@ -163,6 +161,7 @@ class DFSPH:
         self.last_step_diagnostics: dict[str, object] = {}
         self._native_diagnostics = jnp.zeros((32,), dtype=self.dtype)
         self._step_index = jnp.asarray(0, dtype=jnp.int32)
+        self._last_factors: jax.Array | None = None
         self._init_body_kinematics()
         self._neighbor_inspection = NativeNeighborInspection(
             boundary_kernel_weighted_sum=jnp.zeros((capacity,), dtype=self.dtype),
@@ -252,7 +251,9 @@ class DFSPH:
         return self.densities
 
     def compute_factors(self) -> jax.Array:
-        return self._trim_particles(self.simulation_data.factors)
+        if self._last_factors is None:
+            self._find_neighbors()
+        return self._trim_particles(self._last_factors)
 
     def _find_neighbors(self) -> NativeNeighborInspection:
         densities, factors, neighbor_counts, boundary_sum, diagnostics = self._density_fn(
@@ -266,9 +267,12 @@ class DFSPH:
             self._body_rotations,
             self._body_velocities,
             self._body_angular_velocities,
+            self._densities,
+            self._factor_workspace,
         )
         self._densities = self.execution.put_particles(densities)
-        self.simulation_data.factors = self.execution.put_particles(factors)
+        self._factor_workspace = self.execution.put_particles(factors)
+        self._last_factors = self.execution.put_particles(factors)
         self._native_diagnostics = diagnostics
         self._neighbor_inspection = NativeNeighborInspection(
             boundary_kernel_weighted_sum=self._trim_particles(boundary_sum),
@@ -284,14 +288,12 @@ class DFSPH:
         return (
             self._positions,
             self._velocities,
-            self._accelerations,
             self._densities,
-            self._masses,
             self._volumes,
             self._active_mask,
             self.simulation_data.pressure_rho2,
             self.simulation_data.pressure_rho2_v,
-            self.simulation_data.factors,
+            self._factor_workspace,
             self.dt,
             self._step_index,
             self._native_diagnostics,
@@ -305,14 +307,12 @@ class DFSPH:
         (
             self._positions,
             self._velocities,
-            self._accelerations,
             self._densities,
-            self._masses,
             self._volumes,
             self._active_mask,
             self.simulation_data.pressure_rho2,
             self.simulation_data.pressure_rho2_v,
-            self.simulation_data.factors,
+            self._factor_workspace,
             self.dt,
             self._step_index,
             self._native_diagnostics,
@@ -321,6 +321,7 @@ class DFSPH:
             self._body_velocities,
             self._body_angular_velocities,
         ) = carry
+        self._last_factors = None
 
     def _single_step(self, carry: tuple[jax.Array, ...]) -> tuple[jax.Array, ...]:
         return self._step_fn(
@@ -334,14 +335,12 @@ class DFSPH:
             carry[7],
             carry[8],
             carry[9],
-            carry[10],
-            carry[11],
             self.boundary_positions,
             self.boundary_volumes,
+            carry[11],
+            carry[12],
             carry[13],
             carry[14],
-            carry[15],
-            carry[16],
         )
 
     def _scan_fn(self, steps: int):
@@ -535,10 +534,10 @@ def _build_boundary_map_plan(
         map_cell_size=real3("map_cell_size"),
         map_inv_cell_size=real3("map_inv_cell_size"),
         map_cell_offsets=jnp.asarray(map_cell_offsets, dtype=int32),
-        map_cells=jnp.concatenate(cells_parts, axis=0),
+        map_cells=cells_parts[0] if len(cells_parts) == 1 else jnp.concatenate(cells_parts, axis=0),
         node_offsets=jnp.asarray(node_offsets, dtype=int32),
-        signed_distance_nodes=jnp.concatenate(sdf_parts, axis=0),
-        volume_nodes=jnp.concatenate(vol_parts, axis=0),
+        signed_distance_nodes=sdf_parts[0] if len(sdf_parts) == 1 else jnp.concatenate(sdf_parts, axis=0),
+        volume_nodes=vol_parts[0] if len(vol_parts) == 1 else jnp.concatenate(vol_parts, axis=0),
         support_radius=jnp.asarray([float(b.support_radius) for b in bodies], dtype=dtype),
         particle_radius=jnp.asarray([float(b.particle_radius) for b in bodies], dtype=dtype),
         map_thickness=jnp.asarray([float(b.map_thickness) for b in bodies], dtype=dtype),
@@ -582,7 +581,6 @@ def _boundary_update_all(
             vec_aval,         # boundary_positions
             scal_aval,        # boundary_volumes
             vec_aval,         # boundary_velocities
-            vec_aval,         # boundary_normals
             diag_aval,
         ),
         positions,
@@ -644,7 +642,6 @@ def _boundary_update_all(
             _ROW_MAJOR_VEC,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_VEC,
-            _ROW_MAJOR_VEC,
             _ROW_MAJOR_SCALAR,
         ),
         input_output_aliases={0: 0, 1: 1},
@@ -666,8 +663,8 @@ def _boundary_buffers(
     *,
     dtype,
     diag_aval,
-) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
-    """Computes the per-body boundary contact points/volumes/velocities/normals.
+) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array, jax.Array, jax.Array]:
+    """Computes the per-body boundary contact points and volumes.
 
     Also returns the unchanged fluid positions/velocities. Bodies are visited
     in order over the same fluid particle state.
@@ -683,7 +680,6 @@ def _boundary_buffers(
             boundary_positions,
             boundary_volumes,
             jnp.zeros(boundary_positions.shape, dtype=dtype),
-            jnp.zeros(boundary_positions.shape, dtype=dtype),
             jnp.zeros((_DIAGNOSTIC_SIZE,), dtype=dtype),
         )
     (
@@ -692,7 +688,6 @@ def _boundary_buffers(
         boundary_positions,
         boundary_volumes,
         boundary_velocities,
-        boundary_normals,
         diag_total,
     ) = _boundary_update_all(
         boundary_plan,
@@ -707,7 +702,7 @@ def _boundary_buffers(
         dtype=dtype,
         diag_aval=diag_aval,
     )
-    return positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_normals, diag_total
+    return positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, diag_total
 
 
 def _ffi_call(
@@ -740,14 +735,7 @@ def _boundary_point_velocities(
     body_angular_velocities: jax.Array,
     body_count: int,
 ) -> jax.Array:
-    """Rigid velocity ``v_b + omega_b x (p - x_b)`` at every boundary point.
-
-    Works directly in the flat ``[B*N, 3]`` body-major layout: each body's
-    ``(x, v, omega)`` is broadcast to its ``N`` boundary rows via ``repeat``,
-    so no dense ``[B, N, 3]`` intermediate is ever materialized.  This keeps the
-    peak memory of the fluid<->boundary coupling at one ``[B*N, 3]`` array
-    instead of several, which is what makes many-body FSI feasible.
-    """
+    """Evaluate rigid point velocity once for reuse by one complete solve."""
     samples_per_body = boundary_positions.shape[0] // body_count
     body_position = jnp.repeat(body_positions, samples_per_body, axis=0)
     body_velocity = jnp.repeat(body_velocities, samples_per_body, axis=0)
@@ -807,14 +795,12 @@ def step(
     *,
     positions: jax.Array,
     velocities: jax.Array,
-    accelerations: jax.Array,
     densities: jax.Array,
-    masses: jax.Array,
     volumes: jax.Array,
     active: jax.Array,
     pressure_rho2: jax.Array,
     pressure_rho2_v: jax.Array,
-    factors: jax.Array,
+    factor_workspace: jax.Array,
     dt: jax.Array,
     step_index: jax.Array,
     boundary_positions: jax.Array,
@@ -861,7 +847,7 @@ def step(
     bool_aval = jax.ShapeDtypeStruct((n,), jnp.bool_)
     dt_aval = jax.ShapeDtypeStruct((), dtype)
     body_vec_aval = jax.ShapeDtypeStruct((body_count, 3), dtype)
-    positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, _boundary_normals, boundary_diag = _boundary_buffers(
+    positions, velocities, boundary_positions, boundary_volumes, boundary_velocities, boundary_diag = _boundary_buffers(
         params,
         boundary_plan,
         positions,
@@ -903,6 +889,8 @@ def step(
         boundary_positions,
         boundary_volumes,
         search_diag,
+        densities,
+        factor_workspace,
         dtype=dtype,
         attrs={
             "cache_id": cache_id,
@@ -920,6 +908,8 @@ def step(
             _ROW_MAJOR_VEC,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
+            _ROW_MAJOR_SCALAR,
         ),
         output_layouts=(
             _ROW_MAJOR_SCALAR,
@@ -928,6 +918,7 @@ def step(
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
         ),
+        input_output_aliases={6: 0, 7: 1},
     )
 
     velocities_div, pressure_rho2_v, body_force_div, body_torque_div, div_diag = _ffi_call(
@@ -996,7 +987,6 @@ def step(
         )
     else:
         boundary_velocities_div = boundary_velocities
-
     accelerations, body_force_np, body_torque_np, force_diag = _ffi_call(
         target_name("hagelslag_nonpressure_forces", dtype),
         (vec_aval, body_vec_aval, body_vec_aval, diag_aval),
@@ -1081,7 +1071,6 @@ def step(
         )
     else:
         boundary_velocities_pressure = boundary_velocities
-
     velocities_adv = velocities_div + dt * accelerations
     velocities_pressure, pressure_rho2, body_force_p, body_torque_p, pressure_diag = _ffi_call(
         target_name("hagelslag_dfsph_pressure_solve", dtype),
@@ -1169,22 +1158,18 @@ def step(
         positions,
         velocities,
         densities,
-        masses,
         volumes,
-        factors,
         pressure_rho2,
         pressure_rho2_v,
         active,
         sort_diag,
     ) = _ffi_call(
         target_name("hagelslag_integrate_emit_sort", dtype),
-        (vec_aval, vec_aval, scal_aval, scal_aval, scal_aval, scal_aval, scal_aval, scal_aval, bool_aval, diag_aval),
+        (vec_aval, vec_aval, scal_aval, scal_aval, scal_aval, scal_aval, bool_aval, diag_aval),
         positions,
         velocities_for_integrate,
         densities,
-        masses,
         volumes,
-        factors,
         pressure_rho2,
         pressure_rho2_v,
         active,
@@ -1206,8 +1191,6 @@ def step(
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_DT,
             _ROW_MAJOR_DT,
         ),
@@ -1220,10 +1203,8 @@ def step(
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
             _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
-            _ROW_MAJOR_SCALAR,
         ),
-        input_output_aliases={0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 7, 8: 8},
+        input_output_aliases={0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6},
     )
 
     diagnostics = boundary_diag + search_diag + density_diag + div_diag + force_diag + cfl_diag + pressure_diag + sort_diag + static_diag
@@ -1233,9 +1214,7 @@ def step(
     return (
         positions,
         velocities,
-        accelerations,
         densities,
-        masses,
         volumes,
         active,
         pressure_rho2,
@@ -1255,14 +1234,12 @@ def make_step_function(params: DFSPHParameters, *, contact_plan=None, boundary_p
     def fn(
         positions,
         velocities,
-        accelerations,
         densities,
-        masses,
         volumes,
         active,
         pressure_rho2,
         pressure_rho2_v,
-        factors,
+        factor_workspace,
         dt,
         step_index,
         boundary_positions,
@@ -1276,14 +1253,12 @@ def make_step_function(params: DFSPHParameters, *, contact_plan=None, boundary_p
             params,
             positions=positions,
             velocities=velocities,
-            accelerations=accelerations,
             densities=densities,
-            masses=masses,
             volumes=volumes,
             active=active,
             pressure_rho2=pressure_rho2,
             pressure_rho2_v=pressure_rho2_v,
-            factors=factors,
+            factor_workspace=factor_workspace,
             dt=dt,
             step_index=step_index,
             boundary_positions=boundary_positions,
@@ -1297,7 +1272,7 @@ def make_step_function(params: DFSPHParameters, *, contact_plan=None, boundary_p
             sort_interval=sort_interval,
         )
 
-    return jax.jit(fn, donate_argnums=(0, 1, 2, 3, 4, 5, 6, 7, 8, 9))
+    return jax.jit(fn, donate_argnums=(0, 1, 2, 3, 4, 5, 6, 7))
 
 
 def make_density_function(params: DFSPHParameters, *, boundary_plan=None):
@@ -1320,11 +1295,13 @@ def make_density_function(params: DFSPHParameters, *, boundary_plan=None):
         body_rotations: jax.Array,
         body_velocities: jax.Array,
         body_angular_velocities: jax.Array,
+        densities_workspace: jax.Array,
+        factors_workspace: jax.Array,
     ):
         dtype = positions.dtype
         diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), dtype)
         scal_aval = jax.ShapeDtypeStruct((n,), dtype)
-        positions, _velocities_now, boundary_positions_now, boundary_volumes_now, _, _, boundary_diag = _boundary_buffers(
+        positions, _velocities_now, boundary_positions_now, boundary_volumes_now, _, boundary_diag = _boundary_buffers(
             params,
             boundary_plan,
             positions,
@@ -1366,6 +1343,8 @@ def make_density_function(params: DFSPHParameters, *, boundary_plan=None):
             boundary_positions_now,
             boundary_volumes_now,
             search_diag,
+            densities_workspace,
+            factors_workspace,
             dtype=dtype,
             attrs={
                 "cache_id": cache_id,
@@ -1383,7 +1362,10 @@ def make_density_function(params: DFSPHParameters, *, boundary_plan=None):
                 _ROW_MAJOR_VEC,
                 _ROW_MAJOR_SCALAR,
                 _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
+                _ROW_MAJOR_SCALAR,
             ),
+            input_output_aliases={6: 0, 7: 1},
             output_layouts=(
                 _ROW_MAJOR_SCALAR,
                 _ROW_MAJOR_SCALAR,
@@ -1394,4 +1376,4 @@ def make_density_function(params: DFSPHParameters, *, boundary_plan=None):
         )
         return densities, factors, neighbor_counts, boundary_kernel_sum, boundary_diag + search_diag + density_diag
 
-    return jax.jit(fn)
+    return jax.jit(fn, donate_argnums=(10, 11))

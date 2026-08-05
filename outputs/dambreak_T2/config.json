@@ -1,0 +1,75 @@
+{
+  "domain_min": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "domain_max": [
+    2.87,
+    2.1525,
+    1.07625
+  ],
+  "fluid_min": [
+    0.035286885245901636,
+    0.035286885245901636,
+    0.05881147540983607
+  ],
+  "fluid_max": [
+    0.7527868852459016,
+    0.7527868852459016,
+    0.7763114754098361
+  ],
+  "fluid_counts": [
+    60,
+    60,
+    60
+  ],
+  "particle_diameter": 0.011762295081967213,
+  "particle_spacing": [
+    0.011762295081967213,
+    0.011762295081967213,
+    0.011762295081967213
+  ],
+  "sampling_spacing": 0.011762295081967213,
+  "fluid_block_mode": 0,
+  "boundary_method": "bender2019",
+  "boundary_sample_distance": 0.011762295081967213,
+  "boundary_cache_dir": null,
+  "boundary_map_resolution": [
+    20,
+    20,
+    20
+  ],
+  "boundary_map_thickness": 0.0,
+  "jax_compilation_cache_dir": null,
+  "jax_persistent_cache_min_compile_time_secs": 0.0,
+  "solver_method": "dfsph",
+  "steps_per_z_sort": 1000,
+  "support_radius": 0.023524590163934427,
+  "density0": 1000.0,
+  "dt": 0.004,
+  "gravity": [
+    0.0,
+    -9.81,
+    0.0
+  ],
+  "viscosity": 0.001,
+  "boundary_viscosity": 0.0,
+  "viscosity_method": "standard",
+  "max_pressure_iterations": 100,
+  "max_divergence_iterations": 100,
+  "min_pressure_iterations": 2,
+  "min_divergence_iterations": 1,
+  "max_density_error_percent": 0.05,
+  "max_divergence_error_percent": 0.1,
+  "jacobi_omega": 0.5,
+  "enable_pressure_warmstart": true,
+  "enable_divergence_warmstart": true,
+  "cfl_factor": 1.0,
+  "cfl_min_time_step_size": 0.0001,
+  "cfl_max_time_step_size": 0.004,
+  "bender_constraint_tolerance": 1e-05,
+  "bender_constraint_max_iterations": 100,
+  "rigid_bodies": [],
+  "output_dir": "outputs/dambreak_T2"
+}
