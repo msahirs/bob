@@ -35,6 +35,9 @@ class DamBreakConfig:
     jax_compilation_cache_dir: Optional[str] = None
     jax_persistent_cache_min_compile_time_secs: float = 0.0
     solver_method: str = "dfsph"
+    # Mirrors SPlisHSPlasH Simulation::setSim2D. Storage remains [N, 3], but
+    # the numerical model evolves the x/y plane and keeps z at zero.
+    sim2d: bool = False
     # Deliberately NOT SPlisHSPlasH's m_stepsPerZSort = 500 (Simulation.cpp:84).
     # Measured at 216k particles, 400 steps, median over every step (noise floor
     # ~2% on TOTAL, established by repeat runs):
@@ -94,9 +97,12 @@ class DamBreakConfig:
         if diam <= 0.0:
             raise ValueError("particle_diameter must be > 0")
         solver_method = str(self.solver_method).lower()
-        valid_solver_methods = {"dfsph"}
-        if solver_method not in valid_solver_methods:
-            raise ValueError(f"Unsupported solver_method: {self.solver_method}")
+        if not solver_method:
+            raise ValueError("solver_method must be non-empty")
+        # Solver implementations are registered lazily in solvers.registry.
+        # Keeping this scene/configuration object method-agnostic means a new
+        # SPH method can be installed without editing runtime configuration.
+        self.solver_method = solver_method
         boundary_method = str(self.boundary_method).lower()
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:
@@ -170,9 +176,13 @@ class DamBreakConfig:
             counts = tuple(int(v) for v in self.fluid_counts)
             if len(counts) != 3 or any(v <= 0 for v in counts):
                 raise ValueError("fluid_counts must contain three positive integers")
+            if self.sim2d and counts[2] != 1:
+                raise ValueError("sim2d requires fluid_counts[2] == 1")
             self.fluid_counts = counts
             fluid_extent = fluid_max - fluid_min
             axis_spacing = fluid_extent / (np.asarray(counts, dtype=np.float64) + 1.0)
+            if self.sim2d:
+                axis_spacing[2] = min(axis_spacing[0], axis_spacing[1])
             if np.any(axis_spacing <= 0.0):
                 raise ValueError("fluid block extent must be positive in all axes when fluid_counts is set")
             spacing_tuple = (float(axis_spacing[0]), float(axis_spacing[1]), float(axis_spacing[2]))
@@ -236,7 +246,7 @@ class DamBreakConfig:
         # the solver on boundary contact.  Both factors must agree; keep them at
         # SPlisHSPlasH's value.  A rest lattice therefore starts at 0.8*rho0 and
         # settles, which also avoids a pressure shock on the first step.
-        return 0.8 * sx * sy * sz
+        return 0.8 * sx * sy if self.sim2d else 0.8 * sx * sy * sz
 
     @property
     def particle_mass(self) -> float:

@@ -27,6 +27,10 @@ SearchStats UpdateNeighborhoodSearch(
 
 CompactNSearch::PointSet const* FluidPointSet(int64_t cache_id);
 
+// Releases the native neighbor search and its precomputed DFSPH rows when the
+// owning solver is disposed.
+void ReleaseNeighborhoodCache(int64_t cache_id);
+
 // V_j*gradW_ij values computed from the scalar g(q) lookup table once per
 // step. Flat neighbor ids share the same offsets so the hot solver sweeps can
 // read contiguous streams.

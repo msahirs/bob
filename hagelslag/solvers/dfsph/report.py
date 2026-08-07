@@ -31,6 +31,11 @@ class DFSPHStepReport:
         return 100.0 * self.pressure.actual_error / self.density0
 
     @property
+    def pressure_tolerance_percent(self) -> float:
+        """Configured SPlisHSPlasH average-density tolerance, in percent."""
+        return 100.0 * self.pressure_eta / self.density0
+
+    @property
     def divergence_actual_density_delta(self) -> float:
         return self.divergence.actual_error * self.dt_used
 
@@ -49,6 +54,7 @@ class DFSPHStepReport:
             "pressure_residual_final": self.pressure.final_residual,
             "pressure_actual_error": self.pressure.actual_error,
             "pressure_actual_percent": self.pressure_actual_percent,
+            "pressure_tolerance_percent": self.pressure_tolerance_percent,
             "pressure_eta": self.pressure_eta,
             "divergence_residual_final": self.divergence.final_residual,
             "divergence_actual_error": self.divergence.actual_error,
@@ -62,6 +68,8 @@ class DFSPHStepReport:
             "pressure_history": self.pressure.history,
             "divergence_history": self.divergence.history,
             "pressure_actual_error": self.pressure.actual_error,
+            "pressure_actual_percent": self.pressure_actual_percent,
+            "pressure_tolerance_percent": self.pressure_tolerance_percent,
             "divergence_actual_error": self.divergence.actual_error,
         }
 

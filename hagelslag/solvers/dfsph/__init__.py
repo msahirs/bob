@@ -1,3 +1,3 @@
-from .time_step_dfsph import DFSPH
+from .solver import DFSPH
 
 __all__ = ["DFSPH"]

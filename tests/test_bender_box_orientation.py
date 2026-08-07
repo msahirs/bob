@@ -8,7 +8,10 @@ from hagelslag.boundaries.boundary_model_bender2019 import Bender2019RuntimeData
 from hagelslag.boundaries.rigid_body import RigidBodyState
 from hagelslag.boundaries.rigid_geometry import BoxGeometry
 from hagelslag.boundaries.volume_map import BoxVolumeMap
-from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_all, _build_boundary_map_plan
+from hagelslag.boundaries.boundary_step import (
+    build_bender_boundary_map_plan,
+    compute_volume_and_boundary_x,
+)
 
 _DIAGNOSTIC_SIZE = 32
 
@@ -44,8 +47,8 @@ def _query_boundary(body: Bender2019RuntimeData, fluid_positions: jax.Array):
     active = jnp.ones((n,), dtype=jnp.bool_)
     velocities = jnp.zeros_like(fluid_positions)
     diag_aval = jax.ShapeDtypeStruct((_DIAGNOSTIC_SIZE,), fluid_positions.dtype)
-    plan = _build_boundary_map_plan((body,), fluid_positions.dtype)
-    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_all(
+    plan = build_bender_boundary_map_plan((body,), fluid_positions.dtype)
+    _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = compute_volume_and_boundary_x(
         plan,
         fluid_positions,
         velocities,

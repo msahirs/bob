@@ -26,7 +26,9 @@ struct SearchCache {
 };
 
 std::mutex g_cache_mutex;
-std::unordered_map<int64_t, SearchCache> g_caches;
+// Indirection keeps an individual cache address stable when another solver
+// inserts a cache and unordered_map rehashes.
+std::unordered_map<int64_t, std::unique_ptr<SearchCache>> g_caches;
 
 void Reset(SearchCache& cache, Real radius, int64_t boundary_count) {
   cache.radius = radius;
@@ -38,7 +40,9 @@ void Reset(SearchCache& cache, Real radius, int64_t boundary_count) {
 
 SearchCache& Cache(int64_t cache_id, Real radius, int64_t boundary_count) {
   std::lock_guard<std::mutex> lock(g_cache_mutex);
-  SearchCache& cache = g_caches[cache_id];
+  std::unique_ptr<SearchCache>& entry = g_caches[cache_id];
+  if (!entry) entry = std::make_unique<SearchCache>();
+  SearchCache& cache = *entry;
   const bool boundary_topology_changed =
       (cache.boundary_count <= 0 && boundary_count > 0) ||
       (cache.boundary_count > 0 && boundary_count <= 0);
@@ -49,11 +53,12 @@ SearchCache& Cache(int64_t cache_id, Real radius, int64_t boundary_count) {
 }
 
 SearchCache* CacheIfReady(int64_t cache_id) {
+  std::lock_guard<std::mutex> lock(g_cache_mutex);
   auto it = g_caches.find(cache_id);
-  if (it == g_caches.end() || !it->second.search || !it->second.initialized) {
+  if (it == g_caches.end() || !it->second->search || !it->second->initialized) {
     return nullptr;
   }
-  return &it->second;
+  return it->second.get();
 }
 
 }  // namespace
@@ -100,6 +105,11 @@ CompactNSearch::PointSet const* FluidPointSet(int64_t cache_id) {
   SearchCache* cache = CacheIfReady(cache_id);
   if (cache == nullptr) return nullptr;
   return &cache->search->point_set(0);
+}
+
+void ReleaseNeighborhoodCache(int64_t cache_id) {
+  std::lock_guard<std::mutex> lock(g_cache_mutex);
+  g_caches.erase(cache_id);
 }
 
 PrecomputedVGradWStorage PreparePrecomputedVGradW(

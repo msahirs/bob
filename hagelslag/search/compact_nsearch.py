@@ -23,6 +23,7 @@ from .utils import JaxSearchGrid, lattice_cell_capacity, make_grid
 _SEARCH_DIR = Path(__file__).resolve().parent
 _REPO_ROOT = _SEARCH_DIR.parents[1]
 _DFSHP_DIR = _REPO_ROOT / "hagelslag" / "solvers" / "dfsph"
+_SPH_DIR = _REPO_ROOT / "hagelslag" / "solvers" / "sph"
 _BOUNDARIES_DIR = _REPO_ROOT / "hagelslag" / "boundaries"
 _FORCES_DIR = _REPO_ROOT / "hagelslag" / "forces"
 _CN_DIR = _REPO_ROOT / "extern" / "CompactNSearch"
@@ -78,14 +79,16 @@ def _sources() -> list[Path]:
         _SEARCH_DIR / "_ffi_common.h",
         _SEARCH_DIR / "_compact_ffi.h",
         _SEARCH_DIR / "_compact_ffi.cpp",
-        _DFSHP_DIR / "_kernels.h",
-        _DFSHP_DIR / "_fluid_model.h",
+        _SPH_DIR / "_kernels.h",
+        _SPH_DIR / "_fluid_model.h",
         _BOUNDARIES_DIR / "_bender_boundary.h",
         _BOUNDARIES_DIR / "_bender_boundary.cpp",
-        _DFSHP_DIR / "_neighbor_iteration.h",
+        _SPH_DIR / "_neighbor_iteration.h",
         _FORCES_DIR / "viscosity" / "_viscosity.h",
         _FORCES_DIR / "viscosity" / "_viscosity.cpp",
         _DFSHP_DIR / "_simulation_data_dfsph.h",
+        _SPH_DIR / "_time_step.h",
+        _SPH_DIR / "_time_step.cpp",
         _DFSHP_DIR / "_time_step_dfsph.h",
         _DFSHP_DIR / "_time_step_dfsph.cpp",
         _DFSHP_DIR / "_ffi_bindings.cpp",
@@ -151,6 +154,7 @@ def build_ffi_extension(dtype) -> Path:
         str(_SEARCH_DIR / "_compact_ffi.cpp"),
         str(_BOUNDARIES_DIR / "_bender_boundary.cpp"),
         str(_FORCES_DIR / "viscosity" / "_viscosity.cpp"),
+        str(_SPH_DIR / "_time_step.cpp"),
         str(_DFSHP_DIR / "_time_step_dfsph.cpp"),
         str(_DFSHP_DIR / "_ffi_bindings.cpp"),
         str(_CN_DIR / "src" / "CompactNSearch.cpp"),
@@ -173,6 +177,11 @@ def load_ffi_extension(dtype):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def release_search_cache(dtype, cache_id: int) -> None:
+    """Release one solver's native neighbor-search and DFSPH work buffers."""
+    load_ffi_extension(dtype).release_search_cache(int(cache_id))
 
 
 def register_ffi_targets(dtype=jnp.float32) -> None:

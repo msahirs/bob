@@ -183,7 +183,8 @@ xffi::Error DensityFactorImpl(
     double density0,
     int64_t active_count,
     int64_t boundary_mode,
-    int64_t boundary_body_count) {
+    int64_t boundary_body_count,
+    int64_t sim2d) {
   if (auto err = CheckVec3(positions, "positions"); err.failure()) return err;
   if (auto err = CheckVec3(boundary_positions, "boundary_positions"); err.failure()) return err;
   if (search_token.dimensions()[0] == 0) {
@@ -207,6 +208,7 @@ xffi::Error DensityFactorImpl(
       boundary_body_count,
       support_radius,
       density0);
+  fluid.sim2d = sim2d != 0;
   int64_t total_pairs = 0;
   #pragma omp parallel for reduction(+:total_pairs) schedule(static)
   for (int64_t i = 0; i < fluid.active_count; ++i) {
@@ -216,7 +218,7 @@ xffi::Error DensityFactorImpl(
   PrecomputedVGradWStorage lookup = PreparePrecomputedVGradW(
       cache_id, fluid.active_count, total_pairs);
   const double t0 = omp_get_wtime();
-  ComputeDensitiesAndFactors(
+  ComputeDensityAndNeighborhoodData(
       fluid,
       *ps,
       densities->typed_data(),
@@ -226,6 +228,15 @@ xffi::Error DensityFactorImpl(
       lookup.values,
       lookup.offsets,
       lookup.neighbor_ids);
+  // DFSPH equation (8): alpha is the inverse kernel-gradient norm. Density
+  // and neighborhood construction stay method-independent; this conversion
+  // is the only DFSPH-specific part of the fused FFI stage.
+  #pragma omp parallel for schedule(static)
+  for (int64_t i = 0; i < fluid.active_count; ++i) {
+    const Real denominator = factors->typed_data()[i];
+    factors->typed_data()[i] = denominator > Real{1.0e-5}
+        ? Real{1} / denominator : Real{0};
+  }
   diagnostics->typed_data()[3] = static_cast<Real>(omp_get_wtime() - t0);
   return xffi::Error::Success();
 }
@@ -249,6 +260,20 @@ int64_t SetupBodyForceAccumulators(
     int64_t body_count,
     std::vector<Real>& force_scratch,
     std::vector<Real>& torque_scratch) {
+  fluid.body_position = body_position.typed_data();
+  fluid.body_inv_mass = body_inv_mass.typed_data();
+  fluid.body_world_inertia_inverse = body_world_inertia_inverse.typed_data();
+  fluid.body_dynamic = body_dynamic.typed_data();
+  bool any_dynamic = false;
+  for (int64_t b = 0; b < body_count; ++b) {
+    if (fluid.body_dynamic[b]) {
+      any_dynamic = true;
+      break;
+    }
+  }
+  // Static boundaries do not consume reaction forces.  Avoid allocating and
+  // clearing O(bodies * OpenMP threads) scratch three times per fluid step.
+  if (!any_dynamic) return 0;
   const int max_threads = std::max(1, omp_get_max_threads());
   const int64_t stride = static_cast<int64_t>(max_threads);
   // One cache line per (body, thread) slot so concurrent accumulation by
@@ -258,10 +283,6 @@ int64_t SetupBodyForceAccumulators(
   torque_scratch.assign(static_cast<size_t>(body_count) * stride * slot, Real{0});
   fluid.body_force = force_scratch.data();
   fluid.body_torque = torque_scratch.data();
-  fluid.body_position = body_position.typed_data();
-  fluid.body_inv_mass = body_inv_mass.typed_data();
-  fluid.body_world_inertia_inverse = body_world_inertia_inverse.typed_data();
-  fluid.body_dynamic = body_dynamic.typed_data();
   fluid.force_thread_stride = stride;
   fluid.force_slot_reals = slot;
   return stride;
@@ -276,6 +297,11 @@ void ReduceBodyForces(
     int64_t slot,
     Real* force_out,
     Real* torque_out) {
+  if (stride == 0) {
+    std::fill(force_out, force_out + 3 * body_count, Real{0});
+    std::fill(torque_out, torque_out + 3 * body_count, Real{0});
+    return;
+  }
   #pragma omp parallel for schedule(static)
   for (int64_t b = 0; b < body_count; ++b) {
     Real fx = 0, fy = 0, fz = 0, tx = 0, ty = 0, tz = 0;
@@ -328,7 +354,8 @@ xffi::Error DivergenceSolveImpl(
     int64_t min_iterations,
     double max_error_percent,
     double jacobi_omega,
-    int64_t warmstart) {
+    int64_t warmstart,
+    int64_t sim2d) {
   CompactNSearch::PointSet const* ps = FluidPointSet(cache_id);
   if (ps == nullptr) return xffi::Error::InvalidArgument("search_update must run before divergence_solve");
   ZeroDiagnostics(diagnostics);
@@ -336,6 +363,7 @@ xffi::Error DivergenceSolveImpl(
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities_alias, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
+  fluid.sim2d = sim2d != 0;
   fluid.boundary_velocities = boundary_velocities.typed_data();
   AttachPrecomputedVGradW(fluid, cache_id);
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
@@ -393,13 +421,15 @@ xffi::Error NonpressureImpl(
     int64_t viscosity_method,
     double gravity_x,
     double gravity_y,
-    double gravity_z) {
+    double gravity_z,
+    int64_t sim2d) {
   CompactNSearch::PointSet const* ps = FluidPointSet(cache_id);
   if (ps == nullptr) return xffi::Error::InvalidArgument("search_update must run before nonpressure_forces");
   ZeroDiagnostics(diagnostics);
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
+  fluid.sim2d = sim2d != 0;
   fluid.boundary_velocities = boundary_velocities.typed_data();
   AttachPrecomputedVGradW(fluid, cache_id);
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
@@ -430,6 +460,10 @@ xffi::Error CflImpl(
     xffi::BufferR2<XffiReal> velocities,
     xffi::BufferR2<XffiReal> accelerations,
     xffi::BufferR1<xffi::PRED> active,
+    xffi::BufferR2<XffiReal> body_velocities,
+    xffi::BufferR2<XffiReal> body_angular_velocities,
+    xffi::BufferR1<xffi::PRED> body_dynamic,
+    xffi::BufferR1<XffiReal> body_max_distance,
     xffi::BufferR0<XffiReal> dt_buf,
     xffi::ResultBufferR0<XffiReal> dt_out,
     xffi::ResultBufferR1<XffiReal> diagnostics,
@@ -450,6 +484,11 @@ xffi::Error CflImpl(
       accelerations.typed_data(),
       active.typed_data(),
       std::min<int64_t>(active_count, velocities.dimensions()[0]),
+      body_velocities.typed_data(),
+      body_angular_velocities.typed_data(),
+      body_dynamic.typed_data(),
+      body_max_distance.typed_data(),
+      body_velocities.dimensions()[0],
       dt_buf.typed_data()[0],
       config,
       dt_out->typed_data(),
@@ -489,13 +528,15 @@ xffi::Error PressureSolveImpl(
     int64_t min_iterations,
     double max_error_percent,
     double jacobi_omega,
-    int64_t warmstart) {
+    int64_t warmstart,
+    int64_t sim2d) {
   CompactNSearch::PointSet const* ps = FluidPointSet(cache_id);
   if (ps == nullptr) return xffi::Error::InvalidArgument("search_update must run before pressure_solve");
   ZeroDiagnostics(diagnostics);
   FluidModelView fluid = MakeFluid(
       positions, velocities, densities, volumes, active, boundary_positions, boundary_volumes,
       active_count, boundary_mode, boundary_body_count, support_radius, density0);
+  fluid.sim2d = sim2d != 0;
   fluid.boundary_velocities = boundary_velocities.typed_data();
   AttachPrecomputedVGradW(fluid, cache_id);
   const int64_t body_count = std::max<int64_t>(boundary_body_count, 1);
@@ -545,7 +586,8 @@ xffi::Error IntegrateEmitSortImpl(
     int64_t cache_id,
     double support_radius,
     int64_t active_count,
-    int64_t sort_interval) {
+    int64_t sort_interval,
+    int64_t sim2d) {
   ZeroDiagnostics(diagnostics);
   const int64_t capacity = positions.dimensions()[0];
   const int64_t n = std::min<int64_t>(active_count, capacity);
@@ -568,7 +610,8 @@ xffi::Error IntegrateEmitSortImpl(
       pressure_out->typed_data(),
       pressure_v_out->typed_data(),
       active_out->typed_data(),
-      diagnostics->typed_data());
+      diagnostics->typed_data(),
+      sim2d != 0);
   const double sort_t0 = omp_get_wtime();
   const bool sorted = SortParticleFields(
       cache_id,
@@ -659,7 +702,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<double>("density0")
         .Attr<int64_t>("active_count")
         .Attr<int64_t>("boundary_mode")
-        .Attr<int64_t>("boundary_body_count"));
+        .Attr<int64_t>("boundary_body_count")
+        .Attr<int64_t>("sim2d"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagDivergenceSolve, DivergenceSolveImpl,
@@ -694,7 +738,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("min_iterations")
         .Attr<double>("max_error_percent")
         .Attr<double>("jacobi_omega")
-        .Attr<int64_t>("warmstart"));
+        .Attr<int64_t>("warmstart")
+        .Attr<int64_t>("sim2d"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagNonpressure, NonpressureImpl,
@@ -727,7 +772,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("viscosity_method")
         .Attr<double>("gravity_x")
         .Attr<double>("gravity_y")
-        .Attr<double>("gravity_z"));
+        .Attr<double>("gravity_z")
+        .Attr<int64_t>("sim2d"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagCflUpdate, CflImpl,
@@ -735,6 +781,10 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR2<XffiReal>>()
         .Arg<xffi::BufferR1<xffi::PRED>>()
+        .Arg<xffi::BufferR2<XffiReal>>()
+        .Arg<xffi::BufferR2<XffiReal>>()
+        .Arg<xffi::BufferR1<xffi::PRED>>()
+        .Arg<xffi::BufferR1<XffiReal>>()
         .Arg<xffi::BufferR0<XffiReal>>()
         .Ret<xffi::BufferR0<XffiReal>>()
         .Ret<xffi::BufferR1<XffiReal>>()
@@ -777,7 +827,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("min_iterations")
         .Attr<double>("max_error_percent")
         .Attr<double>("jacobi_omega")
-        .Attr<int64_t>("warmstart"));
+        .Attr<int64_t>("warmstart")
+        .Attr<int64_t>("sim2d"));
 
 XLA_FFI_DEFINE_HANDLER_SYMBOL(
     HagelslagIntegrateEmitSort, IntegrateEmitSortImpl,
@@ -802,7 +853,8 @@ XLA_FFI_DEFINE_HANDLER_SYMBOL(
         .Attr<int64_t>("cache_id")
         .Attr<double>("support_radius")
         .Attr<int64_t>("active_count")
-        .Attr<int64_t>("sort_interval"));
+        .Attr<int64_t>("sort_interval")
+        .Attr<int64_t>("sim2d"));
 
 template <typename T>
 nb::capsule Capsule(T* fn) {
@@ -813,6 +865,7 @@ nb::capsule Capsule(T* fn) {
 }  // namespace
 
 NB_MODULE(HAGELSLAG_FFI_MODULE_NAME, m) {
+  m.def("release_search_cache", [](int64_t cache_id) { ReleaseNeighborhoodCache(cache_id); });
   m.def("hagelslag_search_update", []() { return Capsule(HagelslagSearchUpdate); });
   m.def("hagelslag_bender_boundary_update_all", []() { return Capsule(HagelslagBenderBoundaryUpdateAll); });
   m.def("hagelslag_dfsph_density_factor", []() { return Capsule(HagelslagDensityFactor); });

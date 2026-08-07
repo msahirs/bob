@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <type_traits>
 
 #include <omp.h>
 
@@ -25,16 +24,58 @@ inline void LocalToWorld(const BenderBoundaryView& b, const Real* local, Real* w
   world[2] = local[0] * b.rigid_rotation[6] + local[1] * b.rigid_rotation[7] + local[2] * b.rigid_rotation[8] + b.rigid_position[2];
 }
 
-inline Real ShapeValue(int k, Real x, Real y, Real z) {
-  const Real x2 = x * x, y2 = y * y, z2 = z * z;
-  const Real omx = Real{1} - x, opx = Real{1} + x;
-  const Real omy = Real{1} - y, opy = Real{1} + y;
-  const Real omz = Real{1} - z, opz = Real{1} + z;
-  const Real om3x = Real{1} - Real{3} * x, op3x = Real{1} + Real{3} * x;
-  const Real om3y = Real{1} - Real{3} * y, op3y = Real{1} + Real{3} * y;
-  const Real om3z = Real{1} - Real{3} * z, op3z = Real{1} + Real{3} * z;
-  const Real omx2 = Real{1} - x2, omy2 = Real{1} - y2, omz2 = Real{1} - z2;
-  const Real fac = (Real{9} * (x2 + y2 + z2) - Real{19}) / Real{64};
+// Discregrid evaluates the cubic Lagrange functions and their derivatives
+// together.  Keep the exact same basis here and carry its three derivatives
+// through the expression, instead of approximating the SDF normal by six
+// clamped interpolations.
+struct ShapeCoordinate {
+  Real value;
+  Real derivative[3];
+
+  ShapeCoordinate(Real v = Real{0}) : value(v), derivative{Real{0}, Real{0}, Real{0}} {}
+  static ShapeCoordinate Seed(Real value, int axis) {
+    ShapeCoordinate result(value);
+    result.derivative[axis] = Real{1};
+    return result;
+  }
+};
+
+inline ShapeCoordinate operator+(const ShapeCoordinate& a, const ShapeCoordinate& b) {
+  ShapeCoordinate result(a.value + b.value);
+  for (int axis = 0; axis < 3; ++axis) result.derivative[axis] = a.derivative[axis] + b.derivative[axis];
+  return result;
+}
+inline ShapeCoordinate operator-(const ShapeCoordinate& a, const ShapeCoordinate& b) {
+  ShapeCoordinate result(a.value - b.value);
+  for (int axis = 0; axis < 3; ++axis) result.derivative[axis] = a.derivative[axis] - b.derivative[axis];
+  return result;
+}
+inline ShapeCoordinate operator-(Real a, const ShapeCoordinate& b) { return ShapeCoordinate(a) - b; }
+inline ShapeCoordinate operator+(Real a, const ShapeCoordinate& b) { return ShapeCoordinate(a) + b; }
+inline ShapeCoordinate operator*(const ShapeCoordinate& a, const ShapeCoordinate& b) {
+  ShapeCoordinate result(a.value * b.value);
+  for (int axis = 0; axis < 3; ++axis) result.derivative[axis] = a.derivative[axis] * b.value + a.value * b.derivative[axis];
+  return result;
+}
+inline ShapeCoordinate operator*(Real a, const ShapeCoordinate& b) {
+  ShapeCoordinate result(a * b.value);
+  for (int axis = 0; axis < 3; ++axis) result.derivative[axis] = a * b.derivative[axis];
+  return result;
+}
+inline ShapeCoordinate operator*(const ShapeCoordinate& a, Real b) { return b * a; }
+inline ShapeCoordinate operator/(const ShapeCoordinate& a, Real b) { return (Real{1} / b) * a; }
+
+template <typename Scalar>
+inline Scalar ShapeValue(int k, Scalar x, Scalar y, Scalar z) {
+  const Scalar x2 = x * x, y2 = y * y, z2 = z * z;
+  const Scalar omx = Real{1} - x, opx = Real{1} + x;
+  const Scalar omy = Real{1} - y, opy = Real{1} + y;
+  const Scalar omz = Real{1} - z, opz = Real{1} + z;
+  const Scalar om3x = Real{1} - Real{3} * x, op3x = Real{1} + Real{3} * x;
+  const Scalar om3y = Real{1} - Real{3} * y, op3y = Real{1} + Real{3} * y;
+  const Scalar om3z = Real{1} - Real{3} * z, op3z = Real{1} + Real{3} * z;
+  const Scalar omx2 = Real{1} - x2, omy2 = Real{1} - y2, omz2 = Real{1} - z2;
+  const Scalar fac = (Real{9} * (x2 + y2 + z2) - Real{19}) / Real{64};
   switch (k) {
     case 0: return fac * omx * omy * omz;
     case 1: return fac * opx * omy * omz;
@@ -103,23 +144,16 @@ inline Real QueryFieldAtCell(const BenderBoundaryView& b, const Real* nodes, int
 
 inline void QueryFieldGradientAtCell(const BenderBoundaryView& b, const Real* nodes, int cell_id, const Real* xi, Real* gradient) {
   const int32_t* cell = b.map_cells + 32 * cell_id;
-  const Real eps = std::is_same<Real, double>::value ? Real{1.0e-6} : Real{1.0e-3};
-  Real plus[3] = {xi[0], xi[1], xi[2]};
-  Real minus[3] = {xi[0], xi[1], xi[2]};
-  for (int axis = 0; axis < 3; ++axis) {
-    plus[0] = minus[0] = xi[0];
-    plus[1] = minus[1] = xi[1];
-    plus[2] = minus[2] = xi[2];
-    plus[axis] = std::min(Real{1}, xi[axis] + eps);
-    minus[axis] = std::max(Real{-1}, xi[axis] - eps);
-    const Real denom = std::max(plus[axis] - minus[axis], eps);
-    Real value_plus = Real{0};
-    Real value_minus = Real{0};
-    for (int k = 0; k < 32; ++k) {
-      value_plus += nodes[cell[k]] * ShapeValue(k, plus[0], plus[1], plus[2]);
-      value_minus += nodes[cell[k]] * ShapeValue(k, minus[0], minus[1], minus[2]);
+  const ShapeCoordinate x = ShapeCoordinate::Seed(xi[0], 0);
+  const ShapeCoordinate y = ShapeCoordinate::Seed(xi[1], 1);
+  const ShapeCoordinate z = ShapeCoordinate::Seed(xi[2], 2);
+  gradient[0] = gradient[1] = gradient[2] = Real{0};
+  for (int k = 0; k < 32; ++k) {
+    const ShapeCoordinate shape = ShapeValue(k, x, y, z);
+    for (int axis = 0; axis < 3; ++axis) {
+      gradient[axis] += nodes[cell[k]] * shape.derivative[axis] *
+                        (Real{2} / b.map_cell_size[axis]);
     }
-    gradient[axis] = (value_plus - value_minus) / denom * (Real{2} / b.map_cell_size[axis]);
   }
 }
 

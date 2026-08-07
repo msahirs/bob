@@ -13,7 +13,7 @@ from .volume_map import BoxVolumeMap
 
 
 _VOLUME_MAP_CACHE: dict[
-    tuple[tuple[float, ...], tuple[float, ...], str, float, float, tuple[int, ...], float, bool, tuple[bool, ...]],
+    tuple[tuple[float, ...], tuple[float, ...], str, float, float, tuple[int, ...], float, bool, bool, tuple[bool, ...]],
     BoxVolumeMap,
 ] = {}
 _BENDER_RUNTIME_CACHE: dict[tuple[object, ...], "Bender2019RuntimeData"] = {}
@@ -26,9 +26,10 @@ def _volume_map_key(
     particle_radius: float,
     map_resolution: jax.Array,
     map_thickness: float,
+    sim2d: bool,
     solid_inside: bool,
     closed_faces: tuple[bool, ...],
-) -> tuple[tuple[float, ...], tuple[float, ...], str, float, float, tuple[int, ...], float, bool, tuple[bool, ...]]:
+) -> tuple[tuple[float, ...], tuple[float, ...], str, float, float, tuple[int, ...], float, bool, bool, tuple[bool, ...]]:
     box_min_array = jnp.asarray(box_min)
     box_max_array = jnp.asarray(box_max)
     return (
@@ -39,6 +40,7 @@ def _volume_map_key(
         float(particle_radius),
         tuple(int(v) for v in jnp.asarray(map_resolution).tolist()),
         float(map_thickness),
+        bool(sim2d),
         bool(solid_inside),
         tuple(bool(v) for v in closed_faces),
     )
@@ -52,6 +54,7 @@ def _cached_box_volume_map(
     particle_radius: float,
     map_resolution: jax.Array,
     map_thickness: float,
+    sim2d: bool = False,
     solid_inside: bool = False,
     closed_faces: tuple[bool, bool, bool, bool, bool, bool] = (True, True, True, True, True, True),
     cache_dir: str | None,
@@ -63,6 +66,7 @@ def _cached_box_volume_map(
         particle_radius,
         map_resolution,
         map_thickness,
+        sim2d,
         solid_inside,
         closed_faces,
     )
@@ -75,6 +79,7 @@ def _cached_box_volume_map(
             particle_radius=particle_radius,
             map_resolution=map_resolution,
             map_thickness=map_thickness,
+            sim2d=sim2d,
             solid_inside=solid_inside,
             closed_faces=closed_faces,
             cache_dir=cache_dir,
@@ -263,6 +268,7 @@ class BoundaryModelBender2019(BoundaryModel):
             particle_radius=config.particle_radius,
             map_resolution=jnp.asarray(config.boundary_map_resolution, dtype=jnp.int32),
             map_thickness=config.boundary_map_thickness,
+            sim2d=config.sim2d,
             solid_inside=False,
             cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
         )
@@ -314,6 +320,7 @@ def _build_dynamic_body(
         particle_radius=float(config.particle_radius),
         map_resolution=config.boundary_map_resolution,
         map_thickness=float(config.boundary_map_thickness),
+        sim2d=bool(config.sim2d),
         cache_dir=None if config.boundary_cache_path is None else str(config.boundary_cache_path),
     )
 
@@ -326,7 +333,8 @@ def _build_dynamic_body_from_parameters(
     particle_radius: float,
     map_resolution: tuple[int, int, int],
     map_thickness: float,
-    cache_dir: str | None,
+    sim2d: bool = False,
+    cache_dir: str | None = None,
 ) -> Bender2019RuntimeData:
     geometry = definition.geometry
     mass, inertia_inverse = geometry.mass_properties(definition.density, dtype)
@@ -343,6 +351,7 @@ def _build_dynamic_body_from_parameters(
         particle_radius=particle_radius,
         map_resolution=jnp.asarray(map_resolution, dtype=jnp.int32),
         map_thickness=map_thickness,
+        sim2d=sim2d,
         cache_dir=cache_dir,
     )
     return Bender2019RuntimeData.from_geometry(geometry, rigid_body, volume_map, dtype)

@@ -44,6 +44,15 @@ constexpr Real CubicKernelGradientShape(Real q) {
   return -(Real{48} / kPi) * omq * omq / q;
 }
 
+// SPlisHSPlasH SPHKernels.h:CubicKernel2D.  The polynomial is shared with
+// the 3-D cubic kernel; only its normalization and derivative scaling differ.
+constexpr Real CubicKernel2DGradientShape(Real q) {
+  if (q == Real{0}) return Real{0};
+  if (q <= Real{0.5}) return (Real{240} / (Real{7} * kPi)) * (Real{3} * q - Real{2});
+  const Real omq = Real{1} - q;
+  return -(Real{240} / (Real{7} * kPi)) * omq * omq / q;
+}
+
 template <bool Gradient>
 constexpr std::array<Real, kKernelTableResolution + (Gradient ? 1u : 0u)>
 MakeCubicKernelTable() {
@@ -62,22 +71,38 @@ MakeCubicKernelTable() {
 inline constexpr auto kCubicWTable = MakeCubicKernelTable<false>();
 inline constexpr auto kCubicGTable = MakeCubicKernelTable<true>();
 
+template <bool Gradient>
+constexpr std::array<Real, kKernelTableResolution + (Gradient ? 1u : 0u)>
+MakeCubicKernel2DTable() {
+  std::array<Real, kKernelTableResolution + (Gradient ? 1u : 0u)> table{};
+  for (unsigned int i = 0; i < kKernelTableResolution; ++i) {
+    const Real q = static_cast<Real>(i) / static_cast<Real>(kKernelTableResolution - 1u);
+    table[i] = Gradient ? CubicKernel2DGradientShape(q)
+                        : (Real{40} / (Real{7} * kPi)) * CubicKernelShape(q);
+  }
+  if (Gradient) table[kKernelTableResolution] = Real{0};
+  return table;
+}
+inline constexpr auto kCubic2DWTable = MakeCubicKernel2DTable<false>();
+inline constexpr auto kCubic2DGTable = MakeCubicKernel2DTable<true>();
+
 inline unsigned int CubicKernelTableIndex(Real q) {
   return std::min<unsigned int>(
       static_cast<unsigned int>(q * static_cast<Real>(kKernelTableResolution - 1u)),
       kKernelTableResolution - 2u);
 }
 
-inline Real CubicKernel(Real r, Real h) {
+inline Real CubicKernel(Real r, Real h, bool sim2d = false) {
   if (r < Real{0} || r > h) return Real{0};
   const Real q = r / h;
   const unsigned int pos = CubicKernelTableIndex(q);
   const Real inv_h = Real{1} / h;
-  const Real inv_h3 = inv_h * inv_h * inv_h;
-  return Real{0.5} * (kCubicWTable[pos] + kCubicWTable[pos + 1u]) * inv_h3;
+  const Real factor = sim2d ? inv_h * inv_h : inv_h * inv_h * inv_h;
+  const auto& table = sim2d ? kCubic2DWTable : kCubicWTable;
+  return Real{0.5} * (table[pos] + table[pos + 1u]) * factor;
 }
 
-inline void CubicKernelGrad(const Real* dx, Real h, Real* out) {
+inline void CubicKernelGrad(const Real* dx, Real h, Real* out, bool sim2d = false) {
   const Real r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
   if (r2 <= Real{0} || r2 > h * h) {
     out[0] = out[1] = out[2] = Real{0};
@@ -87,32 +112,35 @@ inline void CubicKernelGrad(const Real* dx, Real h, Real* out) {
   const unsigned int pos = CubicKernelTableIndex(q);
   const Real inv_h = Real{1} / h;
   const Real inv_h2 = inv_h * inv_h;
-  const Real inv_h5 = inv_h2 * inv_h2 * inv_h;
-  const Real g = Real{0.5} * (kCubicGTable[pos] + kCubicGTable[pos + 1u]) * inv_h5;
+  const Real factor = sim2d ? inv_h2 * inv_h2 : inv_h2 * inv_h2 * inv_h;
+  const auto& table = sim2d ? kCubic2DGTable : kCubicGTable;
+  const Real g = Real{0.5} * (table[pos] + table[pos + 1u]) * factor;
   out[0] = g * dx[0];
   out[1] = g * dx[1];
   out[2] = g * dx[2];
 }
 
 // W(r) and gradW(x) share the norm and table index.
-inline Real CubicKernelAndGrad(const Real* dx, Real h, Real* grad_out) {
+inline Real CubicKernelAndGrad(const Real* dx, Real h, Real* grad_out, bool sim2d = false) {
   const Real r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
   if (r2 <= Real{0} || r2 > h * h) {
     grad_out[0] = grad_out[1] = grad_out[2] = Real{0};
     if (r2 > h * h) return Real{0};
-    return CubicKernel(Real{0}, h);
+    return CubicKernel(Real{0}, h, sim2d);
   }
   const Real q = std::sqrt(r2) / h;
   const unsigned int pos = CubicKernelTableIndex(q);
   const Real inv_h = Real{1} / h;
   const Real inv_h2 = inv_h * inv_h;
   const Real inv_h3 = inv_h2 * inv_h;
-  const Real inv_h5 = inv_h3 * inv_h2;
-  const Real g = Real{0.5} * (kCubicGTable[pos] + kCubicGTable[pos + 1u]) * inv_h5;
+  const Real g_factor = sim2d ? inv_h2 * inv_h2 : inv_h3 * inv_h2;
+  const auto& g_table = sim2d ? kCubic2DGTable : kCubicGTable;
+  const auto& w_table = sim2d ? kCubic2DWTable : kCubicWTable;
+  const Real g = Real{0.5} * (g_table[pos] + g_table[pos + 1u]) * g_factor;
   grad_out[0] = g * dx[0];
   grad_out[1] = g * dx[1];
   grad_out[2] = g * dx[2];
-  return Real{0.5} * (kCubicWTable[pos] + kCubicWTable[pos + 1u]) * inv_h3;
+  return Real{0.5} * (w_table[pos] + w_table[pos + 1u]) * (sim2d ? inv_h2 : inv_h3);
 }
 
 inline void Displacement(const Real* x, int64_t i, int64_t j, Real* dx) {

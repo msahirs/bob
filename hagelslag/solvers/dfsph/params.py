@@ -7,7 +7,6 @@ import jax.numpy as jnp
 
 from ...boundaries.boundary_model_bender2019 import Bender2019BoundarySet, Bender2019RuntimeData
 from ...search.neighbors import NeighborSearchBackend
-from ...search.utils import JaxSearchGrid
 
 
 @jax.tree_util.register_pytree_node_class
@@ -41,11 +40,8 @@ class DFSPHParameters:
     cfl_min_time_step_size: float
     cfl_max_time_step_size: float
     use_bender_boundary: bool
+    sim2d: bool
     active_particle_count: int | None = None
-
-    @property
-    def grid(self) -> JaxSearchGrid:
-        return self.neighbor_search.grid
 
     @property
     def active_count(self) -> int:
@@ -84,6 +80,7 @@ class DFSPHParameters:
                 self.cfl_min_time_step_size,
                 self.cfl_max_time_step_size,
                 self.use_bender_boundary,
+                self.sim2d,
                 self.active_particle_count,
             ),
         )
@@ -118,6 +115,7 @@ class DFSPHParameters:
             cfl_min_time_step_size,
             cfl_max_time_step_size,
             use_bender_boundary,
+            sim2d,
             active_particle_count,
         ) = aux_data
         return cls(
@@ -149,5 +147,6 @@ class DFSPHParameters:
             cfl_min_time_step_size=cfl_min_time_step_size,
             cfl_max_time_step_size=cfl_max_time_step_size,
             use_bender_boundary=use_bender_boundary,
+            sim2d=sim2d,
             active_particle_count=active_particle_count,
         )

@@ -61,8 +61,13 @@ def make_fluid_block(config: DamBreakConfig) -> jnp.ndarray:
         spacing = config.spacing_vec
         axes = [
             _rectilinear_axis_positions(min_x[k], max_x[k], spacing[k], None if counts is None else counts[k])
-            for k in range(3)
+            for k in range(2)
         ]
+        axes.append(
+            jnp.asarray([0.0], dtype=axes[0].dtype)
+            if config.sim2d
+            else _rectilinear_axis_positions(min_x[2], max_x[2], spacing[2], None if counts is None else counts[2])
+        )
         if any(axis.size == 0 for axis in axes):
             return jnp.empty((0, 3), dtype=jnp.asarray(0.0).dtype)
         xx, yy, zz = jnp.meshgrid(*axes, indexing="ij")

@@ -434,6 +434,7 @@ class BoxVolumeMap:
     support_radius: float
     particle_radius: float
     map_resolution: jax.Array
+    sim2d: bool = False
     map_thickness: float = 0.0
     cache_dir: str | None = None
     solid_inside: bool = False
@@ -452,6 +453,7 @@ class BoxVolumeMap:
         self.support_radius = float(self.support_radius)
         self.particle_radius = float(self.particle_radius)
         self.map_resolution = jnp.asarray(self.map_resolution, dtype=jnp.int32)
+        self.sim2d = bool(self.sim2d)
         self.map_thickness = float(self.map_thickness)
         self.cache_dir = None if self.cache_dir is None else str(self.cache_dir)
         self.solid_inside = bool(self.solid_inside)
@@ -494,6 +496,7 @@ class BoxVolumeMap:
                 str(self.box_min.dtype),
                 str(self.support_radius),
                 str(self.particle_radius),
+                str(int(self.sim2d)),
                 ",".join(str(int(v)) for v in self.map_resolution.tolist()),
                 str(self.map_thickness),
                 str(int(self.solid_inside)),
@@ -511,6 +514,7 @@ class BoxVolumeMap:
             "box_max": jax.device_get(self.box_max),
             "support_radius": self.support_radius,
             "particle_radius": self.particle_radius,
+            "sim2d": self.sim2d,
             "map_resolution": jax.device_get(self.map_resolution),
             "map_thickness": self.map_thickness,
             "solid_inside": self.solid_inside,
@@ -546,6 +550,7 @@ class BoxVolumeMap:
         self.box_max = jnp.asarray(data["box_max"], dtype=dtype)
         self.support_radius = float(data["support_radius"])
         self.particle_radius = float(data["particle_radius"])
+        self.sim2d = bool(data["sim2d"])
         self.map_resolution = jnp.asarray(data["map_resolution"], dtype=jnp.int32)
         self.map_thickness = float(data["map_thickness"])
         self.solid_inside = bool(data.get("solid_inside", False))
@@ -573,6 +578,22 @@ class BoxVolumeMap:
         self.m_full_volume_value = float(data["full_volume_value"])
 
     def _integration_rule(self) -> tuple[jax.Array, jax.Array]:
+        if self.sim2d:
+            # SPlisHSPlasH SimpleQuadrature::determineSamplePointsInCircle(h, 30):
+            # a 30x30 midpoint grid, retaining samples strictly inside the
+            # support circle, with one constant area weight per sample.
+            sample_count = 30
+            step = 2.0 * self.support_radius / sample_count
+            axis = -self.support_radius + 0.5 * step + step * jnp.arange(
+                sample_count, dtype=self.box_min.dtype
+            )
+            gx, gy = jnp.meshgrid(axis, axis, indexing="ij")
+            offsets = jnp.stack(
+                (gx.reshape(-1), gy.reshape(-1), jnp.zeros((sample_count * sample_count,), dtype=self.box_min.dtype)),
+                axis=1,
+            )
+            inside = jnp.sum(offsets * offsets, axis=1) < self.support_radius * self.support_radius
+            return offsets[inside], jnp.full((int(jnp.sum(inside)),), step * step, dtype=self.box_min.dtype)
         nodes_1d, weights_1d = _legendre_gauss(30, self.box_min.dtype)
         axis = self.support_radius * nodes_1d
         gx, gy, gz = jnp.meshgrid(axis, axis, axis, indexing="ij")

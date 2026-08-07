@@ -4,8 +4,8 @@
 
 #include <omp.h>
 
-#include "hagelslag/solvers/dfsph/_kernels.h"
-#include "hagelslag/solvers/dfsph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_kernels.h"
+#include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
 // The gather schedule macro is defined in _time_step_dfsph.cpp's TU; re-derive
 // the same default here so this module can be compiled independently and stay
@@ -126,7 +126,7 @@ void ApplyStandardViscosity(
               for (int c = 0; c < 3; ++c) bv[c] += angular_velocity[c];
             }
             Real grad[3];
-            CubicKernelGrad(xixk, fluid.support_radius, grad);
+            CubicKernelGrad(xixk, fluid.support_radius, grad, fluid.sim2d);
             const Real r2 = xixk[0] * xixk[0] + xixk[1] * xixk[1] + xixk[2] * xixk[2];
             const Real projected =
                 (fluid.velocities[3 * i + 0] - bv[0]) * xixk[0] +

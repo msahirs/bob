@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Callable
 
 from ..runtime.config import DamBreakConfig
+from .base import FluidSolver
 
 
 # name -> creator, mirroring SPlisHSPlasH's per-algorithm TimeStep selection.
@@ -15,7 +16,10 @@ def _create_dfsph(config: DamBreakConfig):
     return DFSPH(config)
 
 
-_SOLVER_METHODS: dict[str, Callable[[DamBreakConfig], object]] = {
+SolverFactory = Callable[[DamBreakConfig], FluidSolver]
+
+
+_SOLVER_METHODS: dict[str, SolverFactory] = {
     "dfsph": _create_dfsph,
 }
 
@@ -29,7 +33,7 @@ def create_time_step(config: DamBreakConfig):
     return creator(config)
 
 
-def register_solver(name: str, creator: Callable[[DamBreakConfig], object]) -> None:
+def register_solver(name: str, creator: SolverFactory) -> None:
     _SOLVER_METHODS[str(name).strip().lower()] = creator
 
 

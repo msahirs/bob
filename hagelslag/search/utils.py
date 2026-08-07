@@ -52,7 +52,7 @@ def make_grid(
     cy = rem // np.int32(dims[0])
     cx = rem - cy * np.int32(dims[0])
     cell_coords_lut = np.stack((cx, cy, cz), axis=1).astype(np.int32)
-    full_offsets, full_cell_offsets, pair_offsets, pair_cell_offsets = build_neighbor_offsets(cell_radius, strides)
+    pair_offsets, pair_cell_offsets = build_neighbor_offsets(cell_radius, strides)
     return JaxSearchGrid(
         origin=jnp.asarray(origin),
         cell_size=float(cell_size),
@@ -62,8 +62,6 @@ def make_grid(
         cell_coords_lut=jnp.asarray(cell_coords_lut, dtype=jnp.int32),
         pair_neighbor_offsets=jnp.asarray(pair_offsets, dtype=jnp.int32),
         pair_neighbor_cell_offsets=jnp.asarray(pair_cell_offsets, dtype=jnp.int32),
-        full_neighbor_offsets=jnp.asarray(full_offsets, dtype=jnp.int32),
-        full_neighbor_cell_offsets=jnp.asarray(full_cell_offsets, dtype=jnp.int32),
         max_particles_per_cell=max_particles_per_cell,
         cell_radius=cell_radius,
     )
@@ -80,8 +78,6 @@ class JaxSearchGrid:
     cell_coords_lut: jnp.ndarray
     pair_neighbor_offsets: jnp.ndarray
     pair_neighbor_cell_offsets: jnp.ndarray
-    full_neighbor_offsets: jnp.ndarray
-    full_neighbor_cell_offsets: jnp.ndarray
     max_particles_per_cell: int
     cell_radius: int
 
@@ -94,8 +90,6 @@ class JaxSearchGrid:
                 self.cell_coords_lut,
                 self.pair_neighbor_offsets,
                 self.pair_neighbor_cell_offsets,
-                self.full_neighbor_offsets,
-                self.full_neighbor_cell_offsets,
             ),
             (
                 self.cell_size,
@@ -118,8 +112,6 @@ class JaxSearchGrid:
             cell_coords_lut,
             pair_neighbor_offsets,
             pair_neighbor_cell_offsets,
-            full_neighbor_offsets,
-            full_neighbor_cell_offsets,
         ) = children
         cell_size, cell_count, max_particles_per_cell, cell_radius = aux_data
         return cls(
@@ -131,8 +123,6 @@ class JaxSearchGrid:
             cell_coords_lut=cell_coords_lut,
             pair_neighbor_offsets=pair_neighbor_offsets,
             pair_neighbor_cell_offsets=pair_neighbor_cell_offsets,
-            full_neighbor_offsets=full_neighbor_offsets,
-            full_neighbor_cell_offsets=full_neighbor_cell_offsets,
             max_particles_per_cell=max_particles_per_cell,
             cell_radius=cell_radius,
         )
@@ -199,9 +189,7 @@ class JaxPairCandidates:
 def build_neighbor_offsets(
     cell_radius: int,
     strides: tuple[int, int, int],
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    full_offsets: list[tuple[int, int, int]] = []
-    full_cell_offsets: list[int] = []
+) -> tuple[jnp.ndarray, jnp.ndarray]:
     pair_offsets: list[tuple[int, int, int]] = []
     pair_cell_offsets: list[int] = []
     sx, sy, sz = strides
@@ -209,14 +197,10 @@ def build_neighbor_offsets(
         for dy in range(-cell_radius, cell_radius + 1):
             for dx in range(-cell_radius, cell_radius + 1):
                 cell_offset = dx * sx + dy * sy + dz * sz
-                full_offsets.append((dx, dy, dz))
-                full_cell_offsets.append(cell_offset)
                 if cell_offset >= 0:
                     pair_offsets.append((dx, dy, dz))
                     pair_cell_offsets.append(cell_offset)
     return (
-        np.asarray(full_offsets, dtype=np.int32),
-        np.asarray(full_cell_offsets, dtype=np.int32),
         np.asarray(pair_offsets, dtype=np.int32),
         np.asarray(pair_cell_offsets, dtype=np.int32),
     )

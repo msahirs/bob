@@ -25,7 +25,10 @@ from hagelslag.runtime.config import DamBreakConfig
 from hagelslag.boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
 from hagelslag.boundaries.volume_map import BoxVolumeMap
 from hagelslag.solvers.dfsph import DFSPH
-from hagelslag.solvers.dfsph.time_step_dfsph import _boundary_update_all, _build_boundary_map_plan
+from hagelslag.boundaries.boundary_step import (
+    build_bender_boundary_map_plan,
+    compute_volume_and_boundary_x,
+)
 
 
 # ===========================================================================
@@ -382,6 +385,31 @@ class TestDensityComputation:
             f"{100 * (map_scale / fluid_fraction - 1):+.1f}% density relative to fluid"
         )
 
+    def test_2d_bender_volume_map_uses_reference_circle_quadrature(self):
+        """SPlisHSPlasH uses SimpleQuadrature's 30x30 support circle in 2D."""
+        cfg = DamBreakConfig(sim2d=True, boundary_method="bender2019")
+        volume_map = BoxVolumeMap(
+            box_min=jnp.asarray(cfg.domain_min),
+            box_max=jnp.asarray(cfg.domain_max, dtype=jnp.float32),
+            support_radius=cfg.support_radius,
+            particle_radius=cfg.particle_radius,
+            map_resolution=jnp.asarray((4, 4, 4), dtype=jnp.int32),
+            sim2d=True,
+        )
+        h = float(cfg.support_radius)
+        step = 2.0 * h / 30.0
+        axis = -h + 0.5 * step + step * np.arange(30)
+        gx, gy = np.meshgrid(axis, axis, indexing="ij")
+        sample_count = int(np.count_nonzero(gx * gx + gy * gy < h * h))
+        assert volume_map.m_integration_offsets.shape == (sample_count, 3)
+        np.testing.assert_array_equal(
+            np.asarray(volume_map.m_integration_offsets)[:, 2],
+            np.zeros((sample_count,), dtype=np.float32),
+        )
+        assert volume_map.m_full_volume_value == pytest.approx(
+            0.8 * sample_count * step * step, rel=2e-6
+        )
+
 
 # ===========================================================================
 # 5.  NATIVE FFI TIMESTEP
@@ -437,6 +465,39 @@ class TestNativeFFITimestep:
             assert stats["native_boundary_particles"] > 0.0
             assert stats["pressure_iterations"] >= 1.0
             assert stats["divergence_iterations"] >= 1.0
+
+    def test_cfl_limits_a_fast_dynamic_bender_body(self):
+        """Bender2019 moving-boundary CFL, matching Simulation::updateTimeStepSizeCFL."""
+        diameter = 0.04
+        speed = 100.0
+        cfg = DamBreakConfig(
+            boundary_method="bender2019",
+            domain_max=(0.35, 0.35, 0.35),
+            fluid_min=(0.06, 0.06, 0.06),
+            fluid_max=(0.14, 0.14, 0.14),
+            particle_diameter=diameter,
+            support_radius=2.0 * diameter,
+            gravity=(0.0, 0.0, 0.0),
+            dt=0.001,
+            cfl_min_time_step_size=1.0e-6,
+            cfl_max_time_step_size=0.01,
+            max_pressure_iterations=2,
+            max_divergence_iterations=1,
+            rigid_bodies=(
+                RigidBodyDefinition(
+                    BoxGeometry((0.04, 0.04, 0.04)),
+                    (0.24, 0.24, 0.24),
+                    500.0,
+                    velocity=(speed, 0.0, 0.0),
+                ),
+            ),
+        )
+        solver = DFSPH(cfg)
+        try:
+            solver.step()
+            assert float(solver.dt) <= cfg.cfl_factor * 0.4 * diameter / speed * 1.001
+        finally:
+            solver.close()
 
 
 # ===========================================================================
@@ -584,8 +645,8 @@ class TestBenderBoundaryXj:
     def _query_container(self, solver: DFSPH):
         container = solver._bender_bodies()[0]
         diag_aval = jax.ShapeDtypeStruct((32,), solver.dtype)
-        plan = _build_boundary_map_plan((container,), solver.dtype)
-        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = _boundary_update_all(
+        plan = build_bender_boundary_map_plan((container,), solver.dtype)
+        _pos_out, _vel_out, boundary_positions, boundary_volumes, _, _ = compute_volume_and_boundary_x(
             plan,
             solver._positions,
             solver._velocities,

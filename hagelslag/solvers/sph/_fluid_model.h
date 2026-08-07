@@ -25,6 +25,7 @@ struct FluidModelView {
   int64_t boundary_mode = 0;
   Real density0 = 1000.0f;
   Real support_radius = 0.0f;
+  bool sim2d = false;
 
   // V_j*gradW generated from the scalar g(q) table once per step. Offsets and
   // flat ids form contiguous rows for the hot solver sweeps.

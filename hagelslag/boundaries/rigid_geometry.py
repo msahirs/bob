@@ -65,7 +65,8 @@ class RigidGeometry(Protocol):
         particle_radius: float,
         map_resolution: jax.Array,
         map_thickness: float,
-        cache_dir: str | None,
+        sim2d: bool = False,
+        cache_dir: str | None = None,
     ) -> VolumeMapData: ...
 
     def surface_quadrature(self, dtype: jnp.dtype) -> tuple[jax.Array, jax.Array]: ...
@@ -126,7 +127,8 @@ class BoxGeometry:
         particle_radius: float,
         map_resolution: jax.Array,
         map_thickness: float,
-        cache_dir: str | None,
+        sim2d: bool = False,
+        cache_dir: str | None = None,
     ) -> BoxVolumeMap:
         lo, hi = self.local_bounds(jnp.asarray(0.0).dtype)
         key = (
@@ -136,6 +138,7 @@ class BoxGeometry:
             float(particle_radius),
             tuple(int(value) for value in jnp.asarray(map_resolution).tolist()),
             float(map_thickness),
+            bool(sim2d),
             cache_dir,
         )
         volume_map = _BOX_VOLUME_MAP_CACHE.get(key)
@@ -147,6 +150,7 @@ class BoxGeometry:
                 particle_radius=particle_radius,
                 map_resolution=map_resolution,
                 map_thickness=map_thickness,
+                sim2d=sim2d,
                 solid_inside=True,
                 cache_dir=cache_dir,
             )

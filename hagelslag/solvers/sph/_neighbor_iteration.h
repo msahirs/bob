@@ -9,7 +9,7 @@
 #include <cstdint>
 
 #include "CompactNSearch.h"
-#include "hagelslag/solvers/dfsph/_fluid_model.h"
+#include "hagelslag/solvers/sph/_fluid_model.h"
 
 namespace hagelslag {
 
