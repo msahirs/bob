@@ -45,7 +45,7 @@ struct SolverConfig {
   // per-fluid-model method selection; the compiled step dispatches by id.
   int64_t viscosity_method = 1;  // 1 = standard XSPH
 };
-
+//o
 inline xffi::Error CheckVec3(xffi::BufferR2<XffiReal> x, const char* name) {
   auto dims = x.dimensions();
   if (dims.size() != 2 || dims[1] != 3) {
