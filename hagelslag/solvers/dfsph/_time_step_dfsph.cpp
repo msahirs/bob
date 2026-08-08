@@ -9,20 +9,7 @@
 
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
-
-// OMP loop schedule for the per-particle neighbor-gather kernels. static wins
-// on this workload: with Z-order-sorted particles the chunks are already
-// balanced, and static keeps each thread on a contiguous particle range (better
-// cache locality) with no per-chunk dispatch overhead. Benchmarked static >
-// guided > dynamic at 1/2/4/8 threads on a 1M-particle case. Overridable at
-// build time, e.g. -DHAGELSLAG_GATHER_SCHEDULE='guided'.
-#ifndef HAGELSLAG_GATHER_SCHEDULE
-#define HAGELSLAG_GATHER_SCHEDULE static
-#endif
-#define HAGELSLAG_STR2(x) #x
-#define HAGELSLAG_STR(x) HAGELSLAG_STR2(x)
-#define HAGELSLAG_GATHER_FOR _Pragma(HAGELSLAG_STR(omp for schedule(HAGELSLAG_GATHER_SCHEDULE)))
-#define HAGELSLAG_GATHER_PARALLEL_FOR _Pragma(HAGELSLAG_STR(omp parallel for schedule(HAGELSLAG_GATHER_SCHEDULE)))
+#include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 namespace dfsph_detail {
@@ -222,8 +209,9 @@ void computePressureAcceleration(const FluidModelView &fluid,
 #pragma omp parallel
   {
     const int tid = omp_get_thread_num();
-    HAGELSLAG_GATHER_FOR
-    for (int64_t i = 0; i < n; ++i) {
+    const ParticleRange range =
+        neighborBalancedParticleRange(fluid.neighborhood, n);
+    for (int64_t i = range.begin; i < range.end; ++i) {
       computePressureAccelerationForParticle(fluid, pressure, accel,
                                              accumulate_forces, tid, i,
                                              velocities_out, velocity_step);
@@ -298,9 +286,12 @@ Real computeDensityChangeForParticle(const FluidModelView &fluid,
 void computeDensityChange(const FluidModelView &fluid, const Real *velocities,
                           Real *out) {
   const int64_t n = fluid.active_count;
-#pragma omp parallel for schedule(HAGELSLAG_GATHER_SCHEDULE) firstprivate(fluid)
-  for (int64_t i = 0; i < n; ++i) {
-    out[i] = computeDensityChangeForParticle(fluid, velocities, i);
+#pragma omp parallel firstprivate(fluid)
+  {
+    const ParticleRange range =
+        neighborBalancedParticleRange(fluid.neighborhood, n);
+    for (int64_t i = range.begin; i < range.end; ++i)
+      out[i] = computeDensityChangeForParticle(fluid, velocities, i);
   }
 }
 
@@ -393,18 +384,15 @@ void finishProjectionSolve(const FluidModelView &fluid,
                               velocities, time_step_size);
 #pragma omp parallel for schedule(static)
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
-    pressure[particle] = particle < fluid.active_count && fluid.active[particle]
-                             ? pressure[particle] * multiplier_scale
-                             : Real{0};
-  }
-}
-
-void copyVectorFieldSerial(const Real *source, Real *destination,
-                           std::int64_t particle_count) {
-  if (source == destination)
-    return;
-  for (std::int64_t index = 0; index < 3 * particle_count; ++index) {
-    destination[index] = source[index];
+    const bool active =
+        particle < fluid.active_count && fluid.active[particle];
+    pressure[particle] = active ? pressure[particle] * multiplier_scale
+                                : Real{0};
+    if (!active) {
+      velocities[3 * particle + 0] = fluid.velocities[3 * particle + 0];
+      velocities[3 * particle + 1] = fluid.velocities[3 * particle + 1];
+      velocities[3 * particle + 2] = fluid.velocities[3 * particle + 2];
+    }
   }
 }
 
@@ -431,9 +419,15 @@ void finishProjectionSolveSerial(const FluidModelView &fluid,
                                     dynamic_boundary, velocities,
                                     time_step_size);
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
-    pressure[particle] = particle < fluid.active_count && fluid.active[particle]
-                             ? pressure[particle] * multiplier_scale
-                             : Real{0};
+    const bool active =
+        particle < fluid.active_count && fluid.active[particle];
+    pressure[particle] = active ? pressure[particle] * multiplier_scale
+                                : Real{0};
+    if (!active) {
+      velocities[3 * particle + 0] = fluid.velocities[3 * particle + 0];
+      velocities[3 * particle + 1] = fluid.velocities[3 * particle + 1];
+      velocities[3 * particle + 2] = fluid.velocities[3 * particle + 2];
+    }
   }
 }
 

@@ -7,24 +7,15 @@
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
-// The gather schedule macro is defined in _time_step_dfsph.cpp's TU; re-derive
-// the same default here so this module can be compiled independently and stay
-// consistent with the rest of the solver (benchmarked static > guided).
-#ifndef HAGELSLAG_GATHER_SCHEDULE
-#define HAGELSLAG_GATHER_SCHEDULE static
-#endif
-#define HAGELSLAG_VISC_STR2(x) #x
-#define HAGELSLAG_VISC_STR(x) HAGELSLAG_VISC_STR2(x)
-#define HAGELSLAG_VISC_PARALLEL_FOR _Pragma(HAGELSLAG_VISC_STR(omp parallel for schedule(HAGELSLAG_GATHER_SCHEDULE)))
-
 namespace hagelslag {
 namespace {
 
 struct ParallelParticleLoop {
   template <typename Operation>
-  void operator()(std::int64_t count, const Operation &operation) const {
-    HAGELSLAG_VISC_PARALLEL_FOR
-    for (std::int64_t particle = 0; particle < count; ++particle) {
+  void gather(const FluidModelView &fluid, const Operation &operation) const {
+#pragma omp parallel for schedule(static)
+    for (std::int64_t particle = 0; particle < fluid.active_count;
+         ++particle) {
       operation(particle, omp_get_thread_num());
     }
   }
@@ -32,8 +23,9 @@ struct ParallelParticleLoop {
 
 struct SerialParticleLoop {
   template <typename Operation>
-  void operator()(std::int64_t count, const Operation &operation) const {
-    for (std::int64_t particle = 0; particle < count; ++particle) {
+  void gather(const FluidModelView &fluid, const Operation &operation) const {
+    for (std::int64_t particle = 0; particle < fluid.active_count;
+         ++particle) {
       operation(particle, 0);
     }
   }
@@ -76,9 +68,8 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
                                 const SimulationParameters &parameters,
                                 Real *accel,
                                 const ParticleLoop &for_particles) {
-  const int64_t n = fluid.active_count;
   const Real h2 = fluid.support_radius * fluid.support_radius;
-  for_particles(n, [&](int64_t i, int thread) {
+  for_particles.gather(fluid, [&](int64_t i, int thread) {
     if (!fluid.active[i])
       return;
     Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};

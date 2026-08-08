@@ -6,6 +6,7 @@
 #include <omp.h>
 
 #include "hagelslag/solvers/dfsph/_projection_dfsph.h"
+#include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 namespace {
@@ -55,9 +56,7 @@ void initializeDivergenceSolve(const FluidModelView &fluid,
                                const SimulationDataDFSPHView &data,
                                Real time_step_size,
                                const DFSPHProjectionParameters &parameters,
-                               const Real *neighbor_counts, Real *velocities,
-                               Real *pressure) {
-  copyVectorField(fluid.velocities, velocities, fluid.capacity);
+                               const Real *neighbor_counts, Real *pressure) {
   dfsph_detail::computeDensityChange(fluid, fluid.velocities,
                                      data.predicted_density);
 #pragma omp parallel for schedule(static)
@@ -70,9 +69,7 @@ void initializeDivergenceSolve(const FluidModelView &fluid,
 void initializeDivergenceSolveSerial(
     const FluidModelView &fluid, const SimulationDataDFSPHView &data,
     Real time_step_size, const DFSPHProjectionParameters &parameters,
-    const Real *neighbor_counts, Real *velocities, Real *pressure) {
-  dfsph_detail::copyVectorFieldSerial(fluid.velocities, velocities,
-                                      fluid.capacity);
+    const Real *neighbor_counts, Real *pressure) {
   dfsph_detail::computeDensityChangeSerial(fluid, fluid.velocities,
                                            data.predicted_density);
   for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
@@ -89,8 +86,7 @@ void TimeStepDFSPH::divergenceSolve(
     const Real *neighbor_counts, Real *velocities, Real *divergence_multipliers,
     Real *diagnostics) {
   initializeDivergenceSolve(fluid, data, time_step_size, parameters,
-                            neighbor_counts, velocities,
-                            divergence_multipliers);
+                            neighbor_counts, divergence_multipliers);
   const Real maximum_error = parameters.maximum_error_percent * Real{0.01} *
                              fluid.density0 / time_step_size;
   std::int64_t iterations = 0;
@@ -102,15 +98,21 @@ void TimeStepDFSPH::divergenceSolve(
         fluid, data, divergence_multipliers, data.pressure_acceleration);
     double error_sum = 0.0;
     std::int64_t error_count = 0;
-#pragma omp parallel for schedule(static) reduction(+ : error_sum, error_count)
-    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-      const Real particle_error = updateDivergenceMultiplier(
-          fluid, data, time_step_size, parameters.relaxation, neighbor_counts,
-          data.predicted_density, data.pressure_acceleration, dynamic_boundary,
-          particle, divergence_multipliers);
-      if (fluid.active[particle]) {
-        error_sum += static_cast<double>(particle_error);
-        ++error_count;
+#pragma omp parallel reduction(+ : error_sum, error_count)
+    {
+      const ParticleRange range = neighborBalancedParticleRange(
+          fluid.neighborhood, fluid.active_count);
+      for (std::int64_t particle = range.begin; particle < range.end;
+           ++particle) {
+        const Real particle_error = updateDivergenceMultiplier(
+            fluid, data, time_step_size, parameters.relaxation,
+            neighbor_counts, data.predicted_density,
+            data.pressure_acceleration, dynamic_boundary, particle,
+            divergence_multipliers);
+        if (fluid.active[particle]) {
+          error_sum += static_cast<double>(particle_error);
+          ++error_count;
+        }
       }
     }
     average_error =
@@ -130,17 +132,22 @@ void TimeStepDFSPH::divergenceSolveFixedIterations(
     const Real *neighbor_counts, std::int64_t iteration_count, Real *velocities,
     Real *divergence_multipliers) {
   initializeDivergenceSolve(fluid, data, time_step_size, parameters,
-                            neighbor_counts, velocities,
-                            divergence_multipliers);
+                            neighbor_counts, divergence_multipliers);
   for (std::int64_t iteration = 0; iteration < iteration_count; ++iteration) {
     const bool dynamic_boundary = dfsph_detail::prepareProjectionIteration(
         fluid, data, divergence_multipliers, data.pressure_acceleration);
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-      updateDivergenceMultiplier(
-          fluid, data, time_step_size, parameters.relaxation, neighbor_counts,
-          data.predicted_density, data.pressure_acceleration, dynamic_boundary,
-          particle, divergence_multipliers);
+#pragma omp parallel
+    {
+      const ParticleRange range = neighborBalancedParticleRange(
+          fluid.neighborhood, fluid.active_count);
+      for (std::int64_t particle = range.begin; particle < range.end;
+           ++particle) {
+        updateDivergenceMultiplier(
+            fluid, data, time_step_size, parameters.relaxation,
+            neighbor_counts, data.predicted_density,
+            data.pressure_acceleration, dynamic_boundary, particle,
+            divergence_multipliers);
+      }
     }
   }
   dfsph_detail::finishProjectionSolve(fluid, data, time_step_size,
@@ -154,8 +161,7 @@ void TimeStepDFSPH::divergenceSolveFixedIterationsSerial(
     const Real *neighbor_counts, std::int64_t iteration_count, Real *velocities,
     Real *divergence_multipliers) {
   initializeDivergenceSolveSerial(fluid, data, time_step_size, parameters,
-                                  neighbor_counts, velocities,
-                                  divergence_multipliers);
+                                  neighbor_counts, divergence_multipliers);
   for (std::int64_t iteration = 0; iteration < iteration_count; ++iteration) {
     const bool dynamic_boundary =
         dfsph_detail::prepareProjectionIterationSerial(fluid, data,

@@ -4,6 +4,7 @@
 
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 namespace {
@@ -47,9 +48,14 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
 } // namespace
 
 void computeDFSPHFactor(const FluidModelView &fluid, Real *factors) {
-#pragma omp parallel for schedule(static)
-  for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-    computeDFSPHFactorForParticle(fluid, particle, factors);
+#pragma omp parallel
+  {
+    const ParticleRange range = neighborBalancedParticleRange(
+        fluid.neighborhood, fluid.active_count);
+    for (std::int64_t particle = range.begin; particle < range.end;
+         ++particle) {
+      computeDFSPHFactorForParticle(fluid, particle, factors);
+    }
   }
 }
 

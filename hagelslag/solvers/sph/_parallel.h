@@ -6,9 +6,50 @@
 
 #include <omp.h>
 
+#include "hagelslag/solvers/sph/_neighborhood_data.h"
 #include "hagelslag/solvers/sph/_types.h"
 
 namespace hagelslag {
+
+struct ParticleRange {
+  std::int64_t begin = 0;
+  std::int64_t end = 0;
+};
+
+// Split contiguous Z-order particle ranges by their actual CSR neighbour work
+// instead of particle count. A small per-particle weight accounts for stores
+// and boundary work, while the CSR edge count balances the dominant gathers.
+// This is called inside an existing OpenMP team and costs two binary searches
+// per thread, not a scheduling decision per particle.
+inline ParticleRange neighborBalancedParticleRange(
+    const NeighborhoodData &neighborhood, std::int64_t particle_count,
+    std::int64_t particle_weight = 8) {
+  const int thread = omp_get_thread_num();
+  const int thread_count = omp_get_num_threads();
+  if (thread_count <= 1 || particle_count <= 1 ||
+      neighborhood.fluid_neighbor_offsets == nullptr) {
+    return {0, particle_count};
+  }
+  const auto *offsets = neighborhood.fluid_neighbor_offsets;
+  const std::int64_t total_work =
+      offsets[particle_count] + particle_weight * particle_count;
+  const auto partition = [&](int partition_index) {
+    const std::int64_t target =
+        (total_work * partition_index + thread_count - 1) / thread_count;
+    std::int64_t first = 0;
+    std::int64_t last = particle_count;
+    while (first < last) {
+      const std::int64_t middle = first + (last - first) / 2;
+      const std::int64_t work = offsets[middle] + particle_weight * middle;
+      if (work < target)
+        first = middle + 1;
+      else
+        last = middle;
+    }
+    return first;
+  };
+  return {partition(thread), partition(thread + 1)};
+}
 
 inline void parallelExclusiveScan(const std::int64_t *counts,
                                   std::int64_t count, std::int64_t *offsets) {

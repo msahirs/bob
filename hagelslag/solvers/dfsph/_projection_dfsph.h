@@ -29,7 +29,5 @@ void finishProjectionSolveSerial(const FluidModelView &fluid,
                                  const SimulationDataDFSPHView &simulation_data,
                                  Real time_step_size, Real multiplier_scale,
                                  Real *velocities, Real *pressure);
-void copyVectorFieldSerial(const Real *source, Real *destination,
-                           std::int64_t particle_count);
 
 } // namespace hagelslag::dfsph_detail

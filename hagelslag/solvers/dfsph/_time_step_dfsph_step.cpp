@@ -44,11 +44,9 @@ void TimeStepDFSPH::step() {
   divergenceSolve(
       fluid, simulation_data_.view(), time_step_size, divergence_parameters,
       simulation_data_.neighborCounts().data(),
-      simulation_data_.velocityWorkspace().data(),
+      model.velocities(),
       simulation_data_.divergenceMultipliers().data(), diagnostics.data());
   diagnostics[14] = static_cast<Real>(omp_get_wtime() - divergence_start);
-  copyVectorField(simulation_data_.velocityWorkspace().data(),
-                  model.velocities(), particle_count);
   boundary_model.consumeDivergenceReaction(time_step_size);
   boundary_model.updateContactPointVelocities();
 
@@ -77,13 +75,10 @@ void TimeStepDFSPH::step() {
 #pragma omp parallel for schedule(static)
   for (std::int64_t i = 0; i < particle_count; ++i) {
     for (int component = 0; component < 3; ++component) {
-      simulation_data_.velocityWorkspace()[3 * i + component] =
-          model.velocities()[3 * i + component] +
+      model.velocities()[3 * i + component] +=
           time_step_size * simulation_data_.accelerations()[3 * i + component];
     }
   }
-  copyVectorField(simulation_data_.velocityWorkspace().data(),
-                  model.velocities(), particle_count);
 
   const DFSPHProjectionParameters pressure_parameters{
       parameters_.maximum_pressure_iterations,
@@ -94,11 +89,9 @@ void TimeStepDFSPH::step() {
   const double pressure_start = omp_get_wtime();
   pressureSolve(
       fluid, simulation_data_.view(), time_step_size, pressure_parameters,
-      simulation_data_.velocityWorkspace().data(),
+      model.velocities(),
       simulation_data_.pressureMultipliers().data(), diagnostics.data());
   diagnostics[17] = static_cast<Real>(omp_get_wtime() - pressure_start);
-  copyVectorField(simulation_data_.velocityWorkspace().data(),
-                  model.velocities(), particle_count);
   boundary_model.consumePressureReaction(time_step_size);
 
   boundary_model.integrateRigidBodies(

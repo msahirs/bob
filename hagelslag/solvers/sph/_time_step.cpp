@@ -9,38 +9,44 @@
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
-// OMP loop schedule for the per-particle neighbor-gather kernels. static wins
-// on this workload: with Z-order-sorted particles the chunks are already
-// balanced, and static keeps each thread on a contiguous particle range (better
-// cache locality) with no per-chunk dispatch overhead. Benchmarked static >
-// guided > dynamic at 1/2/4/8 threads on a 1M-particle case. Overridable at
-// build time, e.g. -DHAGELSLAG_GATHER_SCHEDULE='guided'.
-#ifndef HAGELSLAG_GATHER_SCHEDULE
-#define HAGELSLAG_GATHER_SCHEDULE static
-#endif
-#define HAGELSLAG_STR2(x) #x
-#define HAGELSLAG_STR(x) HAGELSLAG_STR2(x)
-#define HAGELSLAG_GATHER_PARALLEL_FOR _Pragma(HAGELSLAG_STR(omp parallel for schedule(HAGELSLAG_GATHER_SCHEDULE)))
-
 namespace hagelslag {
 namespace {
 
 struct ParallelParticleLoop {
   template <typename Operation>
-  void operator()(std::int64_t count, const Operation &operation) const {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < count; ++particle) {
-      operation(particle);
+  void gather(const FluidModelView &fluid, const Operation &operation) const {
+#pragma omp parallel
+    {
+      const ParticleRange range = neighborBalancedParticleRange(
+          fluid.neighborhood, fluid.active_count);
+      for (std::int64_t particle = range.begin; particle < range.end;
+           ++particle) {
+        operation(particle);
+      }
     }
+  }
+
+  template <typename Operation>
+  void uniform(std::int64_t count, const Operation &operation) const {
+#pragma omp parallel for schedule(static)
+    for (std::int64_t particle = 0; particle < count; ++particle)
+      operation(particle);
   }
 };
 
 struct SerialParticleLoop {
   template <typename Operation>
-  void operator()(std::int64_t count, const Operation &operation) const {
-    for (std::int64_t particle = 0; particle < count; ++particle) {
+  void gather(const FluidModelView &fluid, const Operation &operation) const {
+    for (std::int64_t particle = 0; particle < fluid.active_count;
+         ++particle) {
       operation(particle);
     }
+  }
+
+  template <typename Operation>
+  void uniform(std::int64_t count, const Operation &operation) const {
+    for (std::int64_t particle = 0; particle < count; ++particle)
+      operation(particle);
   }
 };
 
@@ -52,7 +58,7 @@ void computeDensitiesAndNeighborhoodDataWith(
   const int64_t n = fluid.active_count;
   const Real w0 =
       SimulationKernel::W(Real{0.0}, fluid.support_radius, fluid.sim2d);
-  for_particles(n, [&](int64_t i) {
+  for_particles.gather(fluid, [&](int64_t i) {
     Real rho_sum = fluid.active[i] ? fluid.volumes[i] * w0 : Real{0.0};
     Real boundary_kernel_sum = Real{0.0};
     Real count = Real{0.0};
@@ -114,7 +120,7 @@ void computeDensitiesAndNeighborhoodDataWith(
     boundary_kernel_sums[i] = boundary_kernel_sum;
   });
   if (fluid.capacity > n) {
-    for_particles(fluid.capacity - n, [&](int64_t offset) {
+    for_particles.uniform(fluid.capacity - n, [&](int64_t offset) {
       const int64_t particle = n + offset;
       densities[particle] = fluid.density0;
       neighbor_counts[particle] = Real{0};

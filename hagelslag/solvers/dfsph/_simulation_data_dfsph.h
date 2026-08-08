@@ -26,7 +26,6 @@ public:
         neighbor_counts_(particle_count, Real{0}),
         boundary_kernel_sums_(particle_count, Real{0}),
         accelerations_(3 * particle_count, Real{0}),
-        velocity_workspace_(3 * particle_count, Real{0}),
         predicted_density_(particle_count, Real{0}),
         pressure_acceleration_(3 * particle_count, Real{0}),
         physical_pressure_(particle_count, Real{0}), diagnostics_(32, Real{0}) {
@@ -53,7 +52,6 @@ public:
   std::vector<Real> &neighborCounts() { return neighbor_counts_; }
   std::vector<Real> &boundaryKernelSums() { return boundary_kernel_sums_; }
   std::vector<Real> &accelerations() { return accelerations_; }
-  std::vector<Real> &velocityWorkspace() { return velocity_workspace_; }
   std::vector<Real> &diagnostics() { return diagnostics_; }
   const std::vector<Real> &factors() const { return factors_; }
   const std::vector<Real> &pressureMultipliers() const {
@@ -80,7 +78,6 @@ private:
   std::vector<Real> neighbor_counts_;
   std::vector<Real> boundary_kernel_sums_;
   std::vector<Real> accelerations_;
-  std::vector<Real> velocity_workspace_;
   std::vector<Real> predicted_density_;
   std::vector<Real> pressure_acceleration_;
   std::vector<Real> physical_pressure_;
