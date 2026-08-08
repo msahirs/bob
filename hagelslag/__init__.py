@@ -1,30 +1,25 @@
-from .runtime.jax_flags import configure_jax_runtime_env
-
-configure_jax_runtime_env()
+from .config import (
+    BooleanFluidGeometry,
+    BoxFluidGeometry,
+    BoxGeometry,
+    CylinderFluidGeometry,
+    DamBreakConfig,
+    RigidBodyDefinition,
+    SampledVolumeGeometry,
+    SphereFluidGeometry,
+)
+from .simulation import DFSPH
+from .state import SimulationState
 
 __all__ = [
+    "BooleanFluidGeometry",
+    "BoxFluidGeometry",
+    "BoxGeometry",
+    "CylinderFluidGeometry",
     "DamBreakConfig",
     "DFSPH",
-    "Simulation",
+    "RigidBodyDefinition",
+    "SampledVolumeGeometry",
     "SimulationState",
+    "SphereFluidGeometry",
 ]
-
-
-def __getattr__(name: str):
-    if name == "DamBreakConfig":
-        from .runtime.config import DamBreakConfig
-
-        return DamBreakConfig
-    if name == "DFSPH":
-        from .solvers.dfsph import DFSPH
-
-        return DFSPH
-    if name == "Simulation":
-        from .sim import Simulation
-
-        return Simulation
-    if name == "SimulationState":
-        from .runtime.state import SimulationState
-
-        return SimulationState
-    raise AttributeError(name)

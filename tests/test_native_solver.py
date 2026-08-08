@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import sys
+
+import numpy as np
+import pytest
+
+from hagelslag import DamBreakConfig, DFSPH, SphereFluidGeometry
+
+
+def uniform_configuration(*, simulation_2d: bool) -> DamBreakConfig:
+    return DamBreakConfig(
+        domain_max=(1.0, 1.0, 0.2 if simulation_2d else 1.0),
+        fluid_min=(0.15, 0.15, 0.01 if simulation_2d else 0.15),
+        fluid_max=(0.85, 0.85, 0.19 if simulation_2d else 0.85),
+        particle_diameter=0.1,
+        sim2d=simulation_2d,
+        boundary_method="bender2019",
+        boundary_map_resolution=(10, 10, 1 if simulation_2d else 10),
+        gravity=(0.0, 0.0, 0.0),
+    )
+
+
+@pytest.mark.parametrize("simulation_2d, dimension", [(True, 2), (False, 3)])
+def test_uniform_initialization_matches_splishsplash_effective_volume(
+    simulation_2d: bool, dimension: int
+) -> None:
+    simulation = DFSPH(uniform_configuration(simulation_2d=simulation_2d))
+    positions = np.asarray(simulation.positions)
+    densities = np.asarray(simulation.densities)
+    diameter = simulation.resolved_particle_diameter
+    support_radius = simulation.resolved_support_radius
+
+    np.testing.assert_allclose(
+        simulation.volumes,
+        0.8 * diameter**dimension,
+        rtol=2.0e-6,
+        atol=0.0,
+    )
+    if simulation_2d:
+        np.testing.assert_allclose(positions[:, 2], 0.0, atol=1.0e-7)
+
+    minimum = positions.min(axis=0)
+    maximum = positions.max(axis=0)
+    interior = np.ones(len(positions), dtype=bool)
+    for axis in range(dimension):
+        interior &= positions[:, axis] > minimum[axis] + 0.99 * support_radius
+        interior &= positions[:, axis] < maximum[axis] - 0.99 * support_radius
+    assert interior.any()
+
+    # SPlisHSPlasH FluidModel::initModel assigns V=0.8*d^dim. A regular
+    # lattice therefore starts around 80% of rho0; DFSPH only corrects positive
+    # compression, not free-surface under-density.
+    effective_density_percent = 100.0 * densities[interior].mean() / 1000.0
+    assert effective_density_percent == pytest.approx(80.0, abs=0.15)
+
+
+@pytest.mark.parametrize("simulation_2d", [True, False])
+def test_spherical_fluid_sampling_covers_irregular_domain(
+    simulation_2d: bool,
+) -> None:
+    center = (0.5, 0.5, 0.0 if simulation_2d else 0.5)
+    radius = 0.32
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_max=(1.0, 1.0, 0.2 if simulation_2d else 1.0),
+            fluid_geometry=SphereFluidGeometry(center, radius),
+            particle_diameter=0.08,
+            sim2d=simulation_2d,
+            boundary_method="bender2019",
+            boundary_map_resolution=(8, 8, 1 if simulation_2d else 8),
+            gravity=(0.0, 0.0, 0.0),
+        )
+    )
+    positions = np.asarray(simulation.positions)
+    dimension = 2 if simulation_2d else 3
+    distances = np.linalg.norm(
+        positions[:, :dimension] - np.asarray(center[:dimension]), axis=1
+    )
+
+    assert len(positions) > 40
+    assert distances.max() <= radius + 1.0e-6
+    for axis in range(dimension):
+        assert positions[:, axis].min() < center[axis] - 0.85 * radius
+        assert positions[:, axis].max() > center[axis] + 0.85 * radius
+
+    for _ in range(3):
+        simulation.step()
+    assert np.isfinite(simulation.positions).all()
+    assert np.isfinite(simulation.velocities).all()
+    assert np.isfinite(simulation.densities).all()
+    compression_error_percent = (
+        100.0
+        * np.maximum(np.asarray(simulation.densities) - 1000.0, 0.0).mean()
+        / 1000.0
+    )
+    assert compression_error_percent <= simulation.config.max_density_error_percent
+
+
+def test_bender_step_pullback_matches_finite_difference() -> None:
+    def create_simulation() -> DFSPH:
+        simulation = DFSPH(
+            DamBreakConfig(
+                domain_max=(0.8, 0.8, 0.8),
+                fluid_min=(0.08, 0.08, 0.08),
+                fluid_max=(0.4, 0.4, 0.4),
+                fluid_counts=(3, 3, 3),
+                particle_diameter=0.08,
+                boundary_method="bender2019",
+                boundary_map_resolution=(8, 8, 8),
+                gravity=(0.0, -1.0, 0.0),
+                viscosity=0.01,
+                dt=2.0e-4,
+                min_pressure_iterations=2,
+                max_pressure_iterations=2,
+                min_divergence_iterations=1,
+                max_divergence_iterations=1,
+                enable_pressure_warmstart=False,
+                enable_divergence_warmstart=False,
+            ),
+            precision="f64",
+        )
+        simulation.positions[0] = (0.045, 0.22, 0.22)
+        simulation.velocities[0] = (-0.08, 0.03, 0.01)
+        return simulation
+
+    simulation = create_simulation()
+    generator = np.random.default_rng(5)
+    position_cotangent = generator.normal(size=simulation.positions.shape)
+    velocity_cotangent = generator.normal(size=simulation.velocities.shape)
+    record = simulation.record_step()
+    gradients = record.pullback(position_cotangent, velocity_cotangent)
+
+    def loss(position_offset: float) -> float:
+        perturbed = create_simulation()
+        perturbed.positions[0, 0] += position_offset
+        perturbed.step()
+        return float(
+            np.sum(perturbed.positions * position_cotangent)
+            + np.sum(perturbed.velocities * velocity_cotangent)
+        )
+
+    epsilon = 1.0e-6
+    finite_difference = (loss(epsilon) - loss(-epsilon)) / (2.0 * epsilon)
+    assert gradients.positions[0, 0] == pytest.approx(
+        finite_difference, rel=2.0e-7, abs=2.0e-7
+    )
+
+
+def test_public_solver_import_does_not_load_jax() -> None:
+    assert "jax" not in sys.modules

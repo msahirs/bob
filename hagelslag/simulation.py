@@ -1,0 +1,408 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from importlib import import_module
+from time import perf_counter
+
+from .config import (
+    BooleanFluidGeometry,
+    BoxFluidGeometry,
+    BoxGeometry,
+    CylinderFluidGeometry,
+    DamBreakConfig,
+    SampledVolumeGeometry,
+    SphereFluidGeometry,
+)
+from .report import DFSPHStepReport, SolverIterationReport
+from .state import SimulationState
+
+
+def _matrix_entries(matrix) -> tuple[float, ...]:
+    if matrix is None:
+        return (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    rows = tuple(matrix)
+    if len(rows) == 9 and not hasattr(rows[0], "__iter__"):
+        return tuple(float(value) for value in rows)
+    entries = tuple(float(value) for row in rows for value in row)
+    if len(entries) != 9:
+        raise ValueError("rotation and inertia matrices must contain nine values")
+    return entries
+
+
+def _load_native_solver(precision: str):
+    return import_module(f".sim._native_{precision}", package=__package__)
+
+
+def _native_fluid_geometry(native, geometry):
+    if geometry is None:
+        return None
+    if isinstance(geometry, BoxFluidGeometry):
+        return native.BoxGeometry(geometry.minimum, geometry.maximum)
+    if isinstance(geometry, SphereFluidGeometry):
+        return native.SphereGeometry(geometry.center, geometry.radius)
+    if isinstance(geometry, CylinderFluidGeometry):
+        return native.CylinderGeometry(
+            geometry.center, geometry.axis, geometry.radius, geometry.half_height
+        )
+    if isinstance(geometry, BooleanFluidGeometry):
+        operations = {
+            "union": native.BooleanOperation.Union,
+            "intersection": native.BooleanOperation.Intersection,
+            "difference": native.BooleanOperation.Difference,
+        }
+        return native.BooleanGeometry(
+            _native_fluid_geometry(native, geometry.first),
+            _native_fluid_geometry(native, geometry.second),
+            operations[geometry.operation.lower()],
+        )
+    raise TypeError(f"Unsupported fluid geometry: {type(geometry).__name__}")
+
+
+def _native_boundary_map(native, data, geometry: SampledVolumeGeometry):
+    boundary_map = native.BenderBoundaryMap()
+    boundary_map.box_min = data.box_min
+    boundary_map.box_max = data.box_max
+    boundary_map.domain_min = data.domain_min
+    boundary_map.domain_max = data.domain_max
+    boundary_map.resolution = data.resolution
+    boundary_map.cell_size = data.cell_size
+    boundary_map.inverse_cell_size = data.inverse_cell_size
+    boundary_map.cells = data.cells
+    boundary_map.signed_distance = data.signed_distance
+    boundary_map.boundary_volume = data.boundary_volume
+    boundary_map.support_radius = data.support_radius
+    boundary_map.particle_radius = data.particle_radius
+    boundary_map.thickness = data.thickness
+    boundary_map.solid_inside = data.solid_inside
+    boundary_map.closed_faces = data.closed_faces
+    boundary_map.contact_geometry_kind = data.contact_geometry_kind
+    boundary_map.contact_local_points = geometry.surface_points
+    boundary_map.contact_weights = geometry.surface_weights
+    boundary_map.pair_contact_local_points = (
+        geometry.surface_points
+        if geometry.pair_contact_points is None
+        else geometry.pair_contact_points
+    )
+    boundary_map.pair_contact_weights = (
+        geometry.surface_weights
+        if geometry.pair_contact_weights is None
+        else geometry.pair_contact_weights
+    )
+    return boundary_map
+
+
+class DFSPH:
+    """Thin owner of the native C++ DFSPH simulation."""
+
+    def __init__(self, config: DamBreakConfig, *, precision: str = "f32"):
+        self.config = replace(config)
+        self._native = _load_native_solver(precision)
+        scene = self._scene_parameters()
+        resolved_scene = self._native.resolve_dam_break_scene(scene)
+        dynamic_bodies = self._dynamic_bodies(resolved_scene)
+        self._simulation = self._native.create_simulation(
+            self._native.SimulationMethod.DFSPH,
+            scene,
+            dynamic_bodies,
+            self._dfsph_parameters(),
+        )
+        self._resolved_scene = resolved_scene
+        self.last_step_report: DFSPHStepReport | None = None
+        self.last_step_stats: dict[str, float] = {}
+        self._time = 0.0
+        self._closed = False
+
+    def _simulation_parameters(self):
+        parameters = self._native.SimulationParameters()
+        parameters.support_radius = float(self.config.support_radius or 0.0)
+        parameters.rest_density = float(self.config.density0)
+        parameters.viscosity = float(self.config.viscosity)
+        parameters.boundary_viscosity = float(self.config.boundary_viscosity)
+        parameters.boundary_contact_tolerance = float(
+            self.config.bender_constraint_tolerance
+        )
+        parameters.maximum_boundary_contact_iterations = int(
+            self.config.bender_constraint_max_iterations
+        )
+        parameters.particle_diameter = float(self.config.particle_diameter)
+        parameters.cfl_factor = float(self.config.cfl_factor)
+        parameters.minimum_time_step_size = float(
+            self.config.cfl_min_time_step_size
+        )
+        parameters.maximum_time_step_size = float(
+            self.config.cfl_max_time_step_size
+        )
+        parameters.sort_interval = int(self.config.steps_per_z_sort)
+        viscosity_methods = {
+            "none": self._native.ViscosityMethod.Disabled,
+            "standard": self._native.ViscosityMethod.Standard,
+        }
+        parameters.viscosity_method = viscosity_methods[
+            self.config.viscosity_method.lower()
+        ]
+        parameters.gravity = self.config.gravity
+        return parameters
+
+    def _scene_parameters(self):
+        scene = self._native.DamBreakSceneParameters()
+        scene.domain_minimum = self.config.domain_min
+        scene.domain_maximum = self.config.domain_max
+        if self.config.fluid_min is not None:
+            scene.fluid_minimum = self.config.fluid_min
+            scene.has_fluid_minimum = True
+        if self.config.fluid_max is not None:
+            scene.fluid_maximum = self.config.fluid_max
+            scene.has_fluid_maximum = True
+        if self.config.fluid_geometry is not None:
+            scene.fluid_geometry = _native_fluid_geometry(
+                self._native, self.config.fluid_geometry
+            )
+        if self.config.fluid_counts is not None:
+            scene.fluid_particle_counts = self.config.fluid_counts
+            scene.has_fluid_particle_counts = True
+        if self.config.particle_spacing is not None:
+            scene.particle_spacing = self.config.particle_spacing
+            scene.has_particle_spacing = True
+        if self.config.sampling_spacing is not None:
+            scene.sampling_spacing = self.config.sampling_spacing
+            scene.has_sampling_spacing = True
+        sampling_modes = (
+            self._native.VolumeSamplingMode.Cubic,
+            self._native.VolumeSamplingMode.Staggered,
+            self._native.VolumeSamplingMode.HexagonalClosePacked,
+        )
+        scene.volume_sampling_mode = sampling_modes[self.config.fluid_block_mode]
+        boundary_methods = {
+            "akinci2012": self._native.BoundaryHandlingMethod.Akinci2012,
+            "bender2019": self._native.BoundaryHandlingMethod.Bender2019,
+        }
+        scene.boundary_handling_method = boundary_methods[
+            self.config.boundary_method.lower()
+        ]
+        if self.config.boundary_sample_distance is not None:
+            scene.boundary_particle_spacing = self.config.boundary_sample_distance
+            scene.has_boundary_particle_spacing = True
+        scene.boundary_map_resolution = self.config.boundary_map_resolution
+        scene.boundary_map_thickness = self.config.boundary_map_thickness
+        scene.simulation_parameters = self._simulation_parameters()
+        scene.initial_time_step_size = self.config.dt
+        scene.simulation_2d = self.config.sim2d
+        return scene
+
+    def _dynamic_bodies(self, resolved_scene):
+        bodies = []
+        for definition in self.config.rigid_bodies:
+            rigid_body = self._native.RigidBodyParameters()
+            rigid_body.position = definition.center
+            rigid_body.rotation = _matrix_entries(definition.rotation)
+            rigid_body.velocity = definition.velocity
+            rigid_body.angular_velocity = definition.angular_velocity
+            if isinstance(definition.geometry, BoxGeometry):
+                bodies.append(
+                    self._native.create_bender_box_body(
+                        definition.geometry.size,
+                        definition.density,
+                        rigid_body,
+                        resolved_scene.boundary_map_parameters,
+                    )
+                )
+                continue
+            geometry = definition.geometry
+            sampled = self._native.SampledRigidBodyGeometry()
+            sampled.boundary_map = _native_boundary_map(
+                self._native, geometry.boundary_map, geometry
+            )
+            sampled.volume = geometry.volume
+            sampled.inertia_per_unit_density = _matrix_entries(
+                geometry.inertia_per_density
+            )
+            bodies.append(
+                self._native.create_bender_sampled_body(
+                    sampled, definition.density, rigid_body
+                )
+            )
+        return bodies
+
+    def _dfsph_parameters(self):
+        parameters = self._native.DFSPHParameters()
+        parameters.maximum_pressure_iterations = self.config.max_pressure_iterations
+        parameters.minimum_pressure_iterations = self.config.min_pressure_iterations
+        parameters.maximum_density_error_percent = (
+            self.config.max_density_error_percent
+        )
+        parameters.maximum_divergence_iterations = (
+            self.config.max_divergence_iterations
+        )
+        parameters.minimum_divergence_iterations = (
+            self.config.min_divergence_iterations
+        )
+        parameters.maximum_divergence_error_percent = (
+            self.config.max_divergence_error_percent
+        )
+        parameters.relaxation = self.config.jacobi_omega
+        parameters.pressure_warmstart = self.config.enable_pressure_warmstart
+        parameters.divergence_warmstart = self.config.enable_divergence_warmstart
+        return parameters
+
+    @property
+    def positions(self):
+        return self._simulation.positions
+
+    @property
+    def velocities(self):
+        return self._simulation.velocities
+
+    @property
+    def densities(self):
+        return self._simulation.densities
+
+    @property
+    def volumes(self):
+        return self._simulation.volumes
+
+    @property
+    def pressure(self):
+        return self._simulation.pressure
+
+    @property
+    def factors(self):
+        return self._simulation.factors
+
+    @property
+    def boundary_positions(self):
+        return self._simulation.boundary_positions
+
+    @property
+    def boundary_volumes(self):
+        return self._simulation.boundary_volumes
+
+    @property
+    def rigid_body_positions(self):
+        return self._simulation.body_positions
+
+    @property
+    def rigid_body_rotations(self):
+        return self._simulation.body_rotations
+
+    @property
+    def rigid_body_velocities(self):
+        return self._simulation.body_velocities
+
+    @property
+    def dt(self) -> float:
+        return float(self._simulation.time_step_size)
+
+    @dt.setter
+    def dt(self, value: float) -> None:
+        self._simulation.time_step_size = float(value)
+
+    @property
+    def step_index(self) -> int:
+        return int(self._simulation.step_index)
+
+    @property
+    def resolved_particle_diameter(self) -> float:
+        return float(self._resolved_scene.fluid_block.particle_diameter)
+
+    @property
+    def resolved_support_radius(self) -> float:
+        return float(self._resolved_scene.simulation_parameters.support_radius)
+
+    def record_step(self):
+        time_step_size = self.dt
+        record = self._simulation.record_step()
+        self._time += time_step_size
+        return record
+
+    def step(self, *, debug: bool = False) -> SimulationState:
+        return self.run_steps(1, debug=debug)
+
+    def run_steps(self, steps: int, *, debug: bool = False) -> SimulationState:
+        del debug
+        if steps <= 0:
+            raise ValueError("steps must be positive")
+        last_dt_used = self.dt
+        start = perf_counter()
+        for _ in range(steps):
+            last_dt_used = self.dt
+            self._simulation.step()
+            self._time += last_dt_used
+        self._record_step_report(perf_counter() - start, last_dt_used, steps)
+        return self._snapshot_state()
+
+    def _record_step_report(self, elapsed_s: float, dt_used: float, steps: int):
+        diagnostics = self._simulation.diagnostics.copy()
+        report = DFSPHStepReport(
+            elapsed_s=elapsed_s,
+            dt_used=dt_used,
+            dt_next=self.dt,
+            max_velocity=float(diagnostics[7]),
+            pressure=SolverIterationReport(
+                int(diagnostics[8]), [float(diagnostics[9])], float(diagnostics[9])
+            ),
+            divergence=SolverIterationReport(
+                int(diagnostics[4]), [float(diagnostics[5])], float(diagnostics[5])
+            ),
+            pressure_eta=(
+                self.config.max_density_error_percent
+                * 0.01
+                * self.config.density0
+            ),
+            divergence_eta=(
+                self.config.max_divergence_error_percent
+                * 0.01
+                * self.config.density0
+                / dt_used
+            ),
+            density0=self.config.density0,
+        )
+        self.last_step_report = report
+        self.last_step_stats = report.as_stats() | {
+            "steps": float(steps),
+            "native_search_s": float(diagnostics[0]),
+            "native_omp_max_threads": float(diagnostics[2]),
+            "native_density_s": float(diagnostics[3]),
+            "native_divergence_s": float(diagnostics[14]),
+            "native_nonpressure_s": float(diagnostics[15]),
+            "native_cfl_s": float(diagnostics[16]),
+            "native_pressure_s": float(diagnostics[17]),
+            "native_integrate_s": float(diagnostics[19]),
+            "native_sort_s": float(diagnostics[20]),
+            "native_bender_boundary_s": float(diagnostics[21]),
+        }
+
+    def _snapshot_state(self) -> SimulationState:
+        return SimulationState(
+            positions=self.positions.copy(),
+            velocities=self.velocities.copy(),
+            densities=self.densities.copy(),
+            pressure=self.pressure.copy(),
+            time=self._time,
+            step=self.step_index,
+        )
+
+    def run(
+        self, steps: int, save_every: int = 0, log_every: int = 0
+    ) -> list[SimulationState]:
+        states = []
+        for step in range(1, steps + 1):
+            state = self.step()
+            if self.last_step_report is not None and log_every and step % log_every == 0:
+                print(
+                    self.last_step_report.format_log_line(step, steps, state.time),
+                    flush=True,
+                )
+            if save_every and step % save_every == 0:
+                states.append(state)
+        return states
+
+    def close(self) -> None:
+        if not self._closed:
+            self._simulation = None
+            self._closed = True
+
+    def __enter__(self) -> "DFSPH":
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback) -> None:
+        self.close()

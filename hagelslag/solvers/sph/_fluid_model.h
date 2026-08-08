@@ -1,23 +1,31 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+
+#include "hagelslag/solvers/sph/_neighborhood_data.h"
+#include "hagelslag/solvers/sph/_types.h"
 
 namespace hagelslag {
 
 struct FluidModelView {
-  const Real* positions = nullptr;
-  const Real* velocities = nullptr;
-  const Real* densities = nullptr;
-  const Real* volumes = nullptr;
-  const bool* active = nullptr;
+  const Real *positions = nullptr;
+  const Real *velocities = nullptr;
+  const Real *densities = nullptr;
+  const Real *volumes = nullptr;
+  const bool *active = nullptr;
   // Aligned (Bender2019) boundary buffers are laid out per body:
   //   boundary_positions  : [boundary_body_count, boundary_count, 3]
   //   boundary_volumes    : [boundary_body_count, boundary_count]
   // For the static-particle (Akinci) path, boundary_body_count == 1 and these
   // degrade to the previous single-set layout.
-  const Real* boundary_positions = nullptr;
-  const Real* boundary_velocities = nullptr;
-  const Real* boundary_volumes = nullptr;
+  const Real *boundary_positions = nullptr;
+  const Real *boundary_velocities = nullptr;
+  const Real *boundary_volumes = nullptr;
   int64_t capacity = 0;
   int64_t active_count = 0;
   int64_t boundary_count = 0;
@@ -27,14 +35,10 @@ struct FluidModelView {
   Real support_radius = 0.0f;
   bool sim2d = false;
 
-  // V_j*gradW generated from the scalar g(q) table once per step. Offsets and
-  // flat ids form contiguous rows for the hot solver sweeps.
-  const Real* v_gradW = nullptr;
-  const int64_t* v_gradW_offsets = nullptr;
-  const unsigned int* neighbor_ids = nullptr;
+  NeighborhoodData neighborhood;
 
   // Fluid -> rigid reaction force accumulation (dynamic Bender bodies only).
-  // When body_force/body_torque are non-null, ComputePressureAccel adds the
+  // When body_force/body_torque are non-null, pressure acceleration adds the
   // reaction -m_i*a at the boundary contact point into per-thread, per-body
   // slots. body_position holds each body's centre of mass
   // [boundary_body_count, 3] for the torque arm.
@@ -43,31 +47,84 @@ struct FluidModelView {
   // packed at 3, so that two threads never share a cache line. Packed at 3 a
   // float slot is 12 bytes, putting 5 threads on one 64-byte line, all doing
   // read-modify-write inside the boundary loop -- the line then ping-pongs
-  // between cores on every contact.  Only the first 3 entries of a slot are used.
-  Real* body_force = nullptr;
-  Real* body_torque = nullptr;
-  const Real* body_position = nullptr;
-  const Real* body_inv_mass = nullptr;
-  const Real* body_world_inertia_inverse = nullptr;
-  const bool* body_dynamic = nullptr;
-  const Real* body_angular_velocity = nullptr;
+  // between cores on every contact.  Only the first 3 entries of a slot are
+  // used.
+  Real *body_force = nullptr;
+  Real *body_torque = nullptr;
+  const Real *body_position = nullptr;
+  const Real *body_inv_mass = nullptr;
+  const Real *body_world_inertia_inverse = nullptr;
+  const bool *body_dynamic = nullptr;
+  const Real *body_angular_velocity = nullptr;
   int64_t force_thread_stride = 0;
   int64_t force_slot_reals = 3;
 
   // Element offset of the (body, thread) force/torque accumulator slot.
-  inline int64_t BodyForceBase(int64_t body, int64_t thread) const {
+  inline int64_t bodyForceBase(int64_t body, int64_t thread) const {
     return (body * force_thread_stride + thread) * force_slot_reals;
   }
 
   // Offset (in elements) of body b's boundary volume for fluid particle i.
-  inline int64_t BoundaryVolumeIndex(int64_t b, int64_t i) const {
-    return b * boundary_count + i;
+  inline int64_t boundaryVolumeIndex(int64_t body, int64_t particle) const {
+    return body * boundary_count + particle;
   }
   // Offset (in elements) of body b's boundary position/velocity component 0
   // for fluid particle i (add 0/1/2 for x/y/z).
-  inline int64_t BoundaryVec3Index(int64_t b, int64_t i) const {
-    return (b * boundary_count + i) * 3;
+  inline int64_t boundaryVectorIndex(int64_t body, int64_t particle) const {
+    return (body * boundary_count + particle) * 3;
   }
 };
 
-}  // namespace hagelslag
+class FluidModel final {
+public:
+  FluidModel(const Real *positions, const Real *velocities, const Real *volumes,
+             std::int64_t particle_count, Real rest_density)
+      : positions_(positions, positions + 3 * particle_count),
+        velocities_(velocities, velocities + 3 * particle_count),
+        densities_(static_cast<std::size_t>(particle_count), rest_density),
+        volumes_(volumes, volumes + particle_count),
+        active_(std::make_unique<bool[]>(particle_count)),
+        particle_count_(particle_count), rest_density_(rest_density) {
+    std::fill(active_.get(), active_.get() + particle_count_, true);
+  }
+
+  FluidModel(std::vector<Real> positions, std::vector<Real> velocities,
+             std::vector<Real> volumes, Real rest_density)
+      : positions_(std::move(positions)), velocities_(std::move(velocities)),
+        densities_(volumes.size(), rest_density), volumes_(std::move(volumes)),
+        active_(std::make_unique<bool[]>(volumes_.size())),
+        particle_count_(static_cast<std::int64_t>(volumes_.size())),
+        rest_density_(rest_density) {
+    if (positions_.size() != 3 * volumes_.size() ||
+        velocities_.size() != positions_.size()) {
+      throw std::invalid_argument(
+          "fluid position, velocity, and volume sizes must agree");
+    }
+    std::fill(active_.get(), active_.get() + particle_count_, true);
+  }
+
+  std::int64_t particleCount() const { return particle_count_; }
+  Real restDensity() const { return rest_density_; }
+
+  Real *positions() { return positions_.data(); }
+  const Real *positions() const { return positions_.data(); }
+  Real *velocities() { return velocities_.data(); }
+  const Real *velocities() const { return velocities_.data(); }
+  Real *densities() { return densities_.data(); }
+  const Real *densities() const { return densities_.data(); }
+  Real *volumes() { return volumes_.data(); }
+  const Real *volumes() const { return volumes_.data(); }
+  bool *active() { return active_.get(); }
+  const bool *active() const { return active_.get(); }
+
+private:
+  std::vector<Real> positions_;
+  std::vector<Real> velocities_;
+  std::vector<Real> densities_;
+  std::vector<Real> volumes_;
+  std::unique_ptr<bool[]> active_;
+  std::int64_t particle_count_;
+  Real rest_density_;
+};
+
+} // namespace hagelslag

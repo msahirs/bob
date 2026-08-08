@@ -1,0 +1,105 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "hagelslag/boundaries/_bender_boundary.h"
+#include "hagelslag/boundaries/_bender_boundary_map.h"
+#include "hagelslag/boundaries/_boundary_model.h"
+
+namespace hagelslag {
+
+class BoundaryModelBender2019 final : public BoundaryModel {
+public:
+  BoundaryModelBender2019(std::vector<BenderBoundaryBody> bodies,
+                          std::int64_t fluid_particle_count);
+
+  void update(FluidModel &fluid_model, Real *diagnostics) override;
+  void addToFluidModelView(FluidModelView &view) override;
+
+  const Real *pointSetPositions() const override { return nullptr; }
+  std::int64_t pointSetSize() const override { return 0; }
+  bool usesPointSetNeighborhoodSearch() const override { return false; }
+  const Real *samplePositions() const override { return nullptr; }
+  const Real *sampleVolumes() const override { return nullptr; }
+  std::int64_t sampleCount() const override { return 0; }
+  std::int64_t bodyCount() const override { return body_count_; }
+
+  const Real *bodyPositions() const override { return body_positions_.data(); }
+  const Real *bodyRotations() const override { return body_rotations_.data(); }
+  const Real *bodyVelocities() const override {
+    return body_velocities_.data();
+  }
+  const Real *bodyAngularVelocities() const override {
+    return body_angular_velocities_.data();
+  }
+  const bool *dynamicBodies() const override { return body_dynamic_.get(); }
+  const Real *bodyMaximumDistances() const override {
+    return body_maximum_distances_.data();
+  }
+
+  void consumeDivergenceReaction(Real time_step_size) override;
+  void beginNonPressureForces() override;
+  void consumeNonPressureReactionAndGravity(Real time_step_size,
+                                            const Real *gravity) override;
+  void updateContactPointVelocities() override;
+  void consumePressureReaction(Real time_step_size) override;
+  void integrateRigidBodies(Real time_step_size, Real contact_tolerance,
+                            int maximum_contact_iterations,
+                            Real *diagnostics) override;
+
+  BenderBoundaryBatchView boundaryBatchView() const;
+
+private:
+  void applyReactionForces(Real time_step_size, const Real *gravity);
+  void clearReactionForces();
+  void updateWorldInverseInertia();
+
+  std::int64_t body_count_;
+  std::int64_t fluid_particle_count_;
+  std::vector<Real> body_positions_;
+  std::vector<Real> body_rotations_;
+  std::vector<Real> body_velocities_;
+  std::vector<Real> body_angular_velocities_;
+  std::unique_ptr<bool[]> body_dynamic_;
+  std::vector<Real> body_inverse_masses_;
+  std::vector<Real> body_local_inverse_inertia_;
+  std::vector<Real> body_world_inverse_inertia_;
+  std::vector<Real> body_maximum_distances_;
+  std::int64_t force_thread_count_;
+  std::int64_t force_slot_size_;
+  std::vector<Real> reaction_forces_;
+  std::vector<Real> reaction_torques_;
+  std::vector<Real> box_min_;
+  std::vector<Real> box_max_;
+  std::vector<Real> domain_min_;
+  std::vector<Real> domain_max_;
+  std::vector<std::int32_t> resolution_;
+  std::vector<Real> cell_size_;
+  std::vector<Real> inverse_cell_size_;
+  std::vector<std::int32_t> cell_offsets_;
+  std::vector<std::int32_t> cells_;
+  std::vector<std::int32_t> node_offsets_;
+  std::vector<Real> signed_distance_;
+  std::vector<Real> boundary_volume_map_;
+  std::vector<Real> support_radii_;
+  std::vector<Real> particle_radii_;
+  std::vector<Real> thicknesses_;
+  std::vector<std::int32_t> solid_inside_;
+  std::vector<std::int32_t> closed_faces_;
+  std::vector<std::int32_t> contact_geometry_kinds_;
+  std::vector<Real> contact_local_points_;
+  std::vector<Real> contact_weights_;
+  std::vector<std::int32_t> contact_point_offsets_;
+  std::vector<Real> pair_contact_local_points_;
+  std::vector<Real> pair_contact_weights_;
+  std::vector<std::int32_t> pair_contact_point_offsets_;
+  std::vector<Real> boundary_positions_;
+  std::vector<Real> boundary_volumes_;
+  std::vector<Real> boundary_velocities_;
+  std::vector<Real> updated_fluid_positions_;
+  std::vector<Real> updated_fluid_velocities_;
+};
+
+} // namespace hagelslag

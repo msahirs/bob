@@ -2,24 +2,21 @@
 
 // Pluggable viscosity (non-pressure force) models. Mirrors SPlisHSPlasH's
 // Viscosity/ modules behind NonPressureForceBase: the compiled DFSPH step
-// dispatches to the selected model by id (config.viscosity_method). Adding a new
-// model = add an id + a kernel here and register it on the Python side
-// (forces/viscosity/registry.py). id 0 = none, 1 = standard XSPH.
+// dispatches to the native method selected by SimulationParameters. A new
+// model adds its native enum value and force implementation here.
 
-#include "CompactNSearch.h"
-#include "hagelslag/search/_ffi_common.h"
 #include "hagelslag/solvers/sph/_fluid_model.h"
+#include "hagelslag/solvers/sph/_types.h"
 
 namespace hagelslag {
 
-// Accumulates the selected viscous acceleration into accel[3*i..] (which already
-// holds gravity). No-op for method 0. Boundary viscosity is included for models
-// that support it.
-void ApplyViscosity(
-    int64_t method_id,
-    const FluidModelView& fluid,
-    CompactNSearch::PointSet const& ps,
-    const SolverConfig& config,
-    Real* accel);
+// Accumulates the selected viscous acceleration into accel[3*i..] (which
+// already holds gravity). No-op for method 0. Boundary viscosity is included
+// for models that support it.
+void applyViscosity(ViscosityMethod method, const FluidModelView &fluid,
+                    const SimulationParameters &parameters, Real *accel);
 
-}  // namespace hagelslag
+void applyViscositySerial(ViscosityMethod method, const FluidModelView &fluid,
+                          const SimulationParameters &parameters, Real *accel);
+
+} // namespace hagelslag

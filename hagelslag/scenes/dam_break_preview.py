@@ -4,7 +4,7 @@ For the full-resolution, configurable dam-break research pipeline (streamed
 npz snapshots, optional floating cube), see dam_break_full.py instead.
 
 Run:
-    JAX_PLATFORMS=cpu OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_preview
+    OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_preview
 """
 
 from __future__ import annotations
@@ -15,8 +15,8 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from ..runtime.config import DamBreakConfig
-from ..sim import Simulation
+from ..config import DamBreakConfig
+from ..simulation import DFSPH
 
 
 def configure_axes(ax: plt.Axes, config: DamBreakConfig) -> None:
@@ -64,7 +64,7 @@ def main() -> None:
     args = parser.parse_args()
 
     config = DamBreakConfig(output_dir=args.output_dir)
-    sim = Simulation(config)
+    sim = DFSPH(config)
     states = sim.run(args.steps, save_every=args.save_every, log_every=args.log_every)
     output_dir = sim.write_output_bundle(snapshots=states)
 

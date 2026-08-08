@@ -18,8 +18,8 @@ rigid cube into the open region; its trajectory is tracked every step and
 saved alongside the fluid snapshots regardless of --save-every.
 
 Run:
-    JAX_PLATFORMS=cpu OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_full
-    JAX_PLATFORMS=cpu OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_full --with-cube
+    OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_full
+    OMP_NUM_THREADS=8 python -m hagelslag.scenes.dam_break_full --with-cube
 """
 
 from __future__ import annotations
@@ -32,9 +32,8 @@ from pathlib import Path
 
 import numpy as np
 
-from ..boundaries.rigid_geometry import BoxGeometry, RigidBodyDefinition
-from ..runtime.config import DamBreakConfig
-from ..sim import Simulation
+from ..config import BoxGeometry, DamBreakConfig, RigidBodyDefinition
+from ..simulation import DFSPH
 
 # Container extent as multiples of the fluid-block side. The reference
 # DamBreakModel.json uses 4:3:1.5; the height is trimmed to 2.5 here so the fluid
@@ -138,7 +137,7 @@ def run(
 ) -> None:
     config = build_config(output_dir, dt, particle_count, with_cube, z_sort)
 
-    sim = Simulation(config)
+    sim = DFSPH(config)
     time_step = sim.time_step
 
     out = Path(output_dir)
@@ -146,7 +145,7 @@ def run(
     (out / "config.json").write_text(json.dumps(asdict(config), indent=2))
 
     cube_index = 1 if with_cube else None  # body 0 is the container, body 1 is the cube.
-    n_particles = int(time_step.particle_capacity)
+    n_particles = len(time_step.positions)
     target = f"T={end_time:.3f}s" if end_time is not None else f"steps={steps}"
     print(
         f"particles={n_particles} {target} dt_max={dt} "
@@ -168,9 +167,7 @@ def run(
             if remaining <= next_dt:
                 # Preserve adaptive CFL stepping while making the final step
                 # exactly reach the requested physical end time.
-                time_step.dt = time_step.execution.put_particles(
-                    np.asarray(remaining, dtype=np.asarray(time_step.dt).dtype)
-                )
+                time_step.dt = remaining
                 is_final_time_step = True
         step += 1
         state = sim.step()
@@ -183,7 +180,7 @@ def run(
         cube_pos = cube_rot = None
         if cube_index is not None:
             cube_pos = np.asarray(time_step.rigid_body_positions[cube_index], dtype=np.float32)
-            cube_rot = np.asarray(time_step._body_rotations[cube_index], dtype=np.float32)
+            cube_rot = np.asarray(time_step.rigid_body_rotations[cube_index], dtype=np.float32)
             cube_trajectory.append((step, sim_time, cube_pos.copy(), cube_rot.copy()))
 
         is_final_step = is_final_time_step or (steps is not None and step == steps)
@@ -228,7 +225,7 @@ def run(
                 flush=True,
             )
             if timing and time_step.last_step_stats is not None:
-                from ..solvers.dfsph.report import DFSPHStepReport
+                from ..report import DFSPHStepReport
 
                 print(DFSPHStepReport.format_timing_line(time_step.last_step_stats), flush=True)
 
@@ -242,7 +239,7 @@ def run(
         )
 
     if timing_samples:
-        from ..solvers.dfsph.report import DFSPHStepReport
+        from ..report import DFSPHStepReport
 
         print(DFSPHStepReport.summarise_timing(timing_samples), flush=True)
 

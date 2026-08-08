@@ -1,0 +1,327 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "hagelslag/boundaries/_bender_boundary.h"
+#include "hagelslag/boundaries/_bender_boundary_map.h"
+#include "hagelslag/boundaries/_boundary_model_akinci2012.h"
+#include "hagelslag/boundaries/_rigid_contact_solver.h"
+#include "hagelslag/geometry/_signed_distance_geometry.h"
+#include "hagelslag/sim/_scene_loader.h"
+#include "hagelslag/sim/_simulation_factory.h"
+#include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
+#include "hagelslag/solvers/sph/_kernels.h"
+#include "hagelslag/solvers/sph/_time_step.h"
+
+namespace {
+
+using hagelslag::DamBreakSceneParameters;
+using hagelslag::DFSPHParameters;
+using hagelslag::Real;
+using hagelslag::Simulation;
+
+void require(bool condition, const std::string &message) {
+  if (!condition)
+    throw std::runtime_error(message);
+}
+
+void requireNear(Real actual, Real expected, Real tolerance,
+                 const std::string &message) {
+  require(std::abs(actual - expected) <= tolerance, message);
+}
+
+DamBreakSceneParameters uniformScene(bool simulation_2d, bool bender_boundary) {
+  DamBreakSceneParameters scene;
+  scene.domain_maximum = {Real{1}, Real{1},
+                          simulation_2d ? Real{0.2} : Real{1}};
+  scene.fluid_minimum = {Real{0.15}, Real{0.15},
+                         simulation_2d ? Real{0.01} : Real{0.15}};
+  scene.fluid_maximum = {Real{0.85}, Real{0.85},
+                         simulation_2d ? Real{0.19} : Real{0.85}};
+  scene.has_fluid_minimum = true;
+  scene.has_fluid_maximum = true;
+  scene.simulation_parameters.particle_diameter = Real{0.1};
+  scene.simulation_parameters.rest_density = Real{1000};
+  scene.simulation_parameters.gravity[0] = Real{0};
+  scene.simulation_parameters.gravity[1] = Real{0};
+  scene.simulation_parameters.gravity[2] = Real{0};
+  scene.initial_time_step_size = Real{0.001};
+  scene.simulation_2d = simulation_2d;
+  scene.boundary_map_resolution = simulation_2d
+                                      ? std::array<std::int32_t, 3>{10, 10, 1}
+                                      : std::array<std::int32_t, 3>{10, 10, 10};
+  scene.boundary_handling_method =
+      bender_boundary ? hagelslag::BoundaryHandlingMethod::Bender2019
+                      : hagelslag::BoundaryHandlingMethod::Akinci2012;
+  return scene;
+}
+
+std::unique_ptr<Simulation> createDFSPH(DamBreakSceneParameters scene) {
+  DFSPHParameters parameters;
+  parameters.maximum_pressure_iterations = 30;
+  parameters.maximum_divergence_iterations = 30;
+  return hagelslag::SimulationFactory::create(
+      hagelslag::SimulationMethod::DFSPH, scene, {}, parameters);
+}
+
+void testCubicKernel() {
+  const Real h = Real{0.1};
+  const Real pi = Real{3.14159265358979323846};
+  requireNear(hagelslag::CubicKernel::W(Real{0}, h), Real{8} / (pi * h * h * h),
+              Real{2.0e-3}, "cubic kernel value at the origin");
+  requireNear(hagelslag::CubicKernel::W(Real{0.5} * h, h),
+              Real{2} / (pi * h * h * h), Real{2.0e-3},
+              "cubic kernel value at half support");
+  requireNear(hagelslag::CubicKernel::W(h, h), Real{0}, Real{1.0e-6},
+              "cubic kernel support cutoff");
+  Real positive_gradient[3];
+  Real negative_gradient[3];
+  const Real positive[3] = {Real{0.025}, Real{0}, Real{0}};
+  const Real negative[3] = {-positive[0], Real{0}, Real{0}};
+  hagelslag::CubicKernel::gradW(positive, h, positive_gradient);
+  hagelslag::CubicKernel::gradW(negative, h, negative_gradient);
+  require(positive_gradient[0] < Real{0},
+          "kernel gradient must point toward decreasing distance");
+  for (int component = 0; component < 3; ++component) {
+    requireNear(positive_gradient[component], -negative_gradient[component],
+                Real{2.0e-4}, "kernel gradient antisymmetry");
+  }
+}
+
+void testSignedDistanceGeometry() {
+  const hagelslag::SphereGeometry sphere({Real{0}, Real{0}, Real{2}}, Real{1});
+  const Real center[3] = {Real{0}, Real{0}, Real{2}};
+  const Real edge[3] = {Real{1}, Real{0}, Real{2}};
+  const Real planar_center[3] = {Real{0}, Real{0}, Real{50}};
+  requireNear(sphere.signedDistance(center), Real{-1}, Real{1.0e-6},
+              "sphere center signed distance");
+  requireNear(sphere.signedDistance(edge), Real{0}, Real{1.0e-6},
+              "sphere surface signed distance");
+  requireNear(sphere.signedDistance2D(planar_center), Real{-1}, Real{1.0e-6},
+              "2D sphere distance must ignore z");
+
+  const auto first = std::make_shared<hagelslag::SphereGeometry>(
+      std::array<Real, 3>{Real{-0.5}, Real{0}, Real{0}}, Real{1});
+  const auto second = std::make_shared<hagelslag::SphereGeometry>(
+      std::array<Real, 3>{Real{0.5}, Real{0}, Real{0}}, Real{1});
+  const hagelslag::BooleanGeometry union_geometry(
+      first, second, hagelslag::BooleanOperation::Union);
+  const Real origin[3] = {Real{0}, Real{0}, Real{0}};
+  require(union_geometry.signedDistance(origin) < Real{0},
+          "boolean union must contain the shared interior");
+}
+
+void testAkinciVolumes() {
+  const Real positions[] = {Real{0}, Real{0},   Real{0}, Real{0.1}, Real{0},
+                            Real{0}, Real{0.2}, Real{0}, Real{0}};
+  Real volumes[3] = {};
+  hagelslag::computeAkinciBoundaryVolumes(positions, 3, Real{0.2}, true,
+                                          volumes);
+  for (Real volume : volumes) {
+    require(std::isfinite(volume) && volume > Real{0},
+            "Akinci boundary volumes must be positive and finite");
+    require(volume <= Real{3.14159265358979323846} * Real{0.04},
+            "Akinci boundary volume must not exceed the support disk");
+  }
+}
+
+std::array<Real, 4> queryBoxBoundary(bool solid_inside, Real x) {
+  const auto boundary_map = hagelslag::createBoxBoundaryMap(
+      {Real{-0.5}, Real{-0.5}, Real{-0.5}}, {Real{0.5}, Real{0.5}, Real{0.5}},
+      Real{0.2}, Real{0.05}, {8, 8, 8}, false, Real{0}, solid_inside,
+      {1, 1, 1, 1, 1, 1});
+  const Real body_position[3] = {};
+  const Real body_rotation[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
+                                 Real{0}, Real{0}, Real{0}, Real{1}};
+  const Real body_velocity[3] = {};
+  const Real body_angular_velocity[3] = {};
+  const std::int32_t cell_offsets[2] = {
+      0, static_cast<std::int32_t>(boundary_map.cells.size() / 32)};
+  const std::int32_t node_offsets[2] = {
+      0, static_cast<std::int32_t>(boundary_map.signed_distance.size())};
+  const std::int32_t solid[1] = {solid_inside ? 1 : 0};
+  const hagelslag::BenderBoundaryBatchView batch{
+      1,
+      body_position,
+      body_rotation,
+      body_velocity,
+      body_angular_velocity,
+      boundary_map.box_min.data(),
+      boundary_map.box_max.data(),
+      boundary_map.domain_min.data(),
+      boundary_map.domain_max.data(),
+      boundary_map.resolution.data(),
+      boundary_map.cell_size.data(),
+      boundary_map.inverse_cell_size.data(),
+      cell_offsets,
+      boundary_map.cells.data(),
+      node_offsets,
+      boundary_map.signed_distance.data(),
+      boundary_map.boundary_volume.data(),
+      &boundary_map.support_radius,
+      &boundary_map.particle_radius,
+      &boundary_map.thickness,
+      solid,
+      boundary_map.closed_faces.data()};
+  const Real position[3] = {x, Real{0}, Real{0}};
+  const Real velocity[3] = {};
+  const bool active[1] = {true};
+  Real boundary_position[3] = {};
+  Real boundary_volume[1] = {};
+  Real boundary_velocity[3] = {};
+  Real diagnostics[32] = {};
+  hagelslag::computeBenderBoundaryStateBatchedSerial(
+      position, velocity, active, 1, 1, batch, boundary_position,
+      boundary_volume, boundary_velocity, diagnostics);
+  return {boundary_position[0], boundary_position[1], boundary_position[2],
+          boundary_volume[0]};
+}
+
+void testBenderBoundaryOrientation() {
+  const auto container_contact = queryBoxBoundary(false, Real{0.45});
+  require(container_contact[3] > Real{0},
+          "container must couple a particle near its interior wall");
+  require(container_contact[0] > Real{0.45},
+          "container contact point must lie toward the enclosing wall");
+
+  const auto solid_contact = queryBoxBoundary(true, Real{0.55});
+  require(solid_contact[3] > Real{0},
+          "solid body must couple a particle near its exterior wall");
+  require(solid_contact[0] < Real{0.55},
+          "solid contact point must lie toward the body surface");
+}
+
+void testInitializationAndFactors(bool simulation_2d) {
+  std::unique_ptr<Simulation> simulation =
+      createDFSPH(uniformScene(simulation_2d, true));
+  const auto &fluid = simulation->fluidModel();
+  const std::int64_t particle_count = fluid.particleCount();
+  const int dimension = simulation_2d ? 2 : 3;
+  const Real diameter = simulation->parameters().particle_diameter;
+  const Real expected_volume =
+      Real{0.8} *
+      (simulation_2d ? diameter * diameter : diameter * diameter * diameter);
+  Real interior_density_sum = Real{0};
+  std::int64_t interior_count = 0;
+  for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+    requireNear(fluid.volumes()[particle], expected_volume, Real{2.0e-6},
+                "effective particle volume");
+    if (simulation_2d) {
+      requireNear(fluid.positions()[3 * particle + 2], Real{0}, Real{1.0e-7},
+                  "2D particle must remain on the simulation plane");
+    }
+    bool interior = true;
+    for (int axis = 0; axis < dimension; ++axis) {
+      const Real coordinate = fluid.positions()[3 * particle + axis];
+      interior = interior && coordinate > Real{0.4} && coordinate < Real{0.6};
+    }
+    if (interior) {
+      interior_density_sum += fluid.densities()[particle];
+      ++interior_count;
+    }
+  }
+  require(interior_count > 0, "uniform scene must contain interior particles");
+  const Real density_percent =
+      Real{0.1} * interior_density_sum / static_cast<Real>(interior_count);
+  requireNear(density_percent, Real{80}, Real{0.2},
+              "SPlisHSPlasH effective initial density percent");
+
+  const auto &data =
+      static_cast<const hagelslag::TimeStepDFSPH &>(simulation->timeStep())
+          .simulationData();
+  for (Real factor : data.factors()) {
+    require(std::isfinite(factor) && factor >= Real{0},
+            "DFSPH factors must be finite and nonnegative");
+  }
+  for (int step = 0; step < 4; ++step)
+    simulation->step();
+  Real compression_sum = Real{0};
+  for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+    require(std::isfinite(fluid.densities()[particle]),
+            "density must remain finite");
+    compression_sum +=
+        std::max(fluid.densities()[particle] - Real{1000}, Real{0});
+  }
+  const Real compression_percent =
+      Real{100} * compression_sum /
+      (Real{1000} * static_cast<Real>(particle_count));
+  require(compression_percent <= Real{0.01},
+          "average positive density error must satisfy the percent tolerance");
+}
+
+void testCFLIncludesRigidBodyVelocity() {
+  const Real fluid_velocity[3] = {Real{0}, Real{0}, Real{0}};
+  const Real acceleration[3] = {Real{0}, Real{0}, Real{0}};
+  const bool active[1] = {true};
+  const Real body_velocity[3] = {Real{20}, Real{0}, Real{0}};
+  const Real body_angular_velocity[3] = {Real{0}, Real{0}, Real{0}};
+  const bool body_dynamic[1] = {true};
+  const Real maximum_distance[1] = {Real{1}};
+  hagelslag::SimulationParameters parameters;
+  parameters.particle_diameter = Real{0.1};
+  parameters.cfl_factor = Real{0.5};
+  parameters.minimum_time_step_size = Real{1.0e-5};
+  parameters.maximum_time_step_size = Real{0.1};
+  Real time_step_size = Real{0.1};
+  Real diagnostics[32] = {};
+  hagelslag::updateTimeStepSizeCFL(fluid_velocity, acceleration, active, 1,
+                                   body_velocity, body_angular_velocity,
+                                   body_dynamic, maximum_distance, 1, Real{0.1},
+                                   parameters, &time_step_size, diagnostics);
+  require(time_step_size <= Real{0.0025} + Real{1.0e-7},
+          "CFL must include moving rigid-body velocity");
+}
+
+void testRigidContactAtCenterDoesNotRotate() {
+  const Real contact_point[3] = {Real{0}, Real{0}, Real{0}};
+  const Real contact_normal[3] = {Real{0}, Real{1}, Real{0}};
+  const Real gap[1] = {Real{-0.01}};
+  const Real weight[1] = {Real{1}};
+  const std::int32_t body_a[1] = {0};
+  const std::int32_t body_b[1] = {-1};
+  const Real position[3] = {Real{0}, Real{0}, Real{0}};
+  const Real rotation[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
+                            Real{0}, Real{0}, Real{0}, Real{1}};
+  const Real inverse_mass[1] = {Real{1}};
+  const Real inverse_inertia[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
+                                   Real{0}, Real{0}, Real{0}, Real{1}};
+  Real velocity[3] = {};
+  Real angular_velocity[3] = {};
+  Real diagnostics[32] = {};
+  const int iterations = hagelslag::solveRigidContactsBatched(
+      contact_point, contact_normal, gap, weight, nullptr, nullptr, body_a,
+      body_b, 1, 1, position, rotation, inverse_mass, inverse_inertia, velocity,
+      angular_velocity, Real{0.01}, Real{1.0e-6}, 100, diagnostics);
+  require(iterations > 0 && velocity[1] > Real{0},
+          "penetrating contact must produce a separating velocity");
+  for (Real component : angular_velocity) {
+    requireNear(component, Real{0}, Real{1.0e-7},
+                "centered contact must not create rotation");
+  }
+}
+
+} // namespace
+
+int main() {
+  try {
+    testCubicKernel();
+    testSignedDistanceGeometry();
+    testAkinciVolumes();
+    testBenderBoundaryOrientation();
+    testInitializationAndFactors(false);
+    testInitializationAndFactors(true);
+    testCFLIncludesRigidBodyVelocity();
+    testRigidContactAtCenterDoesNotRotate();
+  } catch (const std::exception &error) {
+    std::cerr << "native solver unit test failed: " << error.what() << '\n';
+    return 1;
+  }
+  std::cout << "native solver unit tests passed\n";
+  return 0;
+}

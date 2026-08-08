@@ -1,0 +1,65 @@
+#pragma once
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/search/_neighborhood_search.h"
+#include "hagelslag/sim/_step_record.h"
+#include "hagelslag/solvers/sph/_fluid_model.h"
+#include "hagelslag/solvers/sph/_time_step.h"
+#include "hagelslag/solvers/sph/_types.h"
+
+namespace hagelslag {
+
+class Simulation final {
+public:
+  Simulation(const Real *positions, const Real *velocities, const Real *volumes,
+             std::int64_t particle_count,
+             std::unique_ptr<BoundaryModel> boundary_model,
+             const SimulationParameters &parameters,
+             Real initial_time_step_size, bool simulation_2d);
+
+  Simulation(std::vector<Real> positions, std::vector<Real> velocities,
+             std::vector<Real> volumes,
+             std::unique_ptr<BoundaryModel> boundary_model,
+             const SimulationParameters &parameters,
+             Real initial_time_step_size, bool simulation_2d);
+
+  void setTimeStep(std::unique_ptr<TimeStep> time_step);
+  void step();
+  std::unique_ptr<StepRecord> recordStep();
+  TimeStep &timeStep() { return *time_step_; }
+  const TimeStep &timeStep() const { return *time_step_; }
+
+  FluidModel &fluidModel() { return fluid_model_; }
+  const FluidModel &fluidModel() const { return fluid_model_; }
+  NeighborhoodSearch &neighborhoodSearch() { return neighborhood_search_; }
+  const SimulationParameters &parameters() const { return parameters_; }
+  SimulationParameters &parameters() { return parameters_; }
+  bool is2D() const { return simulation_2d_; }
+  Real timeStepSize() const { return time_step_size_; }
+  void setTimeStepSize(Real value) { time_step_size_ = value; }
+  std::int64_t stepIndex() const { return step_index_; }
+
+  BoundaryModel &boundaryModel() { return *boundary_model_; }
+  const BoundaryModel &boundaryModel() const { return *boundary_model_; }
+  std::int64_t boundaryBodyCount() const {
+    return boundary_model_->bodyCount();
+  }
+
+  FluidModelView fluidModelView() const;
+
+private:
+  FluidModel fluid_model_;
+  NeighborhoodSearch neighborhood_search_;
+  SimulationParameters parameters_;
+  std::unique_ptr<BoundaryModel> boundary_model_;
+  bool simulation_2d_;
+  Real time_step_size_;
+  std::int64_t step_index_ = 0;
+  std::unique_ptr<TimeStep> time_step_;
+};
+
+} // namespace hagelslag
