@@ -114,7 +114,9 @@ void TimeStepDFSPH::pressureSolve(const FluidModelView &fluid,
       }
     }
     average_error =
-        static_cast<Real>(error_sum / std::max<std::int64_t>(error_count, 1));
+        static_cast<Real>(
+            error_sum /
+            static_cast<double>(std::max<std::int64_t>(error_count, 1)));
     ++iterations;
   }
   dfsph_detail::finishProjectionSolve(fluid, data, time_step_size,

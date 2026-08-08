@@ -30,13 +30,11 @@ protected:
 // Simulation. Pressure-method data is deliberately absent from this API.
 void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
                                          Real *densities, Real *neighbor_counts,
-                                         Real *boundary_kernel_sums,
                                          Real *fluid_volume_gradient);
 
 void computeDensitiesAndNeighborhoodDataSerial(const FluidModelView &fluid,
                                                Real *densities,
                                                Real *neighbor_counts,
-                                               Real *boundary_kernel_sums,
                                                Real *fluid_volume_gradient);
 
 void computeNonPressureForces(const FluidModelView &fluid,

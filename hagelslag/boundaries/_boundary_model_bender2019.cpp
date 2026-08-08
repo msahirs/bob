@@ -36,10 +36,6 @@ BoundaryModelBender2019::BoundaryModelBender2019(
       force_slot_size_(std::max<std::int64_t>(
           3, (64 + static_cast<std::int64_t>(sizeof(Real)) - 1) /
                  static_cast<std::int64_t>(sizeof(Real)))),
-      reaction_forces_(bodies.size() * force_thread_count_ * force_slot_size_,
-                       Real{0}),
-      reaction_torques_(bodies.size() * force_thread_count_ * force_slot_size_,
-                        Real{0}),
       cell_offsets_(1, 0), node_offsets_(1, 0), contact_point_offsets_(1, 0),
       pair_contact_point_offsets_(1, 0),
       boundary_positions_(3 * bodies.size() * fluid_particle_count, Real{0}),
@@ -60,6 +56,7 @@ BoundaryModelBender2019::BoundaryModelBender2019(
               body_angular_velocities_.begin() +
                   static_cast<std::ptrdiff_t>(3 * body));
     body_dynamic_[body] = descriptor.dynamic;
+    has_dynamic_body_ = has_dynamic_body_ || descriptor.dynamic;
     body_inverse_masses_[body] =
         descriptor.dynamic ? descriptor.inverse_mass : Real{0};
     std::copy(descriptor.local_inverse_inertia.begin(),
@@ -110,6 +107,13 @@ BoundaryModelBender2019::BoundaryModelBender2019(
     pair_contact_point_offsets_.push_back(
         pair_contact_point_offsets_.back() +
         static_cast<std::int32_t>(map.pair_contact_local_points.size() / 3));
+  }
+  if (has_dynamic_body_) {
+    const std::size_t reaction_buffer_size =
+        bodies.size() * static_cast<std::size_t>(force_thread_count_) *
+        static_cast<std::size_t>(force_slot_size_);
+    reaction_forces_.assign(reaction_buffer_size, Real{0});
+    reaction_torques_.assign(reaction_buffer_size, Real{0});
   }
   updateWorldInverseInertia();
 }
@@ -165,20 +169,24 @@ void BoundaryModelBender2019::addToFluidModelView(FluidModelView &view) {
   view.body_world_inertia_inverse = body_world_inverse_inertia_.data();
   view.body_dynamic = body_dynamic_.get();
   view.body_angular_velocity = body_angular_velocities_.data();
-  view.body_force = reaction_forces_.data();
-  view.body_torque = reaction_torques_.data();
+  view.body_force = has_dynamic_body_ ? reaction_forces_.data() : nullptr;
+  view.body_torque = has_dynamic_body_ ? reaction_torques_.data() : nullptr;
   view.force_thread_stride = force_thread_count_;
   view.force_slot_reals = force_slot_size_;
 }
 
 void BoundaryModelBender2019::clearReactionForces() {
+  if (!has_dynamic_body_)
+    return;
   std::fill(reaction_forces_.begin(), reaction_forces_.end(), Real{0});
   std::fill(reaction_torques_.begin(), reaction_torques_.end(), Real{0});
 }
 
 void BoundaryModelBender2019::applyReactionForces(Real time_step_size,
                                                   const Real *gravity) {
-#pragma omp parallel for schedule(static)
+  if (!has_dynamic_body_)
+    return;
+#pragma omp parallel for schedule(static) if (body_count_ >= 64)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     if (!body_dynamic_[body])
       continue;
@@ -202,9 +210,11 @@ void BoundaryModelBender2019::applyReactionForces(Real time_step_size,
     Real angular_acceleration[3];
     const Real *inverse_inertia = body_world_inverse_inertia_.data() + 9 * body;
     for (int row = 0; row < 3; ++row) {
-      angular_acceleration[row] = inverse_inertia[3 * row] * torque[0] +
-                                  inverse_inertia[3 * row + 1] * torque[1] +
-                                  inverse_inertia[3 * row + 2] * torque[2];
+      const std::ptrdiff_t matrix_row = 3 * static_cast<std::ptrdiff_t>(row);
+      angular_acceleration[row] =
+          inverse_inertia[matrix_row] * torque[0] +
+          inverse_inertia[matrix_row + 1] * torque[1] +
+          inverse_inertia[matrix_row + 2] * torque[2];
       body_angular_velocities_[3 * body + row] +=
           time_step_size * angular_acceleration[row];
     }
@@ -225,6 +235,8 @@ void BoundaryModelBender2019::consumeNonPressureReactionAndGravity(
 }
 
 void BoundaryModelBender2019::updateContactPointVelocities() {
+  if (!has_dynamic_body_)
+    return;
 #pragma omp parallel for collapse(2) schedule(static)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     for (std::int64_t particle = 0; particle < fluid_particle_count_;
@@ -255,7 +267,7 @@ void BoundaryModelBender2019::consumePressureReaction(Real time_step_size) {
 }
 
 void BoundaryModelBender2019::updateWorldInverseInertia() {
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (body_count_ >= 64)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     computeWorldInverseInertia(body_rotations_.data() + 9 * body,
                                body_local_inverse_inertia_.data() + 9 * body,
@@ -266,29 +278,24 @@ void BoundaryModelBender2019::updateWorldInverseInertia() {
 void BoundaryModelBender2019::integrateRigidBodies(
     Real time_step_size, Real contact_tolerance, int maximum_contact_iterations,
     Real *diagnostics) {
+  if (!has_dynamic_body_)
+    return;
   updateWorldInverseInertia();
-  bool has_dynamic_body = false;
-  for (std::int64_t body = 0; body < body_count_; ++body) {
-    has_dynamic_body = has_dynamic_body || body_dynamic_[body];
-  }
-  if (has_dynamic_body) {
-    solveNativeRigidContacts(
-        contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
-        closed_faces_.data(), contact_local_points_.data(),
-        contact_weights_.data(), contact_point_offsets_.data(),
-        pair_contact_local_points_.data(), pair_contact_weights_.data(),
-        pair_contact_point_offsets_.data(), domain_min_.data(),
-        domain_max_.data(), resolution_.data(), cell_size_.data(),
-        inverse_cell_size_.data(), cell_offsets_.data(), cells_.data(),
-        node_offsets_.data(), signed_distance_.data(), body_count_,
-        body_positions_.data(), body_rotations_.data(),
-        body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
-        body_velocities_.data(), body_angular_velocities_.data(),
-        time_step_size, contact_tolerance, maximum_contact_iterations,
-        diagnostics);
-  }
+  solveNativeRigidContacts(
+      contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
+      closed_faces_.data(), contact_local_points_.data(),
+      contact_weights_.data(), contact_point_offsets_.data(),
+      pair_contact_local_points_.data(), pair_contact_weights_.data(),
+      pair_contact_point_offsets_.data(), domain_min_.data(),
+      domain_max_.data(), resolution_.data(), cell_size_.data(),
+      inverse_cell_size_.data(), cell_offsets_.data(), cells_.data(),
+      node_offsets_.data(), signed_distance_.data(), body_count_,
+      body_positions_.data(), body_rotations_.data(),
+      body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
+      body_velocities_.data(), body_angular_velocities_.data(), time_step_size,
+      contact_tolerance, maximum_contact_iterations, diagnostics);
 
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (body_count_ >= 64)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     if (!body_dynamic_[body])
       continue;

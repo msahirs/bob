@@ -410,24 +410,26 @@ void computeBenderBoundaryStateBatched(
           velocities_out + 3 * i, active_boundary_count, tunneled_count);
     }
   }
-// Inactive tail (i in [n, capacity)) for every body: zeroed boundary slot,
-// fluid state copied through once (b == 0 writes positions_out/velocities_out).
+  // Inactive tail (i in [n, capacity)) for every body: zeroed boundary slot,
+  // fluid state copied through once (b == 0 writes outputs).
+  if (capacity > n) {
 #pragma omp parallel for schedule(static)
-  for (int64_t row = 0; row < body_count * (capacity - n); ++row) {
-    const int64_t span = capacity - n;
-    const int64_t b = row / span;
-    const int64_t i = n + (row - b * span);
-    const int64_t slot = b * capacity + i;
-    DefaultBoundarySlot(positions + 3 * i, boundary_positions + 3 * slot,
-                        boundary_volumes + slot,
-                        boundary_velocities + 3 * slot);
-    if (b == 0) {
-      positions_out[3 * i + 0] = positions[3 * i + 0];
-      positions_out[3 * i + 1] = positions[3 * i + 1];
-      positions_out[3 * i + 2] = positions[3 * i + 2];
-      velocities_out[3 * i + 0] = velocities[3 * i + 0];
-      velocities_out[3 * i + 1] = velocities[3 * i + 1];
-      velocities_out[3 * i + 2] = velocities[3 * i + 2];
+    for (int64_t row = 0; row < body_count * (capacity - n); ++row) {
+      const int64_t span = capacity - n;
+      const int64_t b = row / span;
+      const int64_t i = n + (row - b * span);
+      const int64_t slot = b * capacity + i;
+      DefaultBoundarySlot(positions + 3 * i, boundary_positions + 3 * slot,
+                          boundary_volumes + slot,
+                          boundary_velocities + 3 * slot);
+      if (b == 0) {
+        positions_out[3 * i + 0] = positions[3 * i + 0];
+        positions_out[3 * i + 1] = positions[3 * i + 1];
+        positions_out[3 * i + 2] = positions[3 * i + 2];
+        velocities_out[3 * i + 0] = velocities[3 * i + 0];
+        velocities_out[3 * i + 1] = velocities[3 * i + 1];
+        velocities_out[3 * i + 2] = velocities[3 * i + 2];
+      }
     }
   }
   diagnostics[21] = static_cast<Real>(omp_get_wtime() - t0);

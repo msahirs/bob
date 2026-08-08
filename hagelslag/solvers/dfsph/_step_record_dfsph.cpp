@@ -135,7 +135,6 @@ struct DFSPHTransitionState {
   Real *densities = nullptr;
   Real *factors = nullptr;
   Real *neighbor_counts = nullptr;
-  Real *boundary_kernel_sums = nullptr;
   Real *fluid_volume_gradients = nullptr;
   Real *accelerations = nullptr;
   Real *divergence_velocities = nullptr;
@@ -159,6 +158,17 @@ struct DFSPHTransitionState {
   Real *boundary_velocities = nullptr;
 };
 
+std::size_t reactionBufferSize(const DFSPHTransitionContext &context) {
+  for (std::int64_t body = 0; body < context.boundary_body_count; ++body) {
+    if (context.dynamic_bodies[body]) {
+      return static_cast<std::size_t>(context.boundary_body_count) *
+             static_cast<std::size_t>(context.force_thread_stride) *
+             static_cast<std::size_t>(context.force_slot_reals);
+    }
+  }
+  return 0;
+}
+
 class DFSPHTransitionWorkspace {
 public:
   explicit DFSPHTransitionWorkspace(const DFSPHTransitionContext &context)
@@ -170,7 +180,6 @@ public:
         densities(context.particle_count, Real{0}),
         factors(context.particle_count, Real{0}),
         neighbor_counts(context.particle_count, Real{0}),
-        boundary_kernel_sums(context.particle_count, Real{0}),
         fluid_volume_gradients(3 * context.fluid_neighbor_count, Real{0}),
         accelerations(3 * context.particle_count, Real{0}),
         divergence_velocities(3 * context.particle_count, Real{0}),
@@ -181,9 +190,7 @@ public:
         divergence_multipliers(context.particle_count, Real{0}),
         body_linear_acceleration(3 * context.boundary_body_count, Real{0}),
         body_angular_acceleration(3 * context.boundary_body_count, Real{0}),
-        body_forces(context.boundary_body_count * context.force_thread_stride *
-                        context.force_slot_reals,
-                    Real{0}),
+        body_forces(reactionBufferSize(context), Real{0}),
         body_torques(body_forces.size(), Real{0}),
         integrated_densities(context.particle_count, Real{0}),
         integrated_volumes(context.particle_count, Real{0}),
@@ -211,7 +218,6 @@ public:
             densities.data(),
             factors.data(),
             neighbor_counts.data(),
-            boundary_kernel_sums.data(),
             fluid_volume_gradients.data(),
             accelerations.data(),
             divergence_velocities.data(),
@@ -245,7 +251,6 @@ public:
   std::vector<Real> densities;
   std::vector<Real> factors;
   std::vector<Real> neighbor_counts;
-  std::vector<Real> boundary_kernel_sums;
   std::vector<Real> fluid_volume_gradients;
   std::vector<Real> accelerations;
   std::vector<Real> divergence_velocities;
@@ -408,7 +413,7 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
 
   computeDensitiesAndNeighborhoodDataSerial(
       fluid, state->densities, state->neighbor_counts,
-      state->boundary_kernel_sums, state->fluid_volume_gradients);
+      state->fluid_volume_gradients);
   computeDFSPHFactorSerial(fluid, state->factors);
 
   SimulationDataDFSPHView simulation_data{

@@ -166,7 +166,6 @@ void TimeStepDFSPH::updateDensityAndFactor() {
   FluidModelView fluid = simulation_.fluidModelView();
   computeDensitiesAndNeighborhoodData(
       fluid, model.densities(), simulation_data_.neighborCounts().data(),
-      simulation_data_.boundaryKernelSums().data(),
       mutable_neighborhood.fluid_volume_gradient);
   computeDFSPHFactor(simulation_.fluidModelView(),
                      simulation_data_.factors().data());

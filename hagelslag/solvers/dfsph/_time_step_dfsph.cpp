@@ -40,7 +40,7 @@ void clearBoundaryForces(const FluidModelView &fluid) {
 }
 
 bool hasDynamicBoundary(const FluidModelView &fluid) {
-  if (fluid.body_dynamic == nullptr)
+  if (fluid.body_dynamic == nullptr || fluid.body_force == nullptr)
     return false;
   for (int64_t b = 0; b < fluid.boundary_body_count; ++b) {
     if (fluid.body_dynamic[b])
@@ -61,7 +61,7 @@ void computeTrialBoundaryAcceleration(const FluidModelView &fluid,
             data.body_linear_acceleration + 3 * body_count, Real{0});
   std::fill(data.body_angular_acceleration,
             data.body_angular_acceleration + 3 * body_count, Real{0});
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static) if (body_count >= 64)
   for (int64_t b = 0; b < body_count; ++b) {
     if (!fluid.body_dynamic[b])
       continue;
@@ -123,13 +123,14 @@ void computeTrialBoundaryAccelerationSerial(const FluidModelView &fluid,
 // TimeStepDFSPH::computePressureAccel with applyBoundaryForces=true).
 inline void computePressureAccelerationForParticle(
     const FluidModelView &fluid, const Real *pressure, Real *accel,
-    bool accumulate_forces, int tid, int64_t i, Real *velocities_out,
-    Real velocity_step) {
+    bool accumulate_forces, int64_t particle, int thread_index,
+    Real *velocities_out, Real velocity_step) {
   Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
-  if (fluid.active[i]) {
-    const int64_t row_begin = fluid.neighborhood.fluid_neighbor_offsets[i];
+  if (fluid.active[particle]) {
+    const int64_t row_begin =
+        fluid.neighborhood.fluid_neighbor_offsets[particle];
     const int64_t row_count =
-        fluid.neighborhood.fluid_neighbor_offsets[i + 1] - row_begin;
+        fluid.neighborhood.fluid_neighbor_offsets[particle + 1] - row_begin;
     const Real *vg_row =
         fluid.neighborhood.fluid_volume_gradient + 3 * row_begin;
     const unsigned int *ids =
@@ -138,23 +139,24 @@ inline void computePressureAccelerationForParticle(
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       const Real *vg = vg_row + 3 * k;
-      const Real coeff = -(pressure[i] + pressure[j]);
+      const Real coeff = -(pressure[particle] + pressure[j]);
       ax += coeff * vg[0];
       ay += coeff * vg[1];
       az += coeff * vg[2];
     }
-    const Real mi = fluid.density0 * fluid.volumes[i];
-    const std::int64_t boundary_count = boundaryNeighborCount(fluid, i);
+    const Real mi = fluid.density0 * fluid.volumes[particle];
+    const std::int64_t boundary_count =
+        boundaryNeighborCount(fluid, particle);
     for (std::int64_t boundary_index = 0; boundary_index < boundary_count;
          ++boundary_index) {
       std::int64_t slot;
       std::int64_t body;
-      if (!boundaryNeighbor(fluid, i, boundary_index, slot, body))
+      if (!boundaryNeighbor(fluid, particle, boundary_index, slot, body))
         continue;
       Real dx[3], grad[3];
-      boundaryDisplacement(fluid, i, slot, dx);
+      boundaryDisplacement(fluid, particle, slot, dx);
       SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d);
-      const Real coeff = -pressure[i] * fluid.boundary_volumes[slot];
+      const Real coeff = -pressure[particle] * fluid.boundary_volumes[slot];
       const Real abx = coeff * grad[0];
       const Real aby = coeff * grad[1];
       const Real abz = coeff * grad[2];
@@ -171,7 +173,7 @@ inline void computePressureAccelerationForParticle(
         const Real rx = xj[0] - c[0];
         const Real ry = xj[1] - c[1];
         const Real rz = xj[2] - c[2];
-        const int64_t fbase = fluid.bodyForceBase(body, tid);
+        const int64_t fbase = fluid.bodyForceBase(body, thread_index);
         fluid.body_force[fbase + 0] += fx;
         fluid.body_force[fbase + 1] += fy;
         fluid.body_force[fbase + 2] += fz;
@@ -181,18 +183,18 @@ inline void computePressureAccelerationForParticle(
       }
     }
   }
-  accel[3 * i + 0] = ax;
-  accel[3 * i + 1] = ay;
-  accel[3 * i + 2] = az;
+  accel[3 * particle + 0] = ax;
+  accel[3 * particle + 1] = ay;
+  accel[3 * particle + 2] = az;
   if (velocities_out != nullptr) {
-    if (fluid.active[i]) {
-      velocities_out[3 * i + 0] =
-          fluid.velocities[3 * i + 0] + velocity_step * ax;
-      velocities_out[3 * i + 1] =
-          fluid.velocities[3 * i + 1] + velocity_step * ay;
-      velocities_out[3 * i + 2] =
+    if (fluid.active[particle]) {
+      velocities_out[3 * particle + 0] =
+          fluid.velocities[3 * particle + 0] + velocity_step * ax;
+      velocities_out[3 * particle + 1] =
+          fluid.velocities[3 * particle + 1] + velocity_step * ay;
+      velocities_out[3 * particle + 2] =
           fluid.sim2d ? Real{0}
-                      : fluid.velocities[3 * i + 2] + velocity_step * az;
+                      : fluid.velocities[3 * particle + 2] + velocity_step * az;
     }
   }
 }
@@ -208,12 +210,13 @@ void computePressureAcceleration(const FluidModelView &fluid,
                                  fluid.body_torque != nullptr;
 #pragma omp parallel
   {
-    const int tid = omp_get_thread_num();
+    const int thread_index = omp_get_thread_num();
     const ParticleRange range =
         neighborBalancedParticleRange(fluid.neighborhood, n);
     for (int64_t i = range.begin; i < range.end; ++i) {
       computePressureAccelerationForParticle(fluid, pressure, accel,
-                                             accumulate_forces, tid, i,
+                                             accumulate_forces, i,
+                                             thread_index,
                                              velocities_out, velocity_step);
     }
   }
@@ -229,7 +232,7 @@ void computePressureAccelerationSerial(const FluidModelView &fluid,
                                  fluid.body_torque != nullptr;
   for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
     computePressureAccelerationForParticle(fluid, pressure, acceleration,
-                                           accumulate_forces, 0, particle,
+                                           accumulate_forces, particle, 0,
                                            velocities, velocity_step);
   }
 }

@@ -24,7 +24,6 @@ public:
         pressure_multipliers_(particle_count, Real{0}),
         divergence_multipliers_(particle_count, Real{0}),
         neighbor_counts_(particle_count, Real{0}),
-        boundary_kernel_sums_(particle_count, Real{0}),
         accelerations_(3 * particle_count, Real{0}),
         predicted_density_(particle_count, Real{0}),
         pressure_acceleration_(3 * particle_count, Real{0}),
@@ -50,7 +49,6 @@ public:
   std::vector<Real> &pressureMultipliers() { return pressure_multipliers_; }
   std::vector<Real> &divergenceMultipliers() { return divergence_multipliers_; }
   std::vector<Real> &neighborCounts() { return neighbor_counts_; }
-  std::vector<Real> &boundaryKernelSums() { return boundary_kernel_sums_; }
   std::vector<Real> &accelerations() { return accelerations_; }
   std::vector<Real> &diagnostics() { return diagnostics_; }
   const std::vector<Real> &factors() const { return factors_; }
@@ -76,7 +74,6 @@ private:
   std::vector<Real> pressure_multipliers_;
   std::vector<Real> divergence_multipliers_;
   std::vector<Real> neighbor_counts_;
-  std::vector<Real> boundary_kernel_sums_;
   std::vector<Real> accelerations_;
   std::vector<Real> predicted_density_;
   std::vector<Real> pressure_acceleration_;

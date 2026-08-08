@@ -58,6 +58,7 @@ private:
 
   std::int64_t body_count_;
   std::int64_t fluid_particle_count_;
+  bool has_dynamic_body_ = false;
   std::vector<Real> body_positions_;
   std::vector<Real> body_rotations_;
   std::vector<Real> body_velocities_;
