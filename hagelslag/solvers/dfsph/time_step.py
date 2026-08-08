@@ -258,9 +258,9 @@ def step(
     )
 
     diagnostics = boundary_diag + search_diag + density_diag + div_diag + force_diag + cfl_diag + pressure_diag + sort_diag + static_diag
-    velocity_sq = jnp.sum(velocities * velocities, axis=1)
-    max_velocity = jnp.sqrt(jnp.max(jnp.where(active, velocity_sq, 0.0)))
-    diagnostics = diagnostics.at[13].set(max_velocity)
+    # The CFL pass already performs the reference maximum-velocity reduction.
+    # Reuse it instead of launching a second full-particle JAX reduction.
+    diagnostics = diagnostics.at[13].set(cfl_diag[7])
     return (
         positions,
         velocities,

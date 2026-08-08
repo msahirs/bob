@@ -110,24 +110,16 @@ void ComputeTrialBodyAcceleration(
 // the reaction force -m_i*a_boundary is accumulated onto each dynamic rigid
 // body at the boundary contact point (mirrors SPlisHSPlasH addForce in
 // TimeStepDFSPH::computePressureAccel with applyBoundaryForces=true).
-void ComputePressureAccel(
+inline void ComputePressureAccelForParticle(
     CompactNSearch::PointSet const& ps,
     const FluidModelView& fluid,
-    const Real* pressure,
+    Real* pressure,
     Real* accel,
-    bool apply_boundary_forces = false) {
-  const int64_t n = fluid.active_count;
-  const bool accumulate_forces =
-      apply_boundary_forces && fluid.body_force != nullptr && fluid.body_torque != nullptr;
-  #pragma omp parallel
-  {
-    #ifdef _OPENMP
-    const int tid = omp_get_thread_num();
-    #else
-    const int tid = 0;
-    #endif
-    HAGELSLAG_GATHER_FOR
-    for (int64_t i = 0; i < n; ++i) {
+    bool accumulate_forces,
+    int tid,
+    int64_t i,
+    Real* velocities_out,
+    Real velocity_step) {
       Real ax = Real{0.0}, ay = Real{0.0}, az = Real{0.0};
       if (fluid.active[i]) {
         const int64_t row_begin = fluid.v_gradW_offsets[i];
@@ -177,6 +169,35 @@ void ComputePressureAccel(
       accel[3 * i + 0] = ax;
       accel[3 * i + 1] = ay;
       accel[3 * i + 2] = az;
+      if (velocities_out != nullptr) {
+        if (fluid.active[i]) {
+          velocities_out[3 * i + 0] = fluid.velocities[3 * i + 0] + velocity_step * ax;
+          velocities_out[3 * i + 1] = fluid.velocities[3 * i + 1] + velocity_step * ay;
+          velocities_out[3 * i + 2] = fluid.sim2d
+              ? Real{0} : fluid.velocities[3 * i + 2] + velocity_step * az;
+        }
+      }
+}
+
+void ComputePressureAccel(
+    CompactNSearch::PointSet const& ps,
+    const FluidModelView& fluid,
+    Real* pressure,
+    Real* accel,
+    bool apply_boundary_forces = false,
+    Real* velocities_out = nullptr,
+    Real velocity_step = Real{0}) {
+  const int64_t n = fluid.active_count;
+  const bool accumulate_forces =
+      apply_boundary_forces && fluid.body_force != nullptr && fluid.body_torque != nullptr;
+  #pragma omp parallel
+  {
+    const int tid = omp_get_thread_num();
+    HAGELSLAG_GATHER_FOR
+    for (int64_t i = 0; i < n; ++i) {
+      ComputePressureAccelForParticle(
+          ps, fluid, pressure, accel, accumulate_forces, tid, i,
+          velocities_out, velocity_step);
     }
   }
 }
@@ -350,20 +371,13 @@ void SolveDivergence(
   }
   // Final acceleration pass applies the fluid->rigid reaction forces.
   if (any_dynamic) ClearBodyReaction(fluid);
-  ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/any_dynamic);
+  ComputePressureAccel(
+      ps, fluid, pressure, accel, /*apply_boundary_forces=*/any_dynamic,
+      velocities_out, dt);
   #pragma omp parallel for schedule(static)
-  for (int64_t i = 0; i < n; ++i) {
-    if (fluid.active[i]) {
-      velocities_out[3 * i + 0] = fluid.velocities[3 * i + 0] + dt * accel[3 * i + 0];
-      velocities_out[3 * i + 1] = fluid.velocities[3 * i + 1] + dt * accel[3 * i + 1];
-      velocities_out[3 * i + 2] = fluid.sim2d ? Real{0} : fluid.velocities[3 * i + 2] + dt * accel[3 * i + 2];
-      pressure_out[i] *= dt;
-    } else {
-      pressure_out[i] = Real{0.0};
-    }
+  for (int64_t i = 0; i < fluid.capacity; ++i) {
+    pressure_out[i] = i < n && fluid.active[i] ? pressure_out[i] * dt : Real{0};
   }
-  #pragma omp parallel for schedule(static)
-  for (int64_t i = n; i < fluid.capacity; ++i) pressure_out[i] = Real{0.0};
   diagnostics[4] = static_cast<Real>(iterations);
   diagnostics[5] = avg_error;
 }
@@ -427,20 +441,13 @@ void SolvePressure(
   }
   // Final acceleration pass applies the fluid->rigid reaction forces.
   if (any_dynamic) ClearBodyReaction(fluid);
-  ComputePressureAccel(ps, fluid, pressure, accel, /*apply_boundary_forces=*/any_dynamic);
+  ComputePressureAccel(
+      ps, fluid, pressure, accel, /*apply_boundary_forces=*/any_dynamic,
+      velocities_out, dt);
   #pragma omp parallel for schedule(static)
-  for (int64_t i = 0; i < n; ++i) {
-    if (fluid.active[i]) {
-      velocities_out[3 * i + 0] = fluid.velocities[3 * i + 0] + dt * accel[3 * i + 0];
-      velocities_out[3 * i + 1] = fluid.velocities[3 * i + 1] + dt * accel[3 * i + 1];
-      velocities_out[3 * i + 2] = fluid.sim2d ? Real{0} : fluid.velocities[3 * i + 2] + dt * accel[3 * i + 2];
-      pressure_out[i] *= dt * dt;
-    } else {
-      pressure_out[i] = Real{0.0};
-    }
+  for (int64_t i = 0; i < fluid.capacity; ++i) {
+    pressure_out[i] = i < n && fluid.active[i] ? pressure_out[i] * dt * dt : Real{0};
   }
-  #pragma omp parallel for schedule(static)
-  for (int64_t i = n; i < fluid.capacity; ++i) pressure_out[i] = Real{0.0};
   diagnostics[8] = static_cast<Real>(iterations);
   diagnostics[9] = avg_error;
 }
