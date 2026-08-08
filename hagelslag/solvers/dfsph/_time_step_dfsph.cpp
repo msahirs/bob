@@ -147,6 +147,7 @@ inline void computePressureAccelerationForParticle(
         fluid.neighborhood.fluid_volume_gradient + 3 * row_begin;
     const unsigned int *ids =
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
+#pragma omp simd reduction(+ : ax, ay, az)
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       const Real *vg = vg_row + 3 * k;
@@ -255,6 +256,7 @@ Real computeDensityChangeForParticle(const FluidModelView &fluid,
       fluid.neighborhood.fluid_neighbor_offsets[particle];
   const std::int64_t row_end =
       fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
+#pragma omp simd reduction(+ : change)
   for (std::int64_t edge = row_begin; edge < row_end; ++edge) {
     const std::int64_t neighbor = static_cast<std::int64_t>(
         fluid.neighborhood.fluid_neighbor_indices[edge]);
@@ -322,6 +324,7 @@ Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
         fluid.neighborhood.fluid_volume_gradient + 3 * row_begin;
     const unsigned int *ids =
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
+#pragma omp simd reduction(+ : value)
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       const Real *vg = vg_row + 3 * k;

@@ -78,12 +78,9 @@ void computeDensitiesAndNeighborhoodDataWith(
         }
         Real dx[3], grad[3];
         displacement(fluid.positions, i, j, dx);
-        const Real distance =
-            std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
-        SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d);
-        rho_sum +=
-            fluid.volumes[j] *
-            SimulationKernel::W(distance, fluid.support_radius, fluid.sim2d);
+        const Real kernel_value = SimulationKernel::WAndGrad(
+            dx, fluid.support_radius, grad, fluid.sim2d);
+        rho_sum += fluid.volumes[j] * kernel_value;
         Real *volume_gradient = volume_gradient_row + 3 * k;
         volume_gradient[0] = fluid.volumes[j] * grad[0];
         volume_gradient[1] = fluid.volumes[j] * grad[1];
@@ -92,7 +89,14 @@ void computeDensitiesAndNeighborhoodDataWith(
       }
     }
     if (fluid.active[i]) {
-      forEachBoundaryNeighbor(fluid, i, [&](int64_t j, int64_t /*body*/) {
+      const std::int64_t boundary_neighbor_count =
+          boundaryNeighborCount(fluid, i);
+      for (std::int64_t ordinal = 0; ordinal < boundary_neighbor_count;
+           ++ordinal) {
+        std::int64_t j = 0;
+        std::int64_t body = 0;
+        if (!boundaryNeighbor(fluid, i, ordinal, j, body))
+          continue;
         Real dx[3];
         boundaryDisplacement(fluid, i, j, dx);
         const Real weighted_kernel =
@@ -103,18 +107,20 @@ void computeDensitiesAndNeighborhoodDataWith(
         rho_sum += weighted_kernel;
         boundary_kernel_sum += weighted_kernel;
         count += Real{1.0};
-      });
+      }
     }
     densities[i] = fluid.active[i] ? fluid.density0 * rho_sum : fluid.density0;
     neighbor_counts[i] = count;
     boundary_kernel_sums[i] = boundary_kernel_sum;
   });
-  for_particles(fluid.capacity - n, [&](int64_t offset) {
-    const int64_t particle = n + offset;
-    densities[particle] = fluid.density0;
-    neighbor_counts[particle] = Real{0};
-    boundary_kernel_sums[particle] = Real{0};
-  });
+  if (fluid.capacity > n) {
+    for_particles(fluid.capacity - n, [&](int64_t offset) {
+      const int64_t particle = n + offset;
+      densities[particle] = fluid.density0;
+      neighbor_counts[particle] = Real{0};
+      boundary_kernel_sums[particle] = Real{0};
+    });
+  }
 }
 
 } // namespace

@@ -127,6 +127,30 @@ struct CubicKernel {
     out[1] = scale * dx[1];
     out[2] = scale * dx[2];
   }
+
+  // Density assembly needs both values for every fluid neighbour. Computing
+  // them together avoids evaluating the same Euclidean norm twice while
+  // retaining the analytic kernel required by the differentiable replay.
+  static Real WAndGrad(const Real *dx, Real h, Real *grad_out,
+                       bool sim2d = false) {
+    const Real r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+    if (r2 <= Real{0} || r2 > h * h) {
+      grad_out[0] = grad_out[1] = grad_out[2] = Real{0};
+      return r2 > h * h ? Real{0} : W(Real{0}, h, sim2d);
+    }
+    const Real q = std::sqrt(r2) / h;
+    const Real inv_h = Real{1} / h;
+    const Real inv_h2 = inv_h * inv_h;
+    const Real w_factor = sim2d ? inv_h2 : inv_h2 * inv_h;
+    const Real gradient_scale =
+        sim2d ? CubicKernel2DGradientShape(q) * inv_h2 * inv_h2
+              : CubicKernelGradientShape(q) * inv_h2 * inv_h2 * inv_h;
+    grad_out[0] = gradient_scale * dx[0];
+    grad_out[1] = gradient_scale * dx[1];
+    grad_out[2] = gradient_scale * dx[2];
+    return (sim2d ? Real{40} / (Real{7} * kPi) : Real{8} / kPi) *
+           CubicKernelShape(q) * w_factor;
+  }
 };
 
 struct PrecomputedCubicKernel {

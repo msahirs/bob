@@ -20,9 +20,11 @@ public:
   CompactNSearch::NeighborhoodSearch search;
   bool initialized = false;
   std::vector<Real> fluid_volume_gradient;
+  std::vector<std::int64_t> fluid_neighbor_counts;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
+  std::vector<std::int64_t> boundary_neighbor_counts;
   std::vector<unsigned int> boundary_neighbor_indices;
   bool neighborhood_ready = false;
 };
@@ -86,18 +88,19 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::int64_t active_particle_count) {
   Implementation &state = *implementation_;
   const auto &fluid_particles = state.search.point_set(0);
-  std::vector<std::int64_t> fluid_counts(
-      static_cast<std::size_t>(active_particle_count), 0);
+  state.fluid_neighbor_counts.resize(
+      static_cast<std::size_t>(active_particle_count));
 #pragma omp parallel for schedule(static)
   for (std::int64_t particle = 0; particle < active_particle_count;
        ++particle) {
-    fluid_counts[particle] = static_cast<std::int64_t>(
+    state.fluid_neighbor_counts[particle] = static_cast<std::int64_t>(
         fluid_particles.neighbor_list(0, static_cast<unsigned int>(particle))
             .size());
   }
   state.fluid_neighbor_offsets.resize(
       static_cast<std::size_t>(active_particle_count + 1));
-  parallelExclusiveScan(fluid_counts.data(), active_particle_count,
+  parallelExclusiveScan(state.fluid_neighbor_counts.data(),
+                        active_particle_count,
                         state.fluid_neighbor_offsets.data());
   const std::int64_t fluid_neighbor_count =
       state.fluid_neighbor_offsets[active_particle_count];
@@ -117,18 +120,23 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
 
   state.boundary_neighbor_offsets.resize(
       static_cast<std::size_t>(active_particle_count + 1));
-  std::vector<std::int64_t> boundary_counts(
-      static_cast<std::size_t>(active_particle_count), 0);
   if (state.boundary_particle_count > 0) {
+    state.boundary_neighbor_counts.resize(
+        static_cast<std::size_t>(active_particle_count));
 #pragma omp parallel for schedule(static)
     for (std::int64_t i = 0; i < active_particle_count; ++i) {
-      boundary_counts[static_cast<std::size_t>(i)] = static_cast<std::int64_t>(
+      state.boundary_neighbor_counts[static_cast<std::size_t>(i)] =
+          static_cast<std::int64_t>(
           fluid_particles.neighbor_list(1, static_cast<unsigned int>(i))
               .size());
     }
+    parallelExclusiveScan(state.boundary_neighbor_counts.data(),
+                          active_particle_count,
+                          state.boundary_neighbor_offsets.data());
+  } else {
+    std::fill(state.boundary_neighbor_offsets.begin(),
+              state.boundary_neighbor_offsets.end(), std::int64_t{0});
   }
-  parallelExclusiveScan(boundary_counts.data(), active_particle_count,
-                        state.boundary_neighbor_offsets.data());
   state.boundary_neighbor_indices.resize(static_cast<std::size_t>(
       state.boundary_neighbor_offsets[active_particle_count]));
   if (state.boundary_particle_count > 0) {

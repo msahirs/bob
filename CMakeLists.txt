@@ -97,7 +97,7 @@ function(hagelslag_add_native_module precision use_double)
       COMMAND
         "${HAGELSLAG_CLANGXX}"
         -std=c++20 -O3 -gline-tables-only -DNDEBUG -DHAGELSLAG_ANALYTIC_KERNEL
-        -march=native -fopenmp -fPIC -emit-llvm -c
+        -march=native -fno-math-errno -fopenmp -fPIC -emit-llvm -c
         ${precision_flags}
         "-I${CMAKE_CURRENT_SOURCE_DIR}"
         "-I${HAGELSLAG_COMPACT_NSEARCH_DIR}/include"
@@ -147,7 +147,8 @@ function(hagelslag_add_native_module precision use_double)
   if(use_double)
     target_compile_definitions("${module_name}" PRIVATE USE_DOUBLE)
   endif()
-  target_compile_options("${module_name}" PRIVATE -O3 -march=native)
+  target_compile_options("${module_name}" PRIVATE -O3 -march=native
+                                                  -fno-math-errno)
   target_link_libraries("${module_name}" PRIVATE OpenMP::OpenMP_CXX)
   set_target_properties(
     "${module_name}" PROPERTIES
@@ -166,7 +167,8 @@ function(hagelslag_add_native_module precision use_double)
     target_compile_definitions(
       hagelslag_native_tests PRIVATE HAGELSLAG_ANALYTIC_KERNEL)
     target_compile_options(
-      hagelslag_native_tests PRIVATE -O3 -march=native -Wall -Wextra
+      hagelslag_native_tests PRIVATE -O3 -march=native -fno-math-errno
+                                      -Wall -Wextra
                                       -Wpedantic -Werror)
     target_link_libraries(hagelslag_native_tests PRIVATE OpenMP::OpenMP_CXX)
     add_test(NAME native_solver_units COMMAND hagelslag_native_tests)

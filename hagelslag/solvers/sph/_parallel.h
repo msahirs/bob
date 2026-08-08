@@ -20,30 +20,34 @@ inline void parallelExclusiveScan(const std::int64_t *counts,
       std::min<std::int64_t>(std::max(1, omp_get_max_threads()), count));
   const std::int64_t block_size = (count + thread_count - 1) / thread_count;
   std::vector<std::int64_t> block_offsets(thread_count, 0);
-#pragma omp parallel for schedule(static) num_threads(thread_count)
-  for (int block = 0; block < thread_count; ++block) {
+#pragma omp parallel num_threads(thread_count)
+  {
+    const int block = omp_get_thread_num();
     const std::int64_t begin = static_cast<std::int64_t>(block) * block_size;
     const std::int64_t end = std::min(begin + block_size, count);
+    std::int64_t block_sum = 0;
     for (std::int64_t i = begin; i < end; ++i)
-      block_offsets[block] += counts[i];
-  }
-  std::int64_t total = 0;
-  for (int block = 0; block < thread_count; ++block) {
-    const std::int64_t block_sum = block_offsets[block];
-    block_offsets[block] = total;
-    total += block_sum;
-  }
-#pragma omp parallel for schedule(static) num_threads(thread_count)
-  for (int block = 0; block < thread_count; ++block) {
-    const std::int64_t begin = static_cast<std::int64_t>(block) * block_size;
-    const std::int64_t end = std::min(begin + block_size, count);
+      block_sum += counts[i];
+    block_offsets[block] = block_sum;
+#pragma omp barrier
+#pragma omp single
+    {
+      std::int64_t total = 0;
+      for (int current_block = 0; current_block < thread_count;
+           ++current_block) {
+        const std::int64_t current_sum = block_offsets[current_block];
+        block_offsets[current_block] = total;
+        total += current_sum;
+      }
+      offsets[count] = total;
+    }
+#pragma omp barrier
     std::int64_t offset = block_offsets[block];
     for (std::int64_t i = begin; i < end; ++i) {
       offsets[i] = offset;
       offset += counts[i];
     }
   }
-  offsets[count] = total;
 }
 
 template <typename Value>
