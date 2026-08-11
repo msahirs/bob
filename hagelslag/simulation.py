@@ -137,6 +137,7 @@ class DFSPH:
             "none": self._native.ViscosityMethod.Disabled,
             "standard": self._native.ViscosityMethod.Standard,
             "bender2017": self._native.ViscosityMethod.Bender2017,
+            "weiler2018": self._native.ViscosityMethod.Weiler2018,
         }
         parameters.viscosity_method = viscosity_methods[
             self.config.viscosity_method.lower()
@@ -369,6 +370,7 @@ class DFSPH:
         self.last_step_report = report
         self.last_step_stats = report.as_stats() | {
             "steps": float(steps),
+            "viscosity_iterations": float(diagnostics[6]),
             "native_search_s": float(diagnostics[0]),
             "native_omp_max_threads": float(diagnostics[2]),
             "native_density_s": float(diagnostics[3]),

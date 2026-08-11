@@ -12,6 +12,8 @@ namespace hagelslag {
 class Simulation;
 class StepRecord;
 class ViscosityBender2017State;
+class ViscosityWeiler2018State;
+struct ViscosityWeiler2018Workspace;
 
 class TimeStep {
 public:
@@ -42,12 +44,15 @@ void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
                               Real time_step_size,
                               ViscosityBender2017State &bender2017_state,
+                              ViscosityWeiler2018State &weiler2018_state,
                               Real *accelerations, Real *diagnostics);
 
 void computeNonPressureForcesSerial(
     const FluidModelView &fluid, const SimulationParameters &parameters,
     Real time_step_size, Real *target_strain_rates, Real *viscosity_factors,
-    Real *viscosity_multipliers, Real *accelerations, Real *diagnostics);
+    Real *viscosity_multipliers,
+    const ViscosityWeiler2018Workspace &weiler2018_workspace,
+    Real *accelerations, Real *diagnostics);
 
 void updateTimeStepSizeCFL(const Real *velocities, const Real *accelerations,
                            const bool *active, int64_t active_count,

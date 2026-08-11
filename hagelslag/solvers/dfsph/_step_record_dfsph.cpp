@@ -9,6 +9,7 @@
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_boundary_model.h"
 #include "hagelslag/boundaries/_boundary_model_bender2019.h"
+#include "hagelslag/forces/viscosity/_viscosity_weiler2018.h"
 #include "hagelslag/solvers/sph/_time_step.h"
 
 extern int enzyme_dup;
@@ -38,6 +39,7 @@ struct DFSPHTransitionContext {
   std::unique_ptr<bool[]> active;
   std::vector<Real> previous_pressure_multipliers;
   std::vector<Real> previous_divergence_multipliers;
+  std::vector<Real> previous_weiler_velocity_difference;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
@@ -142,6 +144,14 @@ struct DFSPHTransitionState {
   Real *target_strain_rates = nullptr;
   Real *viscosity_factors = nullptr;
   Real *viscosity_multipliers = nullptr;
+  Real *weiler_velocity_difference = nullptr;
+  Real *weiler_right_hand_side = nullptr;
+  Real *weiler_solution = nullptr;
+  Real *weiler_residual = nullptr;
+  Real *weiler_preconditioned_residual = nullptr;
+  Real *weiler_search_direction = nullptr;
+  Real *weiler_matrix_search_direction = nullptr;
+  Real *weiler_inverse_diagonal_blocks = nullptr;
   Real *divergence_velocities = nullptr;
   Real *non_pressure_velocities = nullptr;
   Real *predicted_density = nullptr;
@@ -161,6 +171,17 @@ struct DFSPHTransitionState {
   Real *boundary_positions = nullptr;
   Real *boundary_volumes = nullptr;
   Real *boundary_velocities = nullptr;
+
+  ViscosityWeiler2018Workspace weiler2018Workspace() const {
+    return {weiler_velocity_difference,
+            weiler_right_hand_side,
+            weiler_solution,
+            weiler_residual,
+            weiler_preconditioned_residual,
+            weiler_search_direction,
+            weiler_matrix_search_direction,
+            weiler_inverse_diagonal_blocks};
+  }
 };
 
 std::size_t reactionBufferSize(const DFSPHTransitionContext &context) {
@@ -190,6 +211,14 @@ public:
         target_strain_rates(6 * context.particle_count, Real{0}),
         viscosity_factors(36 * context.particle_count, Real{0}),
         viscosity_multipliers(6 * context.particle_count, Real{0}),
+        weiler_velocity_difference(3 * context.particle_count, Real{0}),
+        weiler_right_hand_side(3 * context.particle_count, Real{0}),
+        weiler_solution(3 * context.particle_count, Real{0}),
+        weiler_residual(3 * context.particle_count, Real{0}),
+        weiler_preconditioned_residual(3 * context.particle_count, Real{0}),
+        weiler_search_direction(3 * context.particle_count, Real{0}),
+        weiler_matrix_search_direction(3 * context.particle_count, Real{0}),
+        weiler_inverse_diagonal_blocks(9 * context.particle_count, Real{0}),
         divergence_velocities(3 * context.particle_count, Real{0}),
         non_pressure_velocities(3 * context.particle_count, Real{0}),
         predicted_density(context.particle_count, Real{0}),
@@ -231,6 +260,14 @@ public:
             target_strain_rates.data(),
             viscosity_factors.data(),
             viscosity_multipliers.data(),
+            weiler_velocity_difference.data(),
+            weiler_right_hand_side.data(),
+            weiler_solution.data(),
+            weiler_residual.data(),
+            weiler_preconditioned_residual.data(),
+            weiler_search_direction.data(),
+            weiler_matrix_search_direction.data(),
+            weiler_inverse_diagonal_blocks.data(),
             divergence_velocities.data(),
             non_pressure_velocities.data(),
             predicted_density.data(),
@@ -267,6 +304,14 @@ public:
   std::vector<Real> target_strain_rates;
   std::vector<Real> viscosity_factors;
   std::vector<Real> viscosity_multipliers;
+  std::vector<Real> weiler_velocity_difference;
+  std::vector<Real> weiler_right_hand_side;
+  std::vector<Real> weiler_solution;
+  std::vector<Real> weiler_residual;
+  std::vector<Real> weiler_preconditioned_residual;
+  std::vector<Real> weiler_search_direction;
+  std::vector<Real> weiler_matrix_search_direction;
+  std::vector<Real> weiler_inverse_diagonal_blocks;
   std::vector<Real> divergence_velocities;
   std::vector<Real> non_pressure_velocities;
   std::vector<Real> predicted_density;
@@ -451,7 +496,8 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   computeNonPressureForcesSerial(
       fluid, simulation_parameters, context->time_step_size,
       state->target_strain_rates, state->viscosity_factors,
-      state->viscosity_multipliers, state->accelerations, state->diagnostics);
+      state->viscosity_multipliers, state->weiler2018Workspace(),
+      state->accelerations, state->diagnostics);
   for (std::int64_t index = 0; index < 3 * particle_count; ++index) {
     state->non_pressure_velocities[index] =
         state->divergence_velocities[index] +
@@ -572,9 +618,10 @@ DFSPHStepRecord::DFSPHStepRecord(
 
 DFSPHStepRecord::~DFSPHStepRecord() = default;
 
-void DFSPHStepRecord::capture(const FluidModelView &fluid,
-                              const BoundaryModel &boundary_model,
-                              const SimulationDataDFSPH &simulation_data) {
+void DFSPHStepRecord::capture(
+    const FluidModelView &fluid, const BoundaryModel &boundary_model,
+    const SimulationDataDFSPH &simulation_data,
+    const ViscosityWeiler2018State &weiler2018_state) {
   DFSPHTransitionContext &context = implementation_->context;
   context.particle_count = fluid.active_count;
   context.simulation_2d = fluid.sim2d;
@@ -593,6 +640,9 @@ void DFSPHStepRecord::capture(const FluidModelView &fluid,
   context.previous_pressure_multipliers = simulation_data.pressureMultipliers();
   context.previous_divergence_multipliers =
       simulation_data.divergenceMultipliers();
+  context.previous_weiler_velocity_difference.assign(
+      weiler2018_state.velocityDifference(),
+      weiler2018_state.velocityDifference() + 3 * fluid.active_count);
 
   const std::int64_t fluid_edge_count =
       fluid.neighborhood.fluid_neighbor_offsets[fluid.active_count];
@@ -719,6 +769,8 @@ DFSPHStepRecord::pullback(const Real *position_cotangent,
   primal.positions = context.positions;
   primal.velocities = context.velocities;
   primal.volumes = context.volumes;
+  primal.weiler_velocity_difference =
+      context.previous_weiler_velocity_difference;
   primal.viscosity = context.simulation_parameters.viscosity;
   std::copy_n(context.simulation_parameters.gravity, 3, primal.gravity);
   std::copy_n(position_cotangent, 3 * context.particle_count,

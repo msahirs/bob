@@ -168,9 +168,9 @@ NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
 bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
                               std::int64_t step_index,
                               std::int64_t sort_interval, Real *positions,
-                              Real *velocities, Real *densities, Real *volumes,
-                              Real *pressure_multipliers,
-                              Real *divergence_multipliers, bool *active) {
+                              std::span<Real *const> scalar_fields,
+                              std::span<Real *const> vector_fields,
+                              std::span<bool *const> boolean_fields) {
   if (sort_interval <= 0 || ((step_index + 1) % sort_interval) != 0 ||
       active_particle_count <= 1) {
     return false;
@@ -188,12 +188,12 @@ bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
   state.search.z_sort();
   const auto &fluid_particles = state.search.point_set(0);
   fluid_particles.sort_field(reinterpret_cast<Vector3r *>(positions));
-  fluid_particles.sort_field(reinterpret_cast<Vector3r *>(velocities));
-  fluid_particles.sort_field(densities);
-  fluid_particles.sort_field(volumes);
-  fluid_particles.sort_field(pressure_multipliers);
-  fluid_particles.sort_field(divergence_multipliers);
-  fluid_particles.sort_field(active);
+  for (Real *field : scalar_fields)
+    fluid_particles.sort_field(field);
+  for (Real *field : vector_fields)
+    fluid_particles.sort_field(reinterpret_cast<Vector3r *>(field));
+  for (bool *field : boolean_fields)
+    fluid_particles.sort_field(field);
   state.search = CompactNSearch::NeighborhoodSearch(state.support_radius);
   state.initialized = false;
   state.neighborhood_ready = false;

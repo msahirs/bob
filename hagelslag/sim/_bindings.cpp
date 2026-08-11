@@ -106,7 +106,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
   nb::enum_<ViscosityMethod>(module, "ViscosityMethod")
       .value("Disabled", ViscosityMethod::Disabled)
       .value("Standard", ViscosityMethod::Standard)
-      .value("Bender2017", ViscosityMethod::Bender2017);
+      .value("Bender2017", ViscosityMethod::Bender2017)
+      .value("Weiler2018", ViscosityMethod::Weiler2018);
 
   nb::enum_<KernelMethod>(module, "KernelMethod")
       .value("Cubic", KernelMethod::Cubic)

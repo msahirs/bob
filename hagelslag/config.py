@@ -188,7 +188,12 @@ class DamBreakConfig:
         if self.boundary_viscosity < 0.0:
             raise ValueError("boundary_viscosity must be >= 0")
         self.viscosity_method = self.viscosity_method.lower()
-        if self.viscosity_method not in {"none", "standard", "bender2017"}:
+        if self.viscosity_method not in {
+            "none",
+            "standard",
+            "bender2017",
+            "weiler2018",
+        }:
             raise ValueError(f"Unsupported viscosity_method: {self.viscosity_method}")
         self.kernel_method = self.kernel_method.lower()
         if self.kernel_method not in {"cubic", "precomputed_cubic"}:

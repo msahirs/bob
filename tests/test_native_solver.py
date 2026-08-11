@@ -216,6 +216,105 @@ def test_precomputed_cubic_bender2017_step_is_differentiable() -> None:
     )
 
 
+@pytest.mark.parametrize("boundary_method", ["akinci2012", "bender2019"])
+def test_weiler2018_viscosity_supports_native_boundary_models(
+    boundary_method: str,
+) -> None:
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_max=(0.8, 0.8, 0.8),
+            fluid_min=(0.16, 0.16, 0.16),
+            fluid_max=(0.48, 0.48, 0.48),
+            fluid_counts=(3, 3, 3),
+            particle_diameter=0.08,
+            boundary_method=boundary_method,
+            boundary_map_resolution=(8, 8, 8),
+            kernel_method="precomputed_cubic",
+            viscosity_method="weiler2018",
+            viscosity=0.02,
+            boundary_viscosity=0.003,
+            max_viscosity_iterations=20,
+            max_viscosity_error=1.0e-8,
+            steps_per_z_sort=1,
+            gravity=(0.0, 0.0, 0.0),
+            dt=2.0e-4,
+            min_pressure_iterations=2,
+            max_pressure_iterations=2,
+            min_divergence_iterations=1,
+            max_divergence_iterations=1,
+            enable_pressure_warmstart=False,
+            enable_divergence_warmstart=False,
+        ),
+        precision="f64",
+    )
+    simulation.velocities[0] = (0.2, -0.1, 0.05)
+    simulation.velocities[1] = (-0.12, 0.03, 0.08)
+    simulation.step()
+    simulation.step()
+
+    assert np.isfinite(simulation.positions).all()
+    assert np.isfinite(simulation.velocities).all()
+    assert 0 <= simulation.last_step_stats["viscosity_iterations"] <= 20
+
+
+def test_weiler2018_viscosity_gradient_matches_finite_difference() -> None:
+    def create_simulation(viscosity: float) -> DFSPH:
+        simulation = DFSPH(
+            DamBreakConfig(
+                domain_max=(0.8, 0.8, 0.8),
+                fluid_min=(0.16, 0.16, 0.16),
+                fluid_max=(0.48, 0.48, 0.48),
+                fluid_counts=(3, 3, 3),
+                particle_diameter=0.08,
+                boundary_method="bender2019",
+                boundary_map_resolution=(8, 8, 8),
+                kernel_method="precomputed_cubic",
+                viscosity_method="weiler2018",
+                viscosity=viscosity,
+                boundary_viscosity=0.003,
+                max_viscosity_iterations=20,
+                max_viscosity_error=1.0e-8,
+                gravity=(0.0, 0.0, 0.0),
+                dt=2.0e-4,
+                min_pressure_iterations=2,
+                max_pressure_iterations=2,
+                min_divergence_iterations=1,
+                max_divergence_iterations=1,
+                enable_pressure_warmstart=False,
+                enable_divergence_warmstart=False,
+            ),
+            precision="f64",
+        )
+        simulation.velocities[0] = (0.2, -0.1, 0.05)
+        simulation.velocities[1] = (-0.12, 0.03, 0.08)
+        return simulation
+
+    simulation = create_simulation(0.02)
+    generator = np.random.default_rng(18)
+    position_cotangent = generator.normal(size=simulation.positions.shape)
+    velocity_cotangent = generator.normal(size=simulation.velocities.shape)
+    gradients = simulation.record_step().pullback(
+        position_cotangent, velocity_cotangent
+    )
+
+    def loss(viscosity: float) -> float:
+        perturbed = create_simulation(viscosity)
+        perturbed.step()
+        return float(
+            np.sum(perturbed.positions * position_cotangent)
+            + np.sum(perturbed.velocities * velocity_cotangent)
+        )
+
+    epsilon = 1.0e-5
+    finite_difference = (loss(0.02 + epsilon) - loss(0.02 - epsilon)) / (
+        2.0 * epsilon
+    )
+    assert np.isfinite(gradients.viscosity)
+    assert gradients.viscosity == pytest.approx(
+        finite_difference, rel=3.0e-6, abs=2.0e-8
+    )
+
+
 def test_dynamic_akinci_body_uses_native_rigid_state() -> None:
     body = RigidBodyDefinition(
         geometry=BoxGeometry((0.12, 0.12, 0.12)),

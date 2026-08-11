@@ -18,6 +18,7 @@ enum class ViscosityMethod : std::int32_t {
   Disabled = 0,
   Standard = 1,
   Bender2017 = 2,
+  Weiler2018 = 3,
 };
 
 enum class KernelMethod : std::int32_t {

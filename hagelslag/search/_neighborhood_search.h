@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <span>
 
 #include "CompactNSearch.h"
 #include "hagelslag/solvers/sph/_neighborhood_data.h"
@@ -36,9 +37,10 @@ public:
   NeighborhoodData neighborhoodData() const;
 
   bool sort(std::int64_t active_particle_count, std::int64_t step_index,
-            std::int64_t sort_interval, Real *positions, Real *velocities,
-            Real *densities, Real *volumes, Real *pressure_multipliers,
-            Real *divergence_multipliers, bool *active);
+            std::int64_t sort_interval, Real *positions,
+            std::span<Real *const> scalar_fields,
+            std::span<Real *const> vector_fields,
+            std::span<bool *const> boolean_fields);
 
 private:
   class Implementation;

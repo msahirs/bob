@@ -1,6 +1,7 @@
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 
 #include <algorithm>
+#include <array>
 
 #include <omp.h>
 
@@ -30,7 +31,8 @@ void TimeStepDFSPH::step() {
   updateDensityAndFactor();
   if (active_step_record_ != nullptr) {
     active_step_record_->capture(simulation_.fluidModelView(), boundary_model,
-                                 simulation_data_);
+                                 simulation_data_,
+                                 simulation_.weiler2018ViscosityState());
   }
   diagnostics[3] = static_cast<Real>(omp_get_wtime() - density_start);
   FluidModelView fluid = simulation_.fluidModelView();
@@ -54,6 +56,7 @@ void TimeStepDFSPH::step() {
   const double non_pressure_start = omp_get_wtime();
   computeNonPressureForces(fluid, simulation_parameters, time_step_size,
                            simulation_.bender2017ViscosityState(),
+                           simulation_.weiler2018ViscosityState(),
                            simulation_data_.accelerations().data(),
                            diagnostics.data());
   diagnostics[15] = static_cast<Real>(omp_get_wtime() - non_pressure_start);
@@ -110,14 +113,20 @@ void TimeStepDFSPH::step() {
             diagnostics.data(), simulation_.is2D());
   diagnostics[19] = static_cast<Real>(omp_get_wtime() - integration_start);
   const double sort_start = omp_get_wtime();
+  const std::array<Real *, 4> scalar_fields = {
+      model.densities(), model.volumes(),
+      simulation_data_.pressureMultipliers().data(),
+      simulation_data_.divergenceMultipliers().data()};
+  const std::array<Real *, 2> vector_fields = {
+      model.velocities(),
+      simulation_.weiler2018ViscosityState().velocityDifference()};
+  const std::array<bool *, 1> boolean_fields = {model.active()};
   const bool sorted =
       active_step_record_ == nullptr &&
       neighborhood_search.sort(
           particle_count, simulation_.stepIndex(),
-          simulation_parameters.sort_interval, model.positions(),
-          model.velocities(), model.densities(), model.volumes(),
-          simulation_data_.pressureMultipliers().data(),
-          simulation_data_.divergenceMultipliers().data(), model.active());
+          simulation_parameters.sort_interval, model.positions(), scalar_fields,
+          vector_fields, boolean_fields);
   diagnostics[20] = static_cast<Real>(omp_get_wtime() - sort_start);
   diagnostics[11] = sorted ? Real{1} : Real{0};
   diagnostics[18] = diagnostics[19] + diagnostics[20];

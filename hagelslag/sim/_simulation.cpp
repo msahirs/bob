@@ -15,6 +15,7 @@ Simulation::Simulation(const Real *positions, const Real *velocities,
       boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
       time_step_size_(initial_time_step_size) {
   bender2017_viscosity_state_.resize(particle_count);
+  weiler2018_viscosity_state_.resize(particle_count);
 }
 
 Simulation::Simulation(std::vector<Real> positions,
@@ -28,6 +29,7 @@ Simulation::Simulation(std::vector<Real> positions,
       boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
       time_step_size_(initial_time_step_size) {
   bender2017_viscosity_state_.resize(fluid_model_.particleCount());
+  weiler2018_viscosity_state_.resize(fluid_model_.particleCount());
 }
 
 void Simulation::setTimeStep(std::unique_ptr<TimeStep> time_step) {

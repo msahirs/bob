@@ -7,6 +7,7 @@
 
 #include "hagelslag/forces/viscosity/_viscosity_bender2017.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
+#include "hagelslag/forces/viscosity/_viscosity_weiler2018.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
@@ -161,6 +162,7 @@ void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
                               Real time_step_size,
                               ViscosityBender2017State &bender2017_state,
+                              ViscosityWeiler2018State &weiler2018_state,
                               Real *accelerations, Real *diagnostics) {
   const int64_t n = fluid.active_count;
   // Reset accelerations: gravity for active particles, zero otherwise (mirrors
@@ -188,20 +190,28 @@ void computeNonPressureForces(const FluidModelView &fluid,
         bender2017_state.viscosityFactors(),
         bender2017_state.viscosityMultipliers()));
     break;
+  case ViscosityMethod::Weiler2018:
+    diagnostics[6] = static_cast<Real>(applyViscosityWeiler2018(
+        fluid, parameters, time_step_size, accelerations,
+        weiler2018_state.workspace()));
+    break;
   }
   if (fluid.sim2d) {
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n; ++i)
       accelerations[3 * i + 2] = Real{0};
   }
-  if (parameters.viscosity_method != ViscosityMethod::Bender2017)
+  if (parameters.viscosity_method != ViscosityMethod::Bender2017 &&
+      parameters.viscosity_method != ViscosityMethod::Weiler2018)
     diagnostics[6] = Real{1};
 }
 
 void computeNonPressureForcesSerial(
     const FluidModelView &fluid, const SimulationParameters &parameters,
     Real time_step_size, Real *target_strain_rates, Real *viscosity_factors,
-    Real *viscosity_multipliers, Real *accelerations, Real *diagnostics) {
+    Real *viscosity_multipliers,
+    const ViscosityWeiler2018Workspace &weiler2018_workspace,
+    Real *accelerations, Real *diagnostics) {
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
     initializeAcceleration(fluid, parameters, particle, accelerations);
   }
@@ -216,13 +226,19 @@ void computeNonPressureForcesSerial(
         fluid, parameters, time_step_size, accelerations, target_strain_rates,
         viscosity_factors, viscosity_multipliers));
     break;
+  case ViscosityMethod::Weiler2018:
+    diagnostics[6] = static_cast<Real>(applyViscosityWeiler2018Serial(
+        fluid, parameters, time_step_size, accelerations,
+        weiler2018_workspace));
+    break;
   }
   if (fluid.sim2d) {
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       accelerations[3 * particle + 2] = Real{0};
     }
   }
-  if (parameters.viscosity_method != ViscosityMethod::Bender2017)
+  if (parameters.viscosity_method != ViscosityMethod::Bender2017 &&
+      parameters.viscosity_method != ViscosityMethod::Weiler2018)
     diagnostics[6] = Real{1};
 }
 
