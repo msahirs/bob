@@ -151,6 +151,9 @@ class DFSPH:
             self.config.max_viscosity_iterations
         )
         parameters.maximum_viscosity_error = float(self.config.max_viscosity_error)
+        parameters.weiler_tangential_distance_factor = float(
+            self.config.weiler_tangential_distance_factor
+        )
         parameters.gravity = self.config.gravity
         return parameters
 
@@ -333,15 +336,27 @@ class DFSPH:
         if steps <= 0:
             raise ValueError("steps must be positive")
         last_dt_used = self.dt
-        start = perf_counter()
+        batch_start = perf_counter()
+        last_step_elapsed_s = 0.0
         for _ in range(steps):
             last_dt_used = self.dt
+            step_start = perf_counter()
             self._simulation.step()
+            last_step_elapsed_s = perf_counter() - step_start
             self._time += last_dt_used
-        self._record_step_report(perf_counter() - start, last_dt_used, steps)
+        batch_elapsed_s = perf_counter() - batch_start
+        self._record_step_report(
+            last_step_elapsed_s, last_dt_used, steps, batch_elapsed_s
+        )
         return self._snapshot_state()
 
-    def _record_step_report(self, elapsed_s: float, dt_used: float, steps: int):
+    def _record_step_report(
+        self,
+        elapsed_s: float,
+        dt_used: float,
+        steps: int,
+        batch_elapsed_s: float,
+    ):
         diagnostics = self._simulation.diagnostics.copy()
         report = DFSPHStepReport(
             elapsed_s=elapsed_s,
@@ -370,6 +385,8 @@ class DFSPH:
         self.last_step_report = report
         self.last_step_stats = report.as_stats() | {
             "steps": float(steps),
+            "batch_elapsed_s": batch_elapsed_s,
+            "average_step_elapsed_s": batch_elapsed_s / steps,
             "viscosity_iterations": float(diagnostics[6]),
             "native_search_s": float(diagnostics[0]),
             "native_omp_max_threads": float(diagnostics[2]),

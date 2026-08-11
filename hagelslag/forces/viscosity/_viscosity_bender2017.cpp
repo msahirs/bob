@@ -17,12 +17,27 @@ struct ParallelLoop {
     for (std::int64_t i = 0; i < count; ++i)
       fn(i, omp_get_thread_num());
   }
+
+  Real absoluteSum(const Real *values, std::int64_t count) const {
+    Real sum = Real{0};
+#pragma omp parallel for reduction(+ : sum) schedule(static)
+    for (std::int64_t index = 0; index < count; ++index)
+      sum += std::fabs(values[index]);
+    return sum;
+  }
 };
 
-struct SerialLoop {
+struct DifferentiableLoop {
   template <class Function> void particles(std::int64_t count, Function fn) {
     for (std::int64_t i = 0; i < count; ++i)
       fn(i, 0);
+  }
+
+  Real absoluteSum(const Real *values, std::int64_t count) const {
+    Real sum = Real{0};
+    for (std::int64_t index = 0; index < count; ++index)
+      sum += std::fabs(values[index]);
+    return sum;
   }
 };
 
@@ -164,6 +179,7 @@ std::int64_t applyWith(const FluidModelView &fluid,
             inverse[6 * row + column] * diagonal_inverse[column];
 
     Real strain[6] = {};
+#pragma omp simd reduction(+ : strain[:6])
     for (std::int64_t edge = begin; edge < end; ++edge) {
       const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
       const Real velocity_difference[3] = {
@@ -186,11 +202,11 @@ std::int64_t applyWith(const FluidModelView &fluid,
 
   std::int64_t iteration = 0;
   while (iteration < parameters.maximum_viscosity_iterations) {
-    Real total_error = Real{0};
     loop.particles(count, [&](std::int64_t i, int) {
       Real constraint[6] = {};
       const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
       const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
+#pragma omp simd reduction(+ : constraint[:6])
       for (std::int64_t edge = begin; edge < end; ++edge) {
         const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
         const Real velocity_difference[3] = {
@@ -219,9 +235,7 @@ std::int64_t applyWith(const FluidModelView &fluid,
         multipliers[6 * i + component] = constraint[component];
       }
     });
-    for (std::int64_t i = 0; i < count; ++i)
-      for (int component = 0; component < 6; ++component)
-        total_error += std::fabs(multipliers[6 * i + component]);
+    const Real total_error = loop.absoluteSum(multipliers, 6 * count);
     loop.particles(count, [&](std::int64_t i, int) {
       Real solution[6] = {};
       for (int row = 0; row < 6; ++row)
@@ -234,6 +248,7 @@ std::int64_t applyWith(const FluidModelView &fluid,
       Real velocity_change[3] = {};
       const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
       const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
+#pragma omp simd reduction(+ : velocity_change[:3])
       for (std::int64_t edge = begin; edge < end; ++edge) {
         const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
         const Real *volume_gradient =
@@ -336,13 +351,13 @@ std::int64_t applyViscosityBender2017(const FluidModelView &fluid,
                    viscosity_multipliers, ParallelLoop{});
 }
 
-std::int64_t applyViscosityBender2017Serial(
+std::int64_t applyViscosityBender2017Replay(
     const FluidModelView &fluid, const SimulationParameters &parameters,
     Real time_step_size, Real *accelerations, Real *target_strain_rates,
     Real *viscosity_factors, Real *viscosity_multipliers) {
   return applyWith(fluid, parameters, time_step_size, accelerations,
                    target_strain_rates, viscosity_factors,
-                   viscosity_multipliers, SerialLoop{});
+                   viscosity_multipliers, DifferentiableLoop{});
 }
 
 } // namespace hagelslag

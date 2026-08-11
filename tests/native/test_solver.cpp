@@ -8,11 +8,14 @@
 #include <string>
 #include <vector>
 
+#include <omp.h>
+
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 #include "hagelslag/boundaries/_boundary_model_akinci2012.h"
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
+#include "hagelslag/forces/viscosity/_viscosity_state.h"
 #include "hagelslag/geometry/_signed_distance_geometry.h"
 #include "hagelslag/sim/_scene_loader.h"
 #include "hagelslag/sim/_simulation_factory.h"
@@ -175,7 +178,7 @@ void testStandardViscosityFluidTerm(bool simulation_2d) {
   parameters.viscosity = Real{0.01};
   parameters.boundary_viscosity = Real{0};
   Real acceleration[6] = {};
-  hagelslag::applyViscosityStandardSerial(fluid, parameters, acceleration);
+  hagelslag::applyViscosityStandardReplay(fluid, parameters, acceleration);
 
   const Real displacement = positions[0] - positions[3];
   const Real projected_velocity =
@@ -228,7 +231,7 @@ void testStandardViscosityAkinciBoundaryTerm() {
   parameters.viscosity = Real{0};
   parameters.boundary_viscosity = Real{0.02};
   Real acceleration[3] = {};
-  hagelslag::applyViscosityStandardSerial(fluid, parameters, acceleration);
+  hagelslag::applyViscosityStandardReplay(fluid, parameters, acceleration);
 
   Real gradient[3];
   hagelslag::SimulationKernel::gradW(positions, support_radius, gradient, false,
@@ -282,14 +285,14 @@ std::array<Real, 4> queryBoxBoundary(bool solid_inside, Real x) {
       &boundary_map.thickness,
       solid,
       boundary_map.closed_faces.data()};
-  const Real position[3] = {x, Real{0}, Real{0}};
-  const Real velocity[3] = {};
+  Real position[3] = {x, Real{0}, Real{0}};
+  Real velocity[3] = {};
   const bool active[1] = {true};
   Real boundary_position[3] = {};
   Real boundary_volume[1] = {};
   Real boundary_velocity[3] = {};
   Real diagnostics[32] = {};
-  hagelslag::computeBenderBoundaryStateBatchedSerial(
+  hagelslag::computeBenderBoundaryStateBatchedReplay(
       position, velocity, active, 1, 1, batch, boundary_position,
       boundary_volume, boundary_velocity, diagnostics);
   return {boundary_position[0], boundary_position[1], boundary_position[2],
@@ -372,10 +375,6 @@ void testCFLIncludesRigidBodyVelocity() {
   const Real fluid_velocity[3] = {Real{0}, Real{0}, Real{0}};
   const Real acceleration[3] = {Real{0}, Real{0}, Real{0}};
   const bool active[1] = {true};
-  const Real body_velocity[3] = {Real{20}, Real{0}, Real{0}};
-  const Real body_angular_velocity[3] = {Real{0}, Real{0}, Real{0}};
-  const bool body_dynamic[1] = {true};
-  const Real maximum_distance[1] = {Real{1}};
   hagelslag::SimulationParameters parameters;
   parameters.particle_diameter = Real{0.1};
   parameters.cfl_factor = Real{0.5};
@@ -384,11 +383,130 @@ void testCFLIncludesRigidBodyVelocity() {
   Real time_step_size = Real{0.1};
   Real diagnostics[32] = {};
   hagelslag::updateTimeStepSizeCFL(fluid_velocity, acceleration, active, 1,
-                                   body_velocity, body_angular_velocity,
-                                   body_dynamic, maximum_distance, 1, Real{0.1},
+                                   Real{400}, Real{0.1},
                                    parameters, &time_step_size, diagnostics);
   require(time_step_size <= Real{0.0025} + Real{1.0e-7},
           "CFL must include moving rigid-body velocity");
+}
+
+void testAkinciCFLUsesSampleVelocitiesAndPlanarKinematics() {
+  const int previous_thread_count = omp_get_max_threads();
+  omp_set_num_threads(1);
+  hagelslag::RigidBoundaryBody body;
+  body.dynamic = true;
+  body.velocity = {Real{3}, Real{0}, Real{9}};
+  body.angular_velocity = {Real{8}, Real{7}, Real{2}};
+  body.akinci_boundary_particles = {Real{1}, Real{0}, Real{0},
+                                    Real{-1}, Real{0}, Real{0}};
+  std::vector<hagelslag::RigidBoundaryBody> bodies;
+  bodies.push_back(std::move(body));
+  hagelslag::BoundaryModelAkinci2012 boundary(
+      std::move(bodies), Real{2.1}, true, hagelslag::KernelMethod::Cubic);
+  requireNear(boundary.maximumPointVelocitySquared(), Real{13}, Real{1.0e-6},
+              "Akinci CFL must use actual boundary sample velocities");
+  requireNear(boundary.bodyVelocities()[2], Real{0}, Real{0},
+              "2D rigid-body translation must remain in the XY plane");
+  requireNear(boundary.bodyAngularVelocities()[0], Real{0}, Real{0},
+              "2D rigid-body rotation must be about the Z axis");
+  requireNear(boundary.bodyAngularVelocities()[1], Real{0}, Real{0},
+              "2D rigid-body rotation must be about the Z axis");
+  omp_set_num_threads(std::min(4, std::max(2, previous_thread_count)));
+  boundary.beginFluidStep();
+  hagelslag::FluidModelView view{};
+  boundary.addToFluidModelView(view);
+  require(view.force_thread_stride == omp_get_max_threads(),
+          "reaction buffers must follow runtime OpenMP team-size changes");
+  omp_set_num_threads(previous_thread_count);
+}
+
+void testBenderContactsDoNotSatisfyDFSPHDeficiencyCount() {
+  const Real position[3] = {};
+  const Real volume[1] = {Real{1}};
+  const Real boundary_position[3] = {Real{0.1}, Real{0}, Real{0}};
+  const Real boundary_volume[1] = {Real{1}};
+  const bool active[1] = {true};
+  const std::int64_t fluid_offsets[2] = {0, 0};
+  const std::int64_t boundary_offsets[2] = {0, 1};
+  const unsigned int boundary_indices[1] = {0};
+  Real density[1] = {};
+  Real neighbor_count[1] = {};
+  Real gradient_storage[3] = {};
+  hagelslag::FluidModelView fluid{};
+  fluid.positions = position;
+  fluid.volumes = volume;
+  fluid.active = active;
+  fluid.boundary_positions = boundary_position;
+  fluid.boundary_volumes = boundary_volume;
+  fluid.capacity = fluid.active_count = fluid.boundary_count =
+      fluid.boundary_body_count = 1;
+  fluid.support_radius = Real{1};
+  fluid.neighborhood.fluid_neighbor_offsets = fluid_offsets;
+  fluid.neighborhood.boundary_neighbor_offsets = boundary_offsets;
+  fluid.neighborhood.boundary_neighbor_indices = boundary_indices;
+
+  fluid.boundary_mode = 1;
+  hagelslag::computeDensitiesAndNeighborhoodDataReplay(
+      fluid, density, neighbor_count, gradient_storage);
+  requireNear(neighbor_count[0], Real{0}, Real{0},
+              "Bender volume contacts are not point-set neighbors");
+
+  fluid.boundary_mode = 0;
+  hagelslag::computeDensitiesAndNeighborhoodDataReplay(
+      fluid, density, neighbor_count, gradient_storage);
+  requireNear(neighbor_count[0], Real{1}, Real{0},
+              "Akinci samples must count as point-set neighbors");
+}
+
+void testSelectedViscosityWorkspaceOwnership() {
+  constexpr std::int64_t particle_count = 17;
+  hagelslag::ViscosityState disabled(hagelslag::ViscosityMethod::Disabled,
+                                     particle_count);
+  require(disabled.allocatedRealCount() == 0,
+          "disabled viscosity must not allocate implicit solver workspace");
+
+  hagelslag::ViscosityState standard(hagelslag::ViscosityMethod::Standard,
+                                     particle_count);
+  require(standard.allocatedRealCount() == 0,
+          "standard viscosity must not allocate implicit solver workspace");
+
+  hagelslag::ViscosityState bender(hagelslag::ViscosityMethod::Bender2017,
+                                   particle_count);
+  require(bender.allocatedRealCount() == 48 * particle_count,
+          "Bender 2017 must own only its 48-real particle workspace");
+  require(bender.bender2017() != nullptr && bender.weiler2018() == nullptr,
+          "Bender 2017 selection must not construct Weiler 2018 state");
+
+  hagelslag::ViscosityState weiler(hagelslag::ViscosityMethod::Weiler2018,
+                                   particle_count);
+  require(weiler.allocatedRealCount() == 30 * particle_count,
+          "Weiler 2018 must own only its 30-real particle workspace");
+  require(weiler.weiler2018() != nullptr && weiler.bender2017() == nullptr,
+          "Weiler 2018 selection must not construct Bender 2017 state");
+}
+
+void testFluidModelActivePrefix() {
+  const Real positions[12] = {};
+  const Real velocities[12] = {};
+  const Real volumes[4] = {Real{1}, Real{1}, Real{1}, Real{1}};
+  hagelslag::FluidModel fluid(positions, velocities, volumes, 4, Real{1000});
+  fluid.setActiveParticleCount(2);
+  require(fluid.activeParticleCount() == 2,
+          "fluid model must retain its explicit active prefix length");
+  require(fluid.active()[0] && fluid.active()[1] && !fluid.active()[2] &&
+              !fluid.active()[3],
+          "fluid active flags must agree with the active prefix");
+}
+
+void testInPlaceParallelExclusiveScan() {
+  std::array<std::int64_t, 6> counts_and_offsets = {3, 0, 4, 1, 2, 0};
+  std::vector<std::int64_t> block_offsets(
+      static_cast<std::size_t>(std::max(1, omp_get_max_threads())));
+  hagelslag::parallelExclusiveScan(
+      counts_and_offsets.data(), 5, counts_and_offsets.data(),
+      block_offsets.data());
+  const std::array<std::int64_t, 6> expected = {0, 3, 3, 7, 8, 10};
+  require(counts_and_offsets == expected,
+          "in-place parallel exclusive scan must preserve each input count");
 }
 
 void testRigidContactAtCenterDoesNotRotate() {
@@ -433,6 +551,11 @@ int main() {
     testInitializationAndFactors(false);
     testInitializationAndFactors(true);
     testCFLIncludesRigidBodyVelocity();
+    testAkinciCFLUsesSampleVelocitiesAndPlanarKinematics();
+    testBenderContactsDoNotSatisfyDFSPHDeficiencyCount();
+    testSelectedViscosityWorkspaceOwnership();
+    testFluidModelActivePrefix();
+    testInPlaceParallelExclusiveScan();
     testRigidContactAtCenterDoesNotRotate();
   } catch (const std::exception &error) {
     std::cerr << "native solver unit test failed: " << error.what() << '\n';

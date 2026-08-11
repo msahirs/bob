@@ -27,7 +27,7 @@ struct BoundaryMapParameters {
   std::array<std::int32_t, 3> resolution{};
   Real thickness = Real{0};
   bool simulation_2d = false;
-  KernelMethod kernel_method = KernelMethod::Cubic;
+  KernelMethod kernel_method = KernelMethod::PrecomputedCubic;
 };
 
 struct SampledRigidBodyGeometry {
@@ -130,7 +130,7 @@ public:
 
   static std::unique_ptr<BoundaryModel>
   createBenderBoundary(std::vector<RigidBoundaryBody> bodies,
-                       std::int64_t fluid_particle_count);
+                       std::int64_t fluid_particle_count, bool simulation_2d);
 };
 
 } // namespace hagelslag

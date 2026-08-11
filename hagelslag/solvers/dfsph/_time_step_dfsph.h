@@ -30,7 +30,7 @@ struct DFSPHParameters {
 };
 
 void computeDFSPHFactor(const FluidModelView &fluid, Real *factors);
-void computeDFSPHFactorSerial(const FluidModelView &fluid, Real *factors);
+void computeDFSPHFactorReplay(const FluidModelView &fluid, Real *factors);
 
 class TimeStepDFSPH final : public TimeStep {
 public:
@@ -60,33 +60,21 @@ public:
   // of Jacobi iterations. Neighbor topology and stopping decisions are
   // discrete; fixed-count replay keeps both outside reverse-mode AD while
   // using the exact same per-particle update equations as the adaptive solve.
-  static void divergenceSolveFixedIterations(
+  static void divergenceSolveDifferentiableReplay(
       const FluidModelView &fluid,
       const SimulationDataDFSPHView &simulation_data, Real time_step_size,
       const DFSPHProjectionParameters &parameters, const Real *neighbor_counts,
       std::int64_t iteration_count, Real *velocities,
       Real *divergence_multipliers);
 
-  static void pressureSolveFixedIterations(
-      const FluidModelView &fluid,
-      const SimulationDataDFSPHView &simulation_data, Real time_step_size,
-      const DFSPHProjectionParameters &parameters, std::int64_t iteration_count,
-      Real *velocities, Real *pressure_multipliers);
-
-  static void divergenceSolveFixedIterationsSerial(
-      const FluidModelView &fluid,
-      const SimulationDataDFSPHView &simulation_data, Real time_step_size,
-      const DFSPHProjectionParameters &parameters, const Real *neighbor_counts,
-      std::int64_t iteration_count, Real *velocities,
-      Real *divergence_multipliers);
-
-  static void pressureSolveFixedIterationsSerial(
+  static void pressureSolveDifferentiableReplay(
       const FluidModelView &fluid,
       const SimulationDataDFSPHView &simulation_data, Real time_step_size,
       const DFSPHProjectionParameters &parameters, std::int64_t iteration_count,
       Real *velocities, Real *pressure_multipliers);
 
 private:
+  bool sortParticles();
   void updateDensityAndFactor();
 
   DFSPHParameters parameters_;

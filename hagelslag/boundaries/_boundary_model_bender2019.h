@@ -14,7 +14,8 @@ namespace hagelslag {
 class BoundaryModelBender2019 final : public BoundaryModel {
 public:
   BoundaryModelBender2019(std::vector<RigidBoundaryBody> bodies,
-                          std::int64_t fluid_particle_count);
+                          std::int64_t fluid_particle_count,
+                          bool simulation_2d);
 
   void update(FluidModel &fluid_model, Real *diagnostics) override;
   void addToFluidModelView(FluidModelView &view) override;
@@ -39,27 +40,27 @@ public:
   const Real *bodyMaximumDistances() const override {
     return body_maximum_distances_.data();
   }
+  Real maximumPointVelocitySquared() const override;
 
-  void consumeDivergenceReaction(Real time_step_size) override;
-  void beginNonPressureForces() override;
-  void consumeNonPressureReactionAndGravity(Real time_step_size,
-                                            const Real *gravity) override;
-  void updateContactPointVelocities() override;
-  void consumePressureReaction(Real time_step_size) override;
-  void integrateRigidBodies(Real time_step_size, Real contact_tolerance,
+  void beginFluidStep() override;
+  void accumulateFluidReaction() override;
+  void integrateRigidBodies(Real time_step_size, const Real *gravity,
+                            Real contact_tolerance,
                             int maximum_contact_iterations,
                             Real *diagnostics) override;
 
   BenderBoundaryBatchView boundaryBatchView() const;
 
 private:
-  void applyReactionForces(Real time_step_size, const Real *gravity);
+  void applyAccumulatedReactionForces(Real time_step_size,
+                                      const Real *gravity);
   void clearReactionForces();
   void updateWorldInverseInertia();
 
   std::int64_t body_count_;
   std::int64_t fluid_particle_count_;
   bool has_dynamic_body_ = false;
+  bool simulation_2d_ = false;
   std::vector<Real> body_positions_;
   std::vector<Real> body_rotations_;
   std::vector<Real> body_velocities_;
@@ -73,6 +74,8 @@ private:
   std::int64_t force_slot_size_;
   std::vector<Real> reaction_forces_;
   std::vector<Real> reaction_torques_;
+  std::vector<Real> accumulated_forces_;
+  std::vector<Real> accumulated_torques_;
   std::vector<Real> box_min_;
   std::vector<Real> box_max_;
   std::vector<Real> domain_min_;

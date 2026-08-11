@@ -114,6 +114,7 @@ def test_bender_step_pullback_matches_finite_difference() -> None:
                 particle_diameter=0.08,
                 boundary_method="bender2019",
                 boundary_map_resolution=(8, 8, 8),
+                kernel_method="cubic",
                 gravity=(0.0, -1.0, 0.0),
                 viscosity=0.01,
                 dt=2.0e-4,
@@ -155,6 +156,19 @@ def test_bender_step_pullback_matches_finite_difference() -> None:
 
 def test_public_solver_import_does_not_load_jax() -> None:
     assert "jax" not in sys.modules
+
+
+def test_run_steps_separates_last_step_and_batch_timings() -> None:
+    simulation = DFSPH(uniform_configuration(simulation_2d=True))
+    simulation.run_steps(2)
+    stats = simulation.last_step_stats
+
+    assert stats["steps"] == 2.0
+    assert stats["elapsed_s"] > 0.0
+    assert stats["batch_elapsed_s"] >= stats["elapsed_s"]
+    assert stats["average_step_elapsed_s"] == pytest.approx(
+        stats["batch_elapsed_s"] / 2.0
+    )
 
 
 def test_precomputed_cubic_bender2017_step_is_differentiable() -> None:
@@ -316,32 +330,60 @@ def test_weiler2018_viscosity_gradient_matches_finite_difference() -> None:
 
 
 def test_dynamic_akinci_body_uses_native_rigid_state() -> None:
-    body = RigidBodyDefinition(
-        geometry=BoxGeometry((0.12, 0.12, 0.12)),
-        center=(0.58, 0.55, 0.4),
-        density=600.0,
-    )
-    simulation = DFSPH(
-        DamBreakConfig(
-            domain_max=(0.8, 0.8, 0.8),
-            fluid_min=(0.1, 0.1, 0.1),
-            fluid_max=(0.34, 0.34, 0.34),
-            fluid_counts=(2, 2, 2),
-            particle_diameter=0.08,
-            boundary_method="akinci2012",
-            boundary_map_resolution=(8, 8, 8),
-            rigid_bodies=(body,),
-            gravity=(0.0, -1.0, 0.0),
-            dt=2.0e-4,
+    def create_simulation(body_velocity_x: float) -> DFSPH:
+        body = RigidBodyDefinition(
+            geometry=BoxGeometry((0.12, 0.12, 0.12)),
+            center=(0.43, 0.22, 0.22),
+            density=600.0,
+            velocity=(body_velocity_x, 0.0, 0.0),
         )
-    )
+        return DFSPH(
+            DamBreakConfig(
+                domain_max=(0.8, 0.8, 0.8),
+                fluid_min=(0.1, 0.1, 0.1),
+                fluid_max=(0.34, 0.34, 0.34),
+                fluid_counts=(2, 2, 2),
+                particle_diameter=0.08,
+                boundary_method="akinci2012",
+                boundary_map_resolution=(8, 8, 8),
+                rigid_bodies=(body,),
+                gravity=(0.0, -1.0, 0.0),
+                dt=2.0e-4,
+                min_pressure_iterations=2,
+                max_pressure_iterations=2,
+                min_divergence_iterations=1,
+                max_divergence_iterations=1,
+                enable_pressure_warmstart=False,
+                enable_divergence_warmstart=False,
+            ),
+            precision="f64",
+        )
+
+    simulation = create_simulation(0.03)
     initial_center = np.asarray(simulation.rigid_body_positions[1]).copy()
     initial_samples = np.asarray(simulation.boundary_positions).copy()
+    generator = np.random.default_rng(32)
+    position_cotangent = generator.normal(size=simulation.positions.shape)
+    velocity_cotangent = generator.normal(size=simulation.velocities.shape)
     record = simulation.record_step()
-    gradients = record.pullback(
-        np.ones_like(simulation.positions), np.ones_like(simulation.velocities)
-    )
+    gradients = record.pullback(position_cotangent, velocity_cotangent)
     assert np.isfinite(gradients.positions).all()
+
+    def loss(body_velocity_x: float) -> float:
+        perturbed = create_simulation(body_velocity_x)
+        perturbed.step()
+        return float(
+            np.sum(perturbed.positions * position_cotangent)
+            + np.sum(perturbed.velocities * velocity_cotangent)
+        )
+
+    epsilon = 1.0e-6
+    finite_difference = (loss(0.03 + epsilon) - loss(0.03 - epsilon)) / (
+        2.0 * epsilon
+    )
+    assert gradients.body_velocities[1, 0] == pytest.approx(
+        finite_difference, rel=3.0e-6, abs=2.0e-7
+    )
     for _ in range(2):
         simulation.step()
     assert simulation.rigid_body_positions[1, 1] < initial_center[1]

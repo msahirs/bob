@@ -51,6 +51,7 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
     std::vector<RigidBoundaryBody> bodies, Real support_radius,
     bool simulation_2d, KernelMethod kernel_method)
     : body_count_(static_cast<std::int64_t>(bodies.size())),
+      simulation_2d_(simulation_2d),
       body_positions_(3 * bodies.size()), body_rotations_(9 * bodies.size()),
       body_velocities_(3 * bodies.size()),
       body_angular_velocities_(3 * bodies.size()),
@@ -70,6 +71,11 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
     std::copy_n(source.velocity.data(), 3, body_velocities_.data() + 3 * body);
     std::copy_n(source.angular_velocity.data(), 3,
                 body_angular_velocities_.data() + 3 * body);
+    if (simulation_2d_) {
+      constrainRigidStateToPlane(body_rotations_.data() + 9 * body,
+                                 body_velocities_.data() + 3 * body,
+                                 body_angular_velocities_.data() + 3 * body);
+    }
     body_dynamic_[body] = source.dynamic;
     has_dynamic_body_ |= source.dynamic;
     body_inverse_masses_[body] = source.dynamic ? source.inverse_mass : Real{0};
@@ -124,6 +130,8 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
         bodies.size() * force_thread_count_ * force_slot_size_;
     reaction_forces_.assign(size, Real{0});
     reaction_torques_.assign(size, Real{0});
+    accumulated_forces_.assign(3 * bodies.size(), Real{0});
+    accumulated_torques_.assign(3 * bodies.size(), Real{0});
   }
   updateWorldInverseInertia();
   updateBoundaryParticles();
@@ -184,29 +192,56 @@ void BoundaryModelAkinci2012::clearReactionForces() {
   std::fill(reaction_torques_.begin(), reaction_torques_.end(), Real{0});
 }
 
-void BoundaryModelAkinci2012::applyReactionForces(Real dt,
-                                                  const Real *gravity) {
+void BoundaryModelAkinci2012::beginFluidStep() {
+  const std::int64_t required_threads = std::max(1, omp_get_max_threads());
+  if (has_dynamic_body_ && required_threads != force_thread_count_) {
+    force_thread_count_ = required_threads;
+    const std::size_t size = static_cast<std::size_t>(body_count_) *
+                             force_thread_count_ * force_slot_size_;
+    reaction_forces_.assign(size, Real{0});
+    reaction_torques_.assign(size, Real{0});
+  }
+  clearReactionForces();
+  std::fill(accumulated_forces_.begin(), accumulated_forces_.end(), Real{0});
+  std::fill(accumulated_torques_.begin(), accumulated_torques_.end(), Real{0});
+}
+
+void BoundaryModelAkinci2012::accumulateFluidReaction() {
+  if (!has_dynamic_body_)
+    return;
+  for (std::int64_t body = 0; body < body_count_; ++body) {
+    for (std::int64_t thread = 0; thread < force_thread_count_; ++thread) {
+      const std::int64_t base =
+          (body * force_thread_count_ + thread) * force_slot_size_;
+      for (int component = 0; component < 3; ++component) {
+        accumulated_forces_[3 * body + component] +=
+            reaction_forces_[base + component];
+        accumulated_torques_[3 * body + component] +=
+            reaction_torques_[base + component];
+      }
+    }
+  }
+  clearReactionForces();
+}
+
+void BoundaryModelAkinci2012::applyAccumulatedReactionForces(
+    Real dt, const Real *gravity) {
   if (!has_dynamic_body_)
     return;
 #pragma omp parallel for schedule(static)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     if (!body_dynamic_[body])
       continue;
-    Real force[3] = {}, torque[3] = {};
-    for (std::int64_t thread = 0; thread < force_thread_count_; ++thread) {
-      const std::int64_t base =
-          (body * force_thread_count_ + thread) * force_slot_size_;
-      for (int component = 0; component < 3; ++component) {
-        force[component] += reaction_forces_[base + component];
-        torque[component] += reaction_torques_[base + component];
-      }
-    }
-    for (int component = 0; component < 3; ++component)
+    const Real *force = accumulated_forces_.data() + 3 * body;
+    const Real *torque = accumulated_torques_.data() + 3 * body;
+    const int translation_components = simulation_2d_ ? 2 : 3;
+    for (int component = 0; component < translation_components; ++component)
       body_velocities_[3 * body + component] +=
           dt * (body_inverse_masses_[body] * force[component] +
                 (gravity == nullptr ? Real{0} : gravity[component]));
     const Real *inverse = body_world_inverse_inertia_.data() + 9 * body;
-    for (int row = 0; row < 3; ++row)
+    const int first_angular_component = simulation_2d_ ? 2 : 0;
+    for (int row = first_angular_component; row < 3; ++row)
       body_angular_velocities_[3 * body + row] +=
           dt *
           (inverse[3 * row] * torque[0] + inverse[3 * row + 1] * torque[1] +
@@ -214,36 +249,43 @@ void BoundaryModelAkinci2012::applyReactionForces(Real dt,
   }
 }
 
-void BoundaryModelAkinci2012::consumeDivergenceReaction(Real dt) {
-  applyReactionForces(dt, nullptr);
-}
-void BoundaryModelAkinci2012::beginNonPressureForces() {
-  clearReactionForces();
-}
-void BoundaryModelAkinci2012::consumeNonPressureReactionAndGravity(
-    Real dt, const Real *gravity) {
-  applyReactionForces(dt, gravity);
-}
-void BoundaryModelAkinci2012::updateContactPointVelocities() {
-  updateBoundaryParticles();
-}
-void BoundaryModelAkinci2012::consumePressureReaction(Real dt) {
-  applyReactionForces(dt, nullptr);
+Real BoundaryModelAkinci2012::maximumPointVelocitySquared() const {
+  Real maximum = Real{0};
+#pragma omp parallel for reduction(max : maximum) schedule(static)
+  for (std::int64_t sample = 0; sample < particle_count_; ++sample) {
+    if (!body_dynamic_[particle_body_indices_[sample]])
+      continue;
+    const Real *velocity = velocities_.data() + 3 * sample;
+    maximum = std::max(maximum, velocity[0] * velocity[0] +
+                                    velocity[1] * velocity[1] +
+                                    velocity[2] * velocity[2]);
+  }
+  return maximum;
 }
 
 void BoundaryModelAkinci2012::updateWorldInverseInertia() {
 #pragma omp parallel for schedule(static)
-  for (std::int64_t body = 0; body < body_count_; ++body)
+  for (std::int64_t body = 0; body < body_count_; ++body) {
     computeWorldInverseInertia(body_rotations_.data() + 9 * body,
                                body_local_inverse_inertia_.data() + 9 * body,
                                body_world_inverse_inertia_.data() + 9 * body);
+    if (simulation_2d_) {
+      Real *inverse = body_world_inverse_inertia_.data() + 9 * body;
+      const Real inverse_about_z = inverse[8];
+      std::fill_n(inverse, 9, Real{0});
+      inverse[8] = inverse_about_z;
+    }
+  }
 }
 
-void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, Real tolerance,
+void BoundaryModelAkinci2012::integrateRigidBodies(Real dt,
+                                                   const Real *gravity,
+                                                   Real tolerance,
                                                    int maximum_iterations,
                                                    Real *diagnostics) {
   if (!has_dynamic_body_)
     return;
+  applyAccumulatedReactionForces(dt, gravity);
   updateWorldInverseInertia();
   solveNativeRigidContacts(
       contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
@@ -258,6 +300,15 @@ void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, Real tolerance,
       body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
       body_velocities_.data(), body_angular_velocities_.data(), dt, tolerance,
       maximum_iterations, diagnostics);
+  if (simulation_2d_) {
+    for (std::int64_t body = 0; body < body_count_; ++body) {
+      if (!body_dynamic_[body])
+        continue;
+      constrainRigidStateToPlane(body_rotations_.data() + 9 * body,
+                                 body_velocities_.data() + 3 * body,
+                                 body_angular_velocities_.data() + 3 * body);
+    }
+  }
 #pragma omp parallel for schedule(static)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     if (!body_dynamic_[body])

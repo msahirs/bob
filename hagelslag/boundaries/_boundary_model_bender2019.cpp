@@ -20,9 +20,11 @@ void appendArray(std::vector<Value> &destination,
 } // namespace
 
 BoundaryModelBender2019::BoundaryModelBender2019(
-    std::vector<RigidBoundaryBody> bodies, std::int64_t fluid_particle_count)
+    std::vector<RigidBoundaryBody> bodies, std::int64_t fluid_particle_count,
+    bool simulation_2d)
     : body_count_(static_cast<std::int64_t>(bodies.size())),
       fluid_particle_count_(fluid_particle_count),
+      simulation_2d_(simulation_2d),
       body_positions_(3 * bodies.size(), Real{0}),
       body_rotations_(9 * bodies.size(), Real{0}),
       body_velocities_(3 * bodies.size(), Real{0}),
@@ -55,6 +57,11 @@ BoundaryModelBender2019::BoundaryModelBender2019(
               descriptor.angular_velocity.end(),
               body_angular_velocities_.begin() +
                   static_cast<std::ptrdiff_t>(3 * body));
+    if (simulation_2d_) {
+      constrainRigidStateToPlane(body_rotations_.data() + 9 * body,
+                                 body_velocities_.data() + 3 * body,
+                                 body_angular_velocities_.data() + 3 * body);
+    }
     body_dynamic_[body] = descriptor.dynamic;
     has_dynamic_body_ = has_dynamic_body_ || descriptor.dynamic;
     body_inverse_masses_[body] =
@@ -114,6 +121,8 @@ BoundaryModelBender2019::BoundaryModelBender2019(
         static_cast<std::size_t>(force_slot_size_);
     reaction_forces_.assign(reaction_buffer_size, Real{0});
     reaction_torques_.assign(reaction_buffer_size, Real{0});
+    accumulated_forces_.assign(3 * bodies.size(), Real{0});
+    accumulated_torques_.assign(3 * bodies.size(), Real{0});
   }
   updateWorldInverseInertia();
 }
@@ -147,10 +156,10 @@ void BoundaryModelBender2019::update(FluidModel &fluid_model,
                                      Real *diagnostics) {
   computeBenderBoundaryStateBatched(
       fluid_model.positions(), fluid_model.velocities(), fluid_model.active(),
-      fluid_particle_count_, fluid_particle_count_, boundaryBatchView(),
-      updated_fluid_positions_.data(), updated_fluid_velocities_.data(),
-      boundary_positions_.data(), boundary_volumes_.data(),
-      boundary_velocities_.data(), diagnostics);
+      fluid_particle_count_, fluid_model.activeParticleCount(),
+      boundaryBatchView(), updated_fluid_positions_.data(),
+      updated_fluid_velocities_.data(), boundary_positions_.data(),
+      boundary_volumes_.data(), boundary_velocities_.data(), diagnostics);
   copyVectorField(updated_fluid_positions_.data(), fluid_model.positions(),
                   fluid_particle_count_);
   copyVectorField(updated_fluid_velocities_.data(), fluid_model.velocities(),
@@ -182,87 +191,82 @@ void BoundaryModelBender2019::clearReactionForces() {
   std::fill(reaction_torques_.begin(), reaction_torques_.end(), Real{0});
 }
 
-void BoundaryModelBender2019::applyReactionForces(Real time_step_size,
-                                                  const Real *gravity) {
+void BoundaryModelBender2019::beginFluidStep() {
+  const std::int64_t required_threads = std::max(1, omp_get_max_threads());
+  if (has_dynamic_body_ && required_threads != force_thread_count_) {
+    force_thread_count_ = required_threads;
+    const std::size_t size = static_cast<std::size_t>(body_count_) *
+                             force_thread_count_ * force_slot_size_;
+    reaction_forces_.assign(size, Real{0});
+    reaction_torques_.assign(size, Real{0});
+  }
+  clearReactionForces();
+  std::fill(accumulated_forces_.begin(), accumulated_forces_.end(), Real{0});
+  std::fill(accumulated_torques_.begin(), accumulated_torques_.end(), Real{0});
+}
+
+void BoundaryModelBender2019::accumulateFluidReaction() {
+  if (!has_dynamic_body_)
+    return;
+  for (std::int64_t body = 0; body < body_count_; ++body) {
+    for (std::int64_t thread = 0; thread < force_thread_count_; ++thread) {
+      const std::int64_t offset =
+          (body * force_thread_count_ + thread) * force_slot_size_;
+      for (int component = 0; component < 3; ++component) {
+        accumulated_forces_[3 * body + component] +=
+            reaction_forces_[offset + component];
+        accumulated_torques_[3 * body + component] +=
+            reaction_torques_[offset + component];
+      }
+    }
+  }
+  clearReactionForces();
+}
+
+void BoundaryModelBender2019::applyAccumulatedReactionForces(
+    Real time_step_size, const Real *gravity) {
   if (!has_dynamic_body_)
     return;
 #pragma omp parallel for schedule(static) if (body_count_ >= 64)
   for (std::int64_t body = 0; body < body_count_; ++body) {
     if (!body_dynamic_[body])
       continue;
-    Real force[3] = {Real{0}, Real{0}, Real{0}};
-    Real torque[3] = {Real{0}, Real{0}, Real{0}};
-    for (std::int64_t thread = 0; thread < force_thread_count_; ++thread) {
-      const std::int64_t offset =
-          (body * force_thread_count_ + thread) * force_slot_size_;
-      for (int component = 0; component < 3; ++component) {
-        force[component] += reaction_forces_[offset + component];
-        torque[component] += reaction_torques_[offset + component];
-      }
-    }
+    const Real *force = accumulated_forces_.data() + 3 * body;
+    const Real *torque = accumulated_torques_.data() + 3 * body;
     const Real inverse_mass = body_inverse_masses_[body];
-    for (int component = 0; component < 3; ++component) {
+    const int translation_components = simulation_2d_ ? 2 : 3;
+    for (int component = 0; component < translation_components; ++component) {
       body_velocities_[3 * body + component] +=
           time_step_size *
           (inverse_mass * force[component] +
            (gravity == nullptr ? Real{0} : gravity[component]));
     }
-    Real angular_acceleration[3];
     const Real *inverse_inertia = body_world_inverse_inertia_.data() + 9 * body;
-    for (int row = 0; row < 3; ++row) {
+    const int first_angular_component = simulation_2d_ ? 2 : 0;
+    for (int row = first_angular_component; row < 3; ++row) {
       const std::ptrdiff_t matrix_row = 3 * static_cast<std::ptrdiff_t>(row);
-      angular_acceleration[row] = inverse_inertia[matrix_row] * torque[0] +
-                                  inverse_inertia[matrix_row + 1] * torque[1] +
-                                  inverse_inertia[matrix_row + 2] * torque[2];
       body_angular_velocities_[3 * body + row] +=
-          time_step_size * angular_acceleration[row];
+          time_step_size * (inverse_inertia[matrix_row] * torque[0] +
+                            inverse_inertia[matrix_row + 1] * torque[1] +
+                            inverse_inertia[matrix_row + 2] * torque[2]);
     }
   }
 }
 
-void BoundaryModelBender2019::consumeDivergenceReaction(Real time_step_size) {
-  applyReactionForces(time_step_size, nullptr);
-}
-
-void BoundaryModelBender2019::beginNonPressureForces() {
-  clearReactionForces();
-}
-
-void BoundaryModelBender2019::consumeNonPressureReactionAndGravity(
-    Real time_step_size, const Real *gravity) {
-  applyReactionForces(time_step_size, gravity);
-}
-
-void BoundaryModelBender2019::updateContactPointVelocities() {
-  if (!has_dynamic_body_)
-    return;
-#pragma omp parallel for collapse(2) schedule(static)
+Real BoundaryModelBender2019::maximumPointVelocitySquared() const {
+  Real maximum = Real{0};
   for (std::int64_t body = 0; body < body_count_; ++body) {
-    for (std::int64_t particle = 0; particle < fluid_particle_count_;
-         ++particle) {
-      const std::int64_t vector_index =
-          3 * (body * fluid_particle_count_ + particle);
-      const Real arm[3] = {
-          boundary_positions_[vector_index] - body_positions_[3 * body],
-          boundary_positions_[vector_index + 1] - body_positions_[3 * body + 1],
-          boundary_positions_[vector_index + 2] -
-              body_positions_[3 * body + 2]};
-      const Real *angular_velocity = body_angular_velocities_.data() + 3 * body;
-      boundary_velocities_[vector_index] = body_velocities_[3 * body] +
-                                           angular_velocity[1] * arm[2] -
-                                           angular_velocity[2] * arm[1];
-      boundary_velocities_[vector_index + 1] = body_velocities_[3 * body + 1] +
-                                               angular_velocity[2] * arm[0] -
-                                               angular_velocity[0] * arm[2];
-      boundary_velocities_[vector_index + 2] = body_velocities_[3 * body + 2] +
-                                               angular_velocity[0] * arm[1] -
-                                               angular_velocity[1] * arm[0];
-    }
+    if (!body_dynamic_[body])
+      continue;
+    const Real radius = body_maximum_distances_[body];
+    const Real vx = body_velocities_[3 * body];
+    const Real vy = body_velocities_[3 * body + 1] +
+                    body_angular_velocities_[3 * body + 2] * radius;
+    const Real vz = body_velocities_[3 * body + 2] -
+                    body_angular_velocities_[3 * body + 1] * radius;
+    maximum = std::max(maximum, vx * vx + vy * vy + vz * vz);
   }
-}
-
-void BoundaryModelBender2019::consumePressureReaction(Real time_step_size) {
-  applyReactionForces(time_step_size, nullptr);
+  return maximum;
 }
 
 void BoundaryModelBender2019::updateWorldInverseInertia() {
@@ -271,14 +275,21 @@ void BoundaryModelBender2019::updateWorldInverseInertia() {
     computeWorldInverseInertia(body_rotations_.data() + 9 * body,
                                body_local_inverse_inertia_.data() + 9 * body,
                                body_world_inverse_inertia_.data() + 9 * body);
+    if (simulation_2d_) {
+      Real *inverse = body_world_inverse_inertia_.data() + 9 * body;
+      const Real inverse_about_z = inverse[8];
+      std::fill_n(inverse, 9, Real{0});
+      inverse[8] = inverse_about_z;
+    }
   }
 }
 
 void BoundaryModelBender2019::integrateRigidBodies(
-    Real time_step_size, Real contact_tolerance, int maximum_contact_iterations,
-    Real *diagnostics) {
+    Real time_step_size, const Real *gravity, Real contact_tolerance,
+    int maximum_contact_iterations, Real *diagnostics) {
   if (!has_dynamic_body_)
     return;
+  applyAccumulatedReactionForces(time_step_size, gravity);
   updateWorldInverseInertia();
   solveNativeRigidContacts(
       contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
@@ -293,6 +304,16 @@ void BoundaryModelBender2019::integrateRigidBodies(
       body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
       body_velocities_.data(), body_angular_velocities_.data(), time_step_size,
       contact_tolerance, maximum_contact_iterations, diagnostics);
+
+  if (simulation_2d_) {
+    for (std::int64_t body = 0; body < body_count_; ++body) {
+      if (!body_dynamic_[body])
+        continue;
+      constrainRigidStateToPlane(body_rotations_.data() + 9 * body,
+                                 body_velocities_.data() + 3 * body,
+                                 body_angular_velocities_.data() + 3 * body);
+    }
+  }
 
 #pragma omp parallel for schedule(static) if (body_count_ >= 64)
   for (std::int64_t body = 0; body < body_count_; ++body) {

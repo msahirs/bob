@@ -319,7 +319,8 @@ SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
                                  scene.boundary_map_parameters,
                                  scene.closed_boundary_faces));
     boundary_model =
-        createBenderBoundary(std::move(dynamic_bodies), fluid_particle_count);
+        createBenderBoundary(std::move(dynamic_bodies), fluid_particle_count,
+                             scene.simulation_2d);
   }
   return createSimulation(std::move(fluid), std::move(boundary_model),
                           scene.simulation_parameters,
@@ -449,9 +450,11 @@ RigidBoundaryBody SceneLoader::createSampledRigidBoundaryBody(
 
 std::unique_ptr<BoundaryModel>
 SceneLoader::createBenderBoundary(std::vector<RigidBoundaryBody> bodies,
-                                  std::int64_t fluid_particle_count) {
+                                  std::int64_t fluid_particle_count,
+                                  bool simulation_2d) {
   return std::make_unique<BoundaryModelBender2019>(std::move(bodies),
-                                                   fluid_particle_count);
+                                                   fluid_particle_count,
+                                                   simulation_2d);
 }
 
 std::unique_ptr<Simulation>

@@ -11,8 +11,7 @@ namespace hagelslag {
 
 class Simulation;
 class StepRecord;
-class ViscosityBender2017State;
-class ViscosityWeiler2018State;
+class ViscosityState;
 struct ViscosityWeiler2018Workspace;
 
 class TimeStep {
@@ -35,19 +34,17 @@ void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
                                          Real *densities, Real *neighbor_counts,
                                          Real *fluid_volume_gradient);
 
-void computeDensitiesAndNeighborhoodDataSerial(const FluidModelView &fluid,
+void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *densities,
                                                Real *neighbor_counts,
                                                Real *fluid_volume_gradient);
 
 void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
-                              Real time_step_size,
-                              ViscosityBender2017State &bender2017_state,
-                              ViscosityWeiler2018State &weiler2018_state,
+                              Real time_step_size, ViscosityState &viscosity_state,
                               Real *accelerations, Real *diagnostics);
 
-void computeNonPressureForcesSerial(
+void computeNonPressureForcesReplay(
     const FluidModelView &fluid, const SimulationParameters &parameters,
     Real time_step_size, Real *target_strain_rates, Real *viscosity_factors,
     Real *viscosity_multipliers,
@@ -56,10 +53,7 @@ void computeNonPressureForcesSerial(
 
 void updateTimeStepSizeCFL(const Real *velocities, const Real *accelerations,
                            const bool *active, int64_t active_count,
-                           const Real *body_velocities,
-                           const Real *body_angular_velocities,
-                           const bool *body_dynamic,
-                           const Real *body_max_distance, int64_t body_count,
+                           Real maximum_boundary_velocity_squared,
                            Real dt, const SimulationParameters &parameters,
                            Real *dt_out, Real *diagnostics);
 
@@ -72,7 +66,7 @@ void integrate(const Real *positions, const Real *velocities,
                Real *method_state_b_out, bool *active_out, Real *diagnostics,
                bool sim2d);
 
-void integrateSerial(const Real *positions, const Real *velocities,
+void integrateReplay(const Real *positions, const Real *velocities,
                      const Real *densities, const Real *volumes,
                      const Real *method_state_a, const Real *method_state_b,
                      const bool *active, int64_t capacity, int64_t active_count,

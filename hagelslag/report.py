@@ -69,10 +69,11 @@ class DFSPHStepReport:
     def format_timing_line(stats: dict[str, float]) -> str:
         """Per-phase native timings from the solver's own instrumentation.
 
-        Every one of these is measured inside the native stages and stashed
-        in the diagnostics buffer; nothing here adds work.  Percentages are of
-        the summed phases, not of wall time, so a large gap between the two
-        indicates time spent outside the native step (host sync, Python, IO).
+        Every phase and ``elapsed_s`` describes the final step. For
+        ``run_steps(n)``, aggregate wall time is reported separately as
+        ``batch_elapsed_s``. Percentages are of the summed native phases, not
+        wall time, so a large gap indicates host synchronization, Python, or
+        other uninstrumented work.
         """
         phases = (
             ("search", "native_search_s"),

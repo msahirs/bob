@@ -20,16 +20,6 @@ inline void crossProduct(const Real *a, const Real *b, Real *result) {
   result[2] = a[0] * b[1] - a[1] * b[0];
 }
 
-inline void multiplyMatrixVector(const Real *matrix, const Real *vector,
-                                 Real *result) {
-  result[0] =
-      matrix[0] * vector[0] + matrix[1] * vector[1] + matrix[2] * vector[2];
-  result[1] =
-      matrix[3] * vector[0] + matrix[4] * vector[1] + matrix[5] * vector[2];
-  result[2] =
-      matrix[6] * vector[0] + matrix[7] * vector[1] + matrix[8] * vector[2];
-}
-
 void clearBoundaryForces(const FluidModelView &fluid) {
   if (fluid.body_force == nullptr || fluid.body_torque == nullptr)
     return;
@@ -49,79 +39,12 @@ bool hasDynamicBoundary(const FluidModelView &fluid) {
   return false;
 }
 
-void computeTrialBoundaryAcceleration(const FluidModelView &fluid,
-                                      const SimulationDataDFSPHView &data,
-                                      bool has_dynamic_boundary) {
-  const int64_t body_count = fluid.boundary_body_count;
-  if (!has_dynamic_boundary || fluid.body_force == nullptr ||
-      fluid.body_inv_mass == nullptr ||
-      fluid.body_world_inertia_inverse == nullptr)
-    return;
-  std::fill(data.body_linear_acceleration,
-            data.body_linear_acceleration + 3 * body_count, Real{0});
-  std::fill(data.body_angular_acceleration,
-            data.body_angular_acceleration + 3 * body_count, Real{0});
-#pragma omp parallel for schedule(static) if (body_count >= 64)
-  for (int64_t b = 0; b < body_count; ++b) {
-    if (!fluid.body_dynamic[b])
-      continue;
-    Real force[3] = {0, 0, 0};
-    Real torque[3] = {0, 0, 0};
-    for (int64_t t = 0; t < fluid.force_thread_stride; ++t) {
-      const int64_t base = fluid.bodyForceBase(b, t);
-      for (int c = 0; c < 3; ++c) {
-        force[c] += fluid.body_force[base + c];
-        torque[c] += fluid.body_torque[base + c];
-      }
-    }
-    for (int c = 0; c < 3; ++c) {
-      data.body_linear_acceleration[3 * b + c] =
-          fluid.body_inv_mass[b] * force[c];
-    }
-    multiplyMatrixVector(fluid.body_world_inertia_inverse + 9 * b, torque,
-                         data.body_angular_acceleration + 3 * b);
-  }
-}
-
-void computeTrialBoundaryAccelerationSerial(const FluidModelView &fluid,
-                                            const SimulationDataDFSPHView &data,
-                                            bool dynamic_boundary) {
-  const std::int64_t body_count = fluid.boundary_body_count;
-  if (!dynamic_boundary || fluid.body_force == nullptr ||
-      fluid.body_inv_mass == nullptr ||
-      fluid.body_world_inertia_inverse == nullptr) {
-    return;
-  }
-  std::fill_n(data.body_linear_acceleration, 3 * body_count, Real{0});
-  std::fill_n(data.body_angular_acceleration, 3 * body_count, Real{0});
-  for (std::int64_t body = 0; body < body_count; ++body) {
-    if (!fluid.body_dynamic[body])
-      continue;
-    Real force[3] = {Real{0}, Real{0}, Real{0}};
-    Real torque[3] = {Real{0}, Real{0}, Real{0}};
-    for (std::int64_t thread = 0; thread < fluid.force_thread_stride;
-         ++thread) {
-      const std::int64_t base = fluid.bodyForceBase(body, thread);
-      for (int component = 0; component < 3; ++component) {
-        force[component] += fluid.body_force[base + component];
-        torque[component] += fluid.body_torque[base + component];
-      }
-    }
-    for (int component = 0; component < 3; ++component) {
-      data.body_linear_acceleration[3 * body + component] =
-          fluid.body_inv_mass[body] * force[component];
-    }
-    multiplyMatrixVector(fluid.body_world_inertia_inverse + 9 * body, torque,
-                         data.body_angular_acceleration + 3 * body);
-  }
-}
-
 // Computes the pressure acceleration for every fluid particle. When
 // apply_boundary_forces is true and fluid.body_force/body_torque are provided,
 // the reaction force -m_i*a_boundary is accumulated onto each dynamic rigid
 // body at the boundary contact point (mirrors SPlisHSPlasH addForce in
 // TimeStepDFSPH::computePressureAccel with applyBoundaryForces=true).
-inline void computePressureAccelerationForParticle(
+void computePressureAccelerationForParticle(
     const FluidModelView &fluid, const Real *pressure, Real *accel,
     bool accumulate_forces, int64_t particle, int thread_index,
     Real *velocities_out, Real velocity_step) {
@@ -199,6 +122,15 @@ inline void computePressureAccelerationForParticle(
   }
 }
 
+void computeProjectionAccelerationForParticle(const FluidModelView &fluid,
+                                              const Real *pressure,
+                                              Real *pressure_acceleration,
+                                              std::int64_t particle) {
+  computePressureAccelerationForParticle(
+      fluid, pressure, pressure_acceleration, false, particle, 0, nullptr,
+      Real{0});
+}
+
 void computePressureAcceleration(const FluidModelView &fluid,
                                  const Real *pressure, Real *accel,
                                  bool apply_boundary_forces = false,
@@ -221,7 +153,7 @@ void computePressureAcceleration(const FluidModelView &fluid,
   }
 }
 
-void computePressureAccelerationSerial(const FluidModelView &fluid,
+void computePressureAccelerationReplay(const FluidModelView &fluid,
                                        const Real *pressure, Real *acceleration,
                                        bool apply_boundary_forces = false,
                                        Real *velocities = nullptr,
@@ -297,7 +229,7 @@ void computeDensityChange(const FluidModelView &fluid, const Real *velocities,
   }
 }
 
-void computeDensityChangeSerial(const FluidModelView &fluid,
+void computeDensityChangeReplay(const FluidModelView &fluid,
                                 const Real *velocities, Real *density_change) {
   for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
     density_change[particle] =
@@ -306,8 +238,7 @@ void computeDensityChangeSerial(const FluidModelView &fluid,
 }
 
 Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
-                             const Real *body_linear_accel,
-                             const Real *body_angular_accel, int64_t i) {
+                             int64_t i) {
   Real value = Real{0};
   if (fluid.active[i]) {
     const int64_t row_begin = fluid.neighborhood.fluid_neighbor_offsets[i];
@@ -341,38 +272,11 @@ Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
           fluid.boundary_volumes[j] * grad[1],
           fluid.boundary_volumes[j] * grad[2],
       };
-      Real boundary_accel[3] = {0, 0, 0};
-      if (body_linear_accel != nullptr && body_angular_accel != nullptr) {
-        const Real *xj = fluid.boundary_positions + 3 * j;
-        const Real *center = fluid.body_position + 3 * body;
-        const Real r[3] = {xj[0] - center[0], xj[1] - center[1],
-                           xj[2] - center[2]};
-        Real angular_point[3];
-        crossProduct(body_angular_accel + 3 * body, r, angular_point);
-        for (int c = 0; c < 3; ++c) {
-          boundary_accel[c] =
-              body_linear_accel[3 * body + c] + angular_point[c];
-        }
-      }
-      value += (accel[3 * i + 0] - boundary_accel[0]) * vg[0] +
-               (accel[3 * i + 1] - boundary_accel[1]) * vg[1] +
-               (accel[3 * i + 2] - boundary_accel[2]) * vg[2];
+      value += accel[3 * i + 0] * vg[0] + accel[3 * i + 1] * vg[1] +
+               accel[3 * i + 2] * vg[2];
     }
   }
   return value;
-}
-
-bool prepareProjectionIteration(const FluidModelView &fluid,
-                                const SimulationDataDFSPHView &data,
-                                const Real *pressure,
-                                Real *pressure_acceleration) {
-  const bool dynamic_boundary = hasDynamicBoundary(fluid);
-  if (dynamic_boundary)
-    clearBoundaryForces(fluid);
-  computePressureAcceleration(fluid, pressure, pressure_acceleration,
-                              /*apply_boundary_forces=*/dynamic_boundary);
-  computeTrialBoundaryAcceleration(fluid, data, dynamic_boundary);
-  return dynamic_boundary;
 }
 
 void finishProjectionSolve(const FluidModelView &fluid,
@@ -398,26 +302,21 @@ void finishProjectionSolve(const FluidModelView &fluid,
   }
 }
 
-bool prepareProjectionIterationSerial(const FluidModelView &fluid,
-                                      const SimulationDataDFSPHView &data,
-                                      const Real *pressure) {
-  const bool dynamic_boundary = hasDynamicBoundary(fluid);
-  if (dynamic_boundary)
-    clearBoundaryForces(fluid);
-  computePressureAccelerationSerial(fluid, pressure, data.pressure_acceleration,
-                                    dynamic_boundary);
-  computeTrialBoundaryAccelerationSerial(fluid, data, dynamic_boundary);
-  return dynamic_boundary;
+void prepareProjectionIterationReplay(const FluidModelView &fluid,
+                                      const Real *pressure,
+                                      Real *pressure_acceleration) {
+  computePressureAccelerationReplay(fluid, pressure, pressure_acceleration,
+                                    false);
 }
 
-void finishProjectionSolveSerial(const FluidModelView &fluid,
+void finishProjectionSolveReplay(const FluidModelView &fluid,
                                  const SimulationDataDFSPHView &data,
                                  Real time_step_size, Real multiplier_scale,
                                  Real *velocities, Real *pressure) {
   const bool dynamic_boundary = hasDynamicBoundary(fluid);
   if (dynamic_boundary)
     clearBoundaryForces(fluid);
-  computePressureAccelerationSerial(fluid, pressure, data.pressure_acceleration,
+  computePressureAccelerationReplay(fluid, pressure, data.pressure_acceleration,
                                     dynamic_boundary, velocities,
                                     time_step_size);
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {

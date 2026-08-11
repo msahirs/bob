@@ -24,6 +24,13 @@ class ViscosityWeiler2018State final {
 public:
   void resize(std::int64_t particle_count);
   std::int64_t particleCount() const { return particle_count_; }
+  std::int64_t allocatedRealCount() const {
+    return static_cast<std::int64_t>(
+        velocity_difference_.size() + right_hand_side_.size() +
+        solution_.size() + residual_.size() + preconditioned_residual_.size() +
+        search_direction_.size() + matrix_search_direction_.size() +
+        inverse_diagonal_blocks_.size());
+  }
   ViscosityWeiler2018Workspace workspace() {
     return {velocity_difference_.data(),
             right_hand_side_.data(),
@@ -54,7 +61,7 @@ std::int64_t applyViscosityWeiler2018(
     Real time_step_size, Real *accelerations,
     const ViscosityWeiler2018Workspace &workspace);
 
-std::int64_t applyViscosityWeiler2018Serial(
+std::int64_t applyViscosityWeiler2018Replay(
     const FluidModelView &fluid, const SimulationParameters &parameters,
     Real time_step_size, Real *accelerations,
     const ViscosityWeiler2018Workspace &workspace);

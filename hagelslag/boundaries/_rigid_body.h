@@ -7,6 +7,19 @@
 
 namespace hagelslag {
 
+inline void constrainRigidStateToPlane(Real *rotation, Real *velocity,
+                                       Real *angular_velocity) {
+  const Real yaw = std::atan2(rotation[3], rotation[0]);
+  const Real cosine = std::cos(yaw);
+  const Real sine = std::sin(yaw);
+  const Real planar_rotation[9] = {
+      cosine, -sine, Real{0}, sine, cosine, Real{0}, Real{0}, Real{0}, Real{1}};
+  std::copy(planar_rotation, planar_rotation + 9, rotation);
+  velocity[2] = Real{0};
+  angular_velocity[0] = Real{0};
+  angular_velocity[1] = Real{0};
+}
+
 // Computes R I_body^-1 R^T for a row-major local-to-world rotation.
 inline void computeWorldInverseInertia(const Real *rotation,
                                        const Real *local_inverse_inertia,

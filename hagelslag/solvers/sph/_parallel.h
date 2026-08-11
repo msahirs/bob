@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <vector>
 
 #include <omp.h>
 
@@ -30,9 +29,14 @@ inline ParticleRange neighborBalancedParticleRange(
       neighborhood.fluid_neighbor_offsets == nullptr) {
     return {0, particle_count};
   }
-  const auto *offsets = neighborhood.fluid_neighbor_offsets;
+  const auto *fluid_offsets = neighborhood.fluid_neighbor_offsets;
+  const auto *boundary_offsets = neighborhood.boundary_neighbor_offsets;
+  const auto edge_work = [&](std::int64_t particle) {
+    return fluid_offsets[particle] +
+           (boundary_offsets != nullptr ? boundary_offsets[particle] : 0);
+  };
   const std::int64_t total_work =
-      offsets[particle_count] + particle_weight * particle_count;
+      edge_work(particle_count) + particle_weight * particle_count;
   const auto partition = [&](int partition_index) {
     const std::int64_t target =
         (total_work * partition_index + thread_count - 1) / thread_count;
@@ -40,7 +44,7 @@ inline ParticleRange neighborBalancedParticleRange(
     std::int64_t last = particle_count;
     while (first < last) {
       const std::int64_t middle = first + (last - first) / 2;
-      const std::int64_t work = offsets[middle] + particle_weight * middle;
+      const std::int64_t work = edge_work(middle) + particle_weight * middle;
       if (work < target)
         first = middle + 1;
       else
@@ -52,7 +56,8 @@ inline ParticleRange neighborBalancedParticleRange(
 }
 
 inline void parallelExclusiveScan(const std::int64_t *counts,
-                                  std::int64_t count, std::int64_t *offsets) {
+                                  std::int64_t count, std::int64_t *offsets,
+                                  std::int64_t *block_offsets) {
   if (count == 0) {
     offsets[0] = 0;
     return;
@@ -60,7 +65,6 @@ inline void parallelExclusiveScan(const std::int64_t *counts,
   const int thread_count = static_cast<int>(
       std::min<std::int64_t>(std::max(1, omp_get_max_threads()), count));
   const std::int64_t block_size = (count + thread_count - 1) / thread_count;
-  std::vector<std::int64_t> block_offsets(thread_count, 0);
 #pragma omp parallel num_threads(thread_count)
   {
     const int block = omp_get_thread_num();
@@ -85,8 +89,9 @@ inline void parallelExclusiveScan(const std::int64_t *counts,
 #pragma omp barrier
     std::int64_t offset = block_offsets[block];
     for (std::int64_t i = begin; i < end; ++i) {
+      const std::int64_t current_count = counts[i];
       offsets[i] = offset;
-      offset += counts[i];
+      offset += current_count;
     }
   }
 }

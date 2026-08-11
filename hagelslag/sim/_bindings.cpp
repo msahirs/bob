@@ -198,6 +198,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &SimulationParameters::maximum_viscosity_iterations)
       .def_rw("maximum_viscosity_error",
               &SimulationParameters::maximum_viscosity_error)
+      .def_rw("weiler_tangential_distance_factor",
+              &SimulationParameters::weiler_tangential_distance_factor)
       .def_rw("maximum_boundary_contact_iterations",
               &SimulationParameters::maximum_boundary_contact_iterations)
       .def_prop_rw(

@@ -9,6 +9,17 @@
 
 namespace hagelslag {
 
+struct AkinciBoundaryKinematicsView {
+  const Real *local_sample_positions;
+  const std::int32_t *sample_body_indices;
+  const Real *body_positions;
+  const Real *body_rotations;
+  const Real *body_velocities;
+  const Real *body_angular_velocities;
+  std::int64_t sample_count;
+  std::int64_t body_count;
+};
+
 void computeAkinciBoundaryVolumes(const Real *positions,
                                   std::int64_t particle_count,
                                   Real support_radius, bool simulation_2d,
@@ -42,14 +53,22 @@ public:
   const Real *bodyMaximumDistances() const override {
     return body_maximum_distances_.data();
   }
+  Real maximumPointVelocitySquared() const override;
+  AkinciBoundaryKinematicsView kinematicsView() const {
+    return {local_positions_.data(),
+            particle_body_indices_.data(),
+            body_positions_.data(),
+            body_rotations_.data(),
+            body_velocities_.data(),
+            body_angular_velocities_.data(),
+            particle_count_,
+            body_count_};
+  }
 
-  void consumeDivergenceReaction(Real time_step_size) override;
-  void beginNonPressureForces() override;
-  void consumeNonPressureReactionAndGravity(Real time_step_size,
-                                            const Real *gravity) override;
-  void updateContactPointVelocities() override;
-  void consumePressureReaction(Real time_step_size) override;
-  void integrateRigidBodies(Real time_step_size, Real contact_tolerance,
+  void beginFluidStep() override;
+  void accumulateFluidReaction() override;
+  void integrateRigidBodies(Real time_step_size, const Real *gravity,
+                            Real contact_tolerance,
                             int maximum_contact_iterations,
                             Real *diagnostics) override;
 
@@ -57,11 +76,13 @@ private:
   void updateBoundaryParticles();
   void updateWorldInverseInertia();
   void clearReactionForces();
-  void applyReactionForces(Real time_step_size, const Real *gravity);
+  void applyAccumulatedReactionForces(Real time_step_size,
+                                      const Real *gravity);
 
   std::int64_t body_count_ = 0;
   std::int64_t particle_count_ = 0;
   bool has_dynamic_body_ = false;
+  bool simulation_2d_ = false;
   std::vector<Real> local_positions_;
   std::vector<Real> positions_;
   std::vector<Real> velocities_;
@@ -80,6 +101,8 @@ private:
   std::int64_t force_slot_size_ = 3;
   std::vector<Real> reaction_forces_;
   std::vector<Real> reaction_torques_;
+  std::vector<Real> accumulated_forces_;
+  std::vector<Real> accumulated_torques_;
 
   std::vector<Real> box_min_, box_max_, domain_min_, domain_max_, cell_size_;
   std::vector<Real> inverse_cell_size_, signed_distance_;

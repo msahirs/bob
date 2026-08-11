@@ -34,7 +34,7 @@ struct FluidModelView {
   Real density0 = 1000.0f;
   Real support_radius = 0.0f;
   bool sim2d = false;
-  KernelMethod kernel_method = KernelMethod::Cubic;
+  KernelMethod kernel_method = KernelMethod::PrecomputedCubic;
 
   NeighborhoodData neighborhood;
 
@@ -86,7 +86,8 @@ public:
         densities_(static_cast<std::size_t>(particle_count), rest_density),
         volumes_(volumes, volumes + particle_count),
         active_(std::make_unique<bool[]>(particle_count)),
-        particle_count_(particle_count), rest_density_(rest_density) {
+        particle_count_(particle_count), active_particle_count_(particle_count),
+        rest_density_(rest_density) {
     std::fill(active_.get(), active_.get() + particle_count_, true);
   }
 
@@ -96,6 +97,7 @@ public:
         densities_(volumes.size(), rest_density), volumes_(std::move(volumes)),
         active_(std::make_unique<bool[]>(volumes_.size())),
         particle_count_(static_cast<std::int64_t>(volumes_.size())),
+        active_particle_count_(particle_count_),
         rest_density_(rest_density) {
     if (positions_.size() != 3 * volumes_.size() ||
         velocities_.size() != positions_.size()) {
@@ -106,6 +108,13 @@ public:
   }
 
   std::int64_t particleCount() const { return particle_count_; }
+  std::int64_t activeParticleCount() const { return active_particle_count_; }
+  void setActiveParticleCount(std::int64_t active_particle_count) {
+    active_particle_count_ = active_particle_count;
+    std::fill(active_.get(), active_.get() + active_particle_count_, true);
+    std::fill(active_.get() + active_particle_count_,
+              active_.get() + particle_count_, false);
+  }
   Real restDensity() const { return rest_density_; }
 
   Real *positions() { return positions_.data(); }
@@ -126,6 +135,7 @@ private:
   std::vector<Real> volumes_;
   std::unique_ptr<bool[]> active_;
   std::int64_t particle_count_;
+  std::int64_t active_particle_count_;
   Real rest_density_;
 };
 

@@ -13,8 +13,6 @@ struct SimulationDataDFSPHView {
   const Real *pressure_rho2_v = nullptr;
   Real *predicted_density = nullptr;
   Real *pressure_acceleration = nullptr;
-  Real *body_linear_acceleration = nullptr;
-  Real *body_angular_acceleration = nullptr;
 };
 
 class SimulationDataDFSPH final {
@@ -34,15 +32,7 @@ public:
     return {factors_.data(),
             pressure_multipliers_.data(),
             divergence_multipliers_.data(),
-            predicted_density_.data(),
-            pressure_acceleration_.data(),
-            body_linear_acceleration_.data(),
-            body_angular_acceleration_.data()};
-  }
-
-  void resizeBoundaryWorkspace(std::int64_t body_count) {
-    body_linear_acceleration_.resize(3 * body_count);
-    body_angular_acceleration_.resize(3 * body_count);
+            predicted_density_.data(), pressure_acceleration_.data()};
   }
 
   std::vector<Real> &factors() { return factors_; }
@@ -78,8 +68,6 @@ private:
   std::vector<Real> predicted_density_;
   std::vector<Real> pressure_acceleration_;
   std::vector<Real> physical_pressure_;
-  std::vector<Real> body_linear_acceleration_;
-  std::vector<Real> body_angular_acceleration_;
   std::vector<Real> diagnostics_;
 };
 

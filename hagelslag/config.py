@@ -116,20 +116,8 @@ class DamBreakConfig:
     # Mirrors SPlisHSPlasH Simulation::setSim2D. Storage remains [N, 3], but
     # the numerical model evolves the x/y plane and keeps z at zero.
     sim2d: bool = False
-    # Deliberately NOT SPlisHSPlasH's m_stepsPerZSort = 500 (Simulation.cpp:84).
-    # Measured at 216k particles, 400 steps, median over every step (noise floor
-    # ~2% on TOTAL, established by repeat runs):
-    #     z-sort never :  search 56.6   bndry 24.0   TOTAL 217.2 ms
-    #     z-sort / 100 :  search 51.6   bndry 47.5   TOTAL 239.2 ms
-    # Z-ordering does speed the neighbour gather up ~10%, but it roughly doubles
-    # the Bender2019 boundary phase and loses ~9% overall.  The volume map is
-    # indexed lexicographically (cell = mi.x + res.x*(mi.y + res.y*mi.z)), so the
-    # particles' original creation order -- a lexicographic lattice -- is already
-    # near-optimal for it, and Morton order scrambles exactly that.
-    # Caveat: measured from a freshly-ordered lattice, which favours not sorting.
-    # Sorting should become more attractive once a long run has mixed particles;
-    # re-measure over a full run before raising this.
-    steps_per_z_sort: int = 1000
+    # SPlisHSPlasH Simulation::m_stepsPerZSort default.
+    steps_per_z_sort: int = 500
     support_radius: float | None = None
     density0: float = 1000.0
     dt: float = 0.0015
@@ -141,12 +129,13 @@ class DamBreakConfig:
     # applied via SPlisHSPlasH's tangential 4-sample volume-map formulation
     # (Viscosity_Standard), which resists sliding along the wall. Set equal to the
     # fluid viscosity for approximate no-slip.
-    viscosity: float = 1.0e-3
-    boundary_viscosity: float = 1.0e-3
+    viscosity: float = 1.0e-2
+    boundary_viscosity: float = 0.0
     viscosity_method: str = "standard"
-    kernel_method: str = "cubic"
+    kernel_method: str = "precomputed_cubic"
     max_viscosity_iterations: int = 50
     max_viscosity_error: float = 0.01
+    weiler_tangential_distance_factor: float = 0.5
     max_pressure_iterations: int = 100
     max_divergence_iterations: int = 100
     min_pressure_iterations: int = 2
@@ -202,6 +191,8 @@ class DamBreakConfig:
             raise ValueError("max_viscosity_iterations must be > 0")
         if self.max_viscosity_error <= 0.0:
             raise ValueError("max_viscosity_error must be > 0")
+        if self.weiler_tangential_distance_factor <= 0.0:
+            raise ValueError("weiler_tangential_distance_factor must be > 0")
         if self.bender_constraint_tolerance <= 0.0:
             raise ValueError("bender_constraint_tolerance must be > 0")
         if self.bender_constraint_max_iterations <= 0:

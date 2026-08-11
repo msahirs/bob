@@ -29,17 +29,15 @@ public:
   virtual const Real *bodyAngularVelocities() const = 0;
   virtual const bool *dynamicBodies() const = 0;
   virtual const Real *bodyMaximumDistances() const = 0;
+  virtual Real maximumPointVelocitySquared() const = 0;
 
   // Dynamic-boundary stages are part of the shared simulation contract. A
   // static boundary has no reaction or pose state, so these operations are
   // intentionally empty there.
-  virtual void consumeDivergenceReaction(Real /*time_step_size*/) {}
-  virtual void beginNonPressureForces() {}
-  virtual void consumeNonPressureReactionAndGravity(Real /*time_step_size*/,
-                                                    const Real * /*gravity*/) {}
-  virtual void updateContactPointVelocities() {}
-  virtual void consumePressureReaction(Real /*time_step_size*/) {}
+  virtual void beginFluidStep() {}
+  virtual void accumulateFluidReaction() {}
   virtual void integrateRigidBodies(Real /*time_step_size*/,
+                                    const Real * /*gravity*/,
                                     Real /*contact_tolerance*/,
                                     int /*maximum_contact_iterations*/,
                                     Real * /*diagnostics*/) {}

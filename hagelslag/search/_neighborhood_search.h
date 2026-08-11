@@ -26,9 +26,11 @@ public:
   NeighborhoodSearch(const NeighborhoodSearch &) = delete;
   NeighborhoodSearch &operator=(const NeighborhoodSearch &) = delete;
 
+  // Searches exactly the solver-owned active prefix. The current single-fluid
+  // API owns an all-active model; neighborhood search does not independently
+  // infer a shorter prefix from per-particle flags.
   NeighborhoodSearchStatistics findNeighbors(
-      const Real *positions, const bool *active, std::int64_t capacity,
-      std::int64_t requested_active_particle_count,
+      const Real *positions, std::int64_t active_particle_count,
       const Real *boundary_positions, std::int64_t boundary_particle_count,
       bool search_boundary_particles);
 
@@ -39,8 +41,7 @@ public:
   bool sort(std::int64_t active_particle_count, std::int64_t step_index,
             std::int64_t sort_interval, Real *positions,
             std::span<Real *const> scalar_fields,
-            std::span<Real *const> vector_fields,
-            std::span<bool *const> boolean_fields);
+            std::span<Real *const> vector_fields);
 
 private:
   class Implementation;

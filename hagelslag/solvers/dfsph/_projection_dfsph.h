@@ -7,25 +7,23 @@ namespace hagelslag::dfsph_detail {
 
 void computeDensityChange(const FluidModelView &fluid, const Real *velocities,
                           Real *density_change);
-void computeDensityChangeSerial(const FluidModelView &fluid,
+void computeDensityChangeReplay(const FluidModelView &fluid,
                                 const Real *velocities, Real *density_change);
 Real computePressureOperator(const FluidModelView &fluid,
                              const Real *acceleration,
-                             const Real *body_linear_acceleration,
-                             const Real *body_angular_acceleration,
                              std::int64_t particle);
-bool prepareProjectionIteration(const FluidModelView &fluid,
-                                const SimulationDataDFSPHView &simulation_data,
-                                const Real *pressure,
-                                Real *pressure_acceleration);
-bool prepareProjectionIterationSerial(
-    const FluidModelView &fluid, const SimulationDataDFSPHView &simulation_data,
-    const Real *pressure);
+void computeProjectionAccelerationForParticle(const FluidModelView &fluid,
+                                              const Real *pressure,
+                                              Real *pressure_acceleration,
+                                              std::int64_t particle);
+void prepareProjectionIterationReplay(const FluidModelView &fluid,
+                                      const Real *pressure,
+                                      Real *pressure_acceleration);
 void finishProjectionSolve(const FluidModelView &fluid,
                            const SimulationDataDFSPHView &simulation_data,
                            Real time_step_size, Real multiplier_scale,
                            Real *velocities, Real *pressure);
-void finishProjectionSolveSerial(const FluidModelView &fluid,
+void finishProjectionSolveReplay(const FluidModelView &fluid,
                                  const SimulationDataDFSPHView &simulation_data,
                                  Real time_step_size, Real multiplier_scale,
                                  Real *velocities, Real *pressure);

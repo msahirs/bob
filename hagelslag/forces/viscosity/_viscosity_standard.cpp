@@ -20,7 +20,7 @@ struct ParallelParticleLoop {
   }
 };
 
-struct SerialParticleLoop {
+struct DifferentiableParticleLoop {
   template <typename Operation>
   void gather(const FluidModelView &fluid, const Operation &operation) const {
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
@@ -78,6 +78,7 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
         fluid.neighborhood.fluid_volume_gradient + 3 * row_begin;
     const unsigned int *ids =
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
+#pragma omp simd reduction(+ : ax, ay, az)
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       Real dx[3];
@@ -265,11 +266,11 @@ void applyViscosityStandard(const FluidModelView &fluid,
                              ParallelParticleLoop{});
 }
 
-void applyViscosityStandardSerial(const FluidModelView &fluid,
+void applyViscosityStandardReplay(const FluidModelView &fluid,
                                   const SimulationParameters &parameters,
                                   Real *acceleration) {
   applyStandardViscosityWith(fluid, parameters, acceleration,
-                             SerialParticleLoop{});
+                             DifferentiableParticleLoop{});
 }
 
 } // namespace hagelslag

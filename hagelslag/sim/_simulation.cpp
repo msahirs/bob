@@ -13,10 +13,8 @@ Simulation::Simulation(const Real *positions, const Real *velocities,
                    parameters.rest_density),
       neighborhood_search_(parameters.support_radius), parameters_(parameters),
       boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
-      time_step_size_(initial_time_step_size) {
-  bender2017_viscosity_state_.resize(particle_count);
-  weiler2018_viscosity_state_.resize(particle_count);
-}
+      time_step_size_(initial_time_step_size),
+      viscosity_state_(parameters.viscosity_method, particle_count) {}
 
 Simulation::Simulation(std::vector<Real> positions,
                        std::vector<Real> velocities, std::vector<Real> volumes,
@@ -27,10 +25,9 @@ Simulation::Simulation(std::vector<Real> positions,
                    std::move(volumes), parameters.rest_density),
       neighborhood_search_(parameters.support_radius), parameters_(parameters),
       boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
-      time_step_size_(initial_time_step_size) {
-  bender2017_viscosity_state_.resize(fluid_model_.particleCount());
-  weiler2018_viscosity_state_.resize(fluid_model_.particleCount());
-}
+      time_step_size_(initial_time_step_size),
+      viscosity_state_(parameters.viscosity_method,
+                       fluid_model_.particleCount()) {}
 
 void Simulation::setTimeStep(std::unique_ptr<TimeStep> time_step) {
   time_step_ = std::move(time_step);
@@ -56,7 +53,7 @@ FluidModelView Simulation::fluidModelView() const {
   view.volumes = fluid_model_.volumes();
   view.active = fluid_model_.active();
   view.capacity = fluid_model_.particleCount();
-  view.active_count = fluid_model_.particleCount();
+  view.active_count = fluid_model_.activeParticleCount();
   view.density0 = parameters_.rest_density;
   view.support_radius = parameters_.support_radius;
   view.sim2d = simulation_2d_;

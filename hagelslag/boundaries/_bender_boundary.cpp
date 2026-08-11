@@ -388,21 +388,20 @@ void computeBenderBoundaryStateBatched(
     velocities_out[3 * i + 1] = velocities[3 * i + 1];
     velocities_out[3 * i + 2] = velocities[3 * i + 2];
   }
-  // One flat parallel-for over every (body, particle) row keeps all bodies on
-  // the same thread pool in a single dispatch. Row (b, i) lands at slot b*N +
-  // i, matching the body-major [B*N, .] layout the fluid kernels index.
-  const int64_t total = body_count * n;
 #pragma omp parallel for reduction(+ : active_boundary_count, tunneled_count)  \
     schedule(static)
-  for (int64_t row = 0; row < total; ++row) {
-    const int64_t b = row / n;
-    const int64_t i = row - b * n;
-    const int64_t slot = b * capacity + i;
-    const Real *xi = positions + 3 * i;
-    DefaultBoundarySlot(xi, boundary_positions + 3 * slot,
-                        boundary_volumes + slot,
-                        boundary_velocities + 3 * slot);
-    if (active[i]) {
+  for (int64_t i = 0; i < n; ++i) {
+    // A fluid particle owns its output row. Boundary bodies are deliberately
+    // visited in scene order, matching SPlisHSPlasH and making recovery from
+    // overlapping solids deterministic without concurrent writes.
+    for (int64_t b = 0; b < body_count; ++b) {
+      const int64_t slot = b * capacity + i;
+      const Real *xi = positions_out + 3 * i;
+      DefaultBoundarySlot(xi, boundary_positions + 3 * slot,
+                          boundary_volumes + slot,
+                          boundary_velocities + 3 * slot);
+      if (!active[i])
+        continue;
       const BenderBoundaryView view = ViewForBody(batch, b);
       ProcessBoundaryParticle(
           view, xi, boundary_positions + 3 * slot, boundary_volumes + slot,
@@ -437,32 +436,28 @@ void computeBenderBoundaryStateBatched(
   diagnostics[23] = static_cast<Real>(tunneled_count);
 }
 
-void computeBenderBoundaryStateBatchedSerial(
-    const Real *positions, const Real *velocities, const bool *active,
-    int64_t capacity, int64_t active_count,
-    const BenderBoundaryBatchView &batch, Real *boundary_positions,
-    Real *boundary_volumes, Real *boundary_velocities, Real *diagnostics) {
+void computeBenderBoundaryStateBatchedReplay(
+    Real *positions, Real *velocities, const bool *active, int64_t capacity,
+    int64_t active_count, const BenderBoundaryBatchView &batch,
+    Real *boundary_positions, Real *boundary_volumes,
+    Real *boundary_velocities, Real *diagnostics) {
   const int64_t particle_count = std::min(capacity, active_count);
   int64_t active_boundary_count = 0;
   int64_t tunneled_count = 0;
-  for (int64_t body = 0; body < batch.body_count; ++body) {
-    const BenderBoundaryView boundary = ViewForBody(batch, body);
-    for (int64_t particle = 0; particle < capacity; ++particle) {
+  for (int64_t particle = 0; particle < capacity; ++particle) {
+    for (int64_t body = 0; body < batch.body_count; ++body) {
       const int64_t slot = body * capacity + particle;
       const Real *position = positions + 3 * particle;
       DefaultBoundarySlot(position, boundary_positions + 3 * slot,
                           boundary_volumes + slot,
                           boundary_velocities + 3 * slot);
       if (particle < particle_count && active[particle]) {
-        Real corrected_position[3] = {position[0], position[1], position[2]};
-        Real corrected_velocity[3] = {velocities[3 * particle],
-                                      velocities[3 * particle + 1],
-                                      velocities[3 * particle + 2]};
+        const BenderBoundaryView boundary = ViewForBody(batch, body);
         ProcessBoundaryParticle(
             boundary, position, boundary_positions + 3 * slot,
             boundary_volumes + slot, boundary_velocities + 3 * slot,
-            corrected_position, corrected_velocity, active_boundary_count,
-            tunneled_count);
+            positions + 3 * particle, velocities + 3 * particle,
+            active_boundary_count, tunneled_count);
       }
     }
   }

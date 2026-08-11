@@ -15,7 +15,7 @@ void applyViscosityStandard(const FluidModelView &fluid,
                             const SimulationParameters &parameters,
                             Real *acceleration);
 
-void applyViscosityStandardSerial(const FluidModelView &fluid,
+void applyViscosityStandardReplay(const FluidModelView &fluid,
                                   const SimulationParameters &parameters,
                                   Real *acceleration);
 

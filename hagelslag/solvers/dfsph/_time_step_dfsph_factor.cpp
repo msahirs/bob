@@ -17,6 +17,7 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
       fluid.neighborhood.fluid_neighbor_offsets[particle];
   const std::int64_t end =
       fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
+#pragma omp simd reduction(+ : denominator, gradient_sum[:3])
   for (std::int64_t edge = begin; edge < end; ++edge) {
     const Real *volume_gradient =
         fluid.neighborhood.fluid_volume_gradient + 3 * edge;
@@ -59,7 +60,7 @@ void computeDFSPHFactor(const FluidModelView &fluid, Real *factors) {
   }
 }
 
-void computeDFSPHFactorSerial(const FluidModelView &fluid, Real *factors) {
+void computeDFSPHFactorReplay(const FluidModelView &fluid, Real *factors) {
   for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
     computeDFSPHFactorForParticle(fluid, particle, factors);
   }

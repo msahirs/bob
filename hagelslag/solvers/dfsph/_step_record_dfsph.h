@@ -10,7 +10,6 @@
 namespace hagelslag {
 
 class BoundaryModel;
-class ViscosityWeiler2018State;
 
 class DFSPHStepRecord final : public StepRecord {
 public:
@@ -19,9 +18,10 @@ public:
                   Real time_step_size);
   ~DFSPHStepRecord() override;
 
+  void captureInitialState(const FluidModelView &fluid);
   void capture(const FluidModelView &fluid, const BoundaryModel &boundary_model,
                const SimulationDataDFSPH &simulation_data,
-               const ViscosityWeiler2018State &weiler2018_state);
+               const Real *previous_weiler_velocity_difference);
   void complete(std::int64_t divergence_iterations,
                 std::int64_t pressure_iterations);
 

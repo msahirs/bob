@@ -20,13 +20,13 @@ public:
   CompactNSearch::NeighborhoodSearch search;
   bool initialized = false;
   std::vector<Real> fluid_volume_gradient;
-  std::vector<std::int64_t> fluid_neighbor_counts;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
-  std::vector<std::int64_t> boundary_neighbor_counts;
   std::vector<unsigned int> boundary_neighbor_indices;
+  std::vector<std::int64_t> scan_block_offsets;
   bool neighborhood_ready = false;
+  std::int64_t last_sort_step = -1;
 };
 
 NeighborhoodSearch::NeighborhoodSearch(Real support_radius)
@@ -39,19 +39,9 @@ NeighborhoodSearch &
 NeighborhoodSearch::operator=(NeighborhoodSearch &&) noexcept = default;
 
 NeighborhoodSearchStatistics NeighborhoodSearch::findNeighbors(
-    const Real *positions, const bool *active, std::int64_t capacity,
-    std::int64_t requested_active_particle_count,
+    const Real *positions, std::int64_t active_particle_count,
     const Real *boundary_positions, std::int64_t boundary_particle_count,
     bool search_boundary_particles) {
-  const std::int64_t requested_count =
-      std::min(capacity, requested_active_particle_count);
-  std::int64_t last_active_particle = -1;
-#pragma omp parallel for reduction(max : last_active_particle) schedule(static)
-  for (std::int64_t i = 0; i < requested_count; ++i) {
-    if (active[i])
-      last_active_particle = i;
-  }
-  const std::int64_t active_particle_count = last_active_particle + 1;
   const std::int64_t searched_boundary_count =
       search_boundary_particles ? boundary_particle_count : 0;
 
@@ -88,20 +78,28 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::int64_t active_particle_count) {
   Implementation &state = *implementation_;
   const auto &fluid_particles = state.search.point_set(0);
-  state.fluid_neighbor_counts.resize(
-      static_cast<std::size_t>(active_particle_count));
+  const int scan_block_count = static_cast<int>(std::min<std::int64_t>(
+      std::max(1, omp_get_max_threads()),
+      std::max<std::int64_t>(active_particle_count, 1)));
+  state.scan_block_offsets.resize(static_cast<std::size_t>(scan_block_count));
+  state.fluid_neighbor_offsets.resize(
+      static_cast<std::size_t>(active_particle_count + 1));
 #pragma omp parallel for schedule(static)
   for (std::int64_t particle = 0; particle < active_particle_count;
        ++particle) {
-    state.fluid_neighbor_counts[particle] = static_cast<std::int64_t>(
+    state.fluid_neighbor_offsets[particle] = static_cast<std::int64_t>(
         fluid_particles.neighbor_list(0, static_cast<unsigned int>(particle))
             .size());
   }
-  state.fluid_neighbor_offsets.resize(
-      static_cast<std::size_t>(active_particle_count + 1));
-  parallelExclusiveScan(state.fluid_neighbor_counts.data(),
+  // CompactNSearch's per-particle vectors are retained for the next search so
+  // their allocations can be reused. The contiguous copy is intentional: it
+  // is the vector-friendly solver representation and the stable topology
+  // captured by differentiable step records. Counts, however, need no second
+  // N-sized buffer; the offsets array is scanned in place.
+  parallelExclusiveScan(state.fluid_neighbor_offsets.data(),
                         active_particle_count,
-                        state.fluid_neighbor_offsets.data());
+                        state.fluid_neighbor_offsets.data(),
+                        state.scan_block_offsets.data());
   const std::int64_t fluid_neighbor_count =
       state.fluid_neighbor_offsets[active_particle_count];
   state.fluid_volume_gradient.resize(
@@ -121,18 +119,17 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
   state.boundary_neighbor_offsets.resize(
       static_cast<std::size_t>(active_particle_count + 1));
   if (state.boundary_particle_count > 0) {
-    state.boundary_neighbor_counts.resize(
-        static_cast<std::size_t>(active_particle_count));
 #pragma omp parallel for schedule(static)
     for (std::int64_t i = 0; i < active_particle_count; ++i) {
-      state.boundary_neighbor_counts[static_cast<std::size_t>(i)] =
+      state.boundary_neighbor_offsets[static_cast<std::size_t>(i)] =
           static_cast<std::int64_t>(
           fluid_particles.neighbor_list(1, static_cast<unsigned int>(i))
               .size());
     }
-    parallelExclusiveScan(state.boundary_neighbor_counts.data(),
+    parallelExclusiveScan(state.boundary_neighbor_offsets.data(),
                           active_particle_count,
-                          state.boundary_neighbor_offsets.data());
+                          state.boundary_neighbor_offsets.data(),
+                          state.scan_block_offsets.data());
   } else {
     std::fill(state.boundary_neighbor_offsets.begin(),
               state.boundary_neighbor_offsets.end(), std::int64_t{0});
@@ -169,13 +166,12 @@ bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
                               std::int64_t step_index,
                               std::int64_t sort_interval, Real *positions,
                               std::span<Real *const> scalar_fields,
-                              std::span<Real *const> vector_fields,
-                              std::span<bool *const> boolean_fields) {
-  if (sort_interval <= 0 || ((step_index + 1) % sort_interval) != 0 ||
-      active_particle_count <= 1) {
+                              std::span<Real *const> vector_fields) {
+  Implementation &state = *implementation_;
+  if (sort_interval <= 0 || (step_index % sort_interval) != 0 ||
+      step_index == state.last_sort_step || active_particle_count <= 1) {
     return false;
   }
-  Implementation &state = *implementation_;
   if (!state.initialized) {
     state.search.add_point_set(positions,
                                static_cast<std::size_t>(active_particle_count),
@@ -192,11 +188,10 @@ bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
     fluid_particles.sort_field(field);
   for (Real *field : vector_fields)
     fluid_particles.sort_field(reinterpret_cast<Vector3r *>(field));
-  for (bool *field : boolean_fields)
-    fluid_particles.sort_field(field);
   state.search = CompactNSearch::NeighborhoodSearch(state.support_radius);
   state.initialized = false;
   state.neighborhood_ready = false;
+  state.last_sort_step = step_index;
   return true;
 }
 
