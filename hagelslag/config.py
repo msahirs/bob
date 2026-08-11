@@ -132,6 +132,9 @@ class DamBreakConfig:
     viscosity: float = 1.0e-2
     boundary_viscosity: float = 0.0
     viscosity_method: str = "standard"
+    vorticity_method: str = "none"
+    vorticity_refinement_coefficient: float = 1.0
+    vorticity_kinematic_viscosity: float = 0.05
     kernel_method: str = "precomputed_cubic"
     max_viscosity_iterations: int = 50
     max_viscosity_error: float = 0.01
@@ -184,6 +187,13 @@ class DamBreakConfig:
             "weiler2018",
         }:
             raise ValueError(f"Unsupported viscosity_method: {self.viscosity_method}")
+        self.vorticity_method = self.vorticity_method.lower()
+        if self.vorticity_method not in {"none", "liu2021"}:
+            raise ValueError(f"Unsupported vorticity_method: {self.vorticity_method}")
+        if self.vorticity_refinement_coefficient < 0.0:
+            raise ValueError("vorticity_refinement_coefficient must be >= 0")
+        if self.vorticity_kinematic_viscosity < 0.0:
+            raise ValueError("vorticity_kinematic_viscosity must be >= 0")
         self.kernel_method = self.kernel_method.lower()
         if self.kernel_method not in {"cubic", "precomputed_cubic"}:
             raise ValueError(f"Unsupported kernel_method: {self.kernel_method}")

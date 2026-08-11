@@ -105,6 +105,9 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .value("Standard", ViscosityMethod::Standard)
       .value("Bender2017", ViscosityMethod::Bender2017)
       .value("Weiler2018", ViscosityMethod::Weiler2018);
+  nb::enum_<VorticityMethod>(module, "VorticityMethod")
+      .value("Disabled", VorticityMethod::Disabled)
+      .value("Liu2021", VorticityMethod::Liu2021);
 
   nb::enum_<KernelMethod>(module, "KernelMethod")
       .value("Cubic", KernelMethod::Cubic)
@@ -174,6 +177,13 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &RigidBoundaryBody::local_inverse_inertia)
       .def_rw("maximum_distance", &RigidBoundaryBody::maximum_distance);
 
+  nb::class_<VorticityParameters>(module, "VorticityParameters")
+      .def(nb::init<>())
+      .def_rw("method", &VorticityParameters::method)
+      .def_rw("refinement_coefficient",
+              &VorticityParameters::refinement_coefficient)
+      .def_rw("kinematic_viscosity", &VorticityParameters::kinematic_viscosity);
+
   nb::class_<SimulationParameters>(module, "SimulationParameters")
       .def(nb::init<>())
       .def_rw("support_radius", &SimulationParameters::support_radius)
@@ -191,6 +201,7 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .def_rw("sort_interval", &SimulationParameters::sort_interval)
       .def_rw("viscosity_method", &SimulationParameters::viscosity_method)
       .def_rw("kernel_method", &SimulationParameters::kernel_method)
+      .def_rw("vorticity", &SimulationParameters::vorticity)
       .def_rw("maximum_viscosity_iterations",
               &SimulationParameters::maximum_viscosity_iterations)
       .def_rw("maximum_viscosity_error",

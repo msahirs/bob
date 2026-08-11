@@ -6,6 +6,7 @@
 #include <omp.h>
 
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
+#include "hagelslag/forces/vorticity/_vorticity_state.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
@@ -203,10 +204,15 @@ void initializeAcceleration(const FluidModelView &fluid,
 
 void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
-                              Real time_step_size,
+                              Real time_step_size, Real *velocities,
+                              VorticityState &vorticity_state,
                               ViscosityState &viscosity_state,
                               Real *accelerations, Real *diagnostics) {
   const int64_t n = fluid.active_count;
+  applySelectedVorticity(fluid, parameters.vorticity, time_step_size,
+                         velocities, vorticity_state);
+  FluidModelView refined_fluid = fluid;
+  refined_fluid.velocities = velocities;
   // Reset accelerations: gravity for active particles, zero otherwise (mirrors
   // SPlisHSPlasH clearAccelerations). Selected force modules then accumulate.
 #pragma omp parallel for schedule(static)
@@ -219,8 +225,9 @@ void computeNonPressureForces(const FluidModelView &fluid,
       initializeAcceleration(fluid, parameters, i, accelerations);
     }
   }
-  diagnostics[6] = static_cast<Real>(applySelectedViscosity(
-      fluid, parameters, time_step_size, viscosity_state, accelerations));
+  diagnostics[6] = static_cast<Real>(
+      applySelectedViscosity(refined_fluid, parameters, time_step_size,
+                             viscosity_state, accelerations));
   if (fluid.sim2d) {
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n; ++i)
@@ -230,14 +237,20 @@ void computeNonPressureForces(const FluidModelView &fluid,
 
 void computeNonPressureForcesReplay(const FluidModelView &fluid,
                                     const SimulationParameters &parameters,
-                                    Real time_step_size,
+                                    Real time_step_size, Real *velocities,
+                                    const VorticityStateView &vorticity_state,
                                     const ViscosityStateView &viscosity_state,
                                     Real *accelerations, Real *diagnostics) {
+  applySelectedVorticityReplay(fluid, parameters.vorticity, time_step_size,
+                               velocities, vorticity_state);
+  FluidModelView refined_fluid = fluid;
+  refined_fluid.velocities = velocities;
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
     initializeAcceleration(fluid, parameters, particle, accelerations);
   }
-  diagnostics[6] = static_cast<Real>(applySelectedViscosityReplay(
-      fluid, parameters, time_step_size, viscosity_state, accelerations));
+  diagnostics[6] = static_cast<Real>(
+      applySelectedViscosityReplay(refined_fluid, parameters, time_step_size,
+                                   viscosity_state, accelerations));
   if (fluid.sim2d) {
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       accelerations[3 * particle + 2] = Real{0};

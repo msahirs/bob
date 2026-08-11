@@ -2,13 +2,10 @@
 
 #include <cstdint>
 
-namespace hagelslag {
+#include "hagelslag/forces/vorticity/_vorticity_parameters.h"
+#include "hagelslag/solvers/sph/_real.h"
 
-#ifdef USE_DOUBLE
-using Real = double;
-#else
-using Real = float;
-#endif
+namespace hagelslag {
 
 struct Vector3r {
   Real x;
@@ -44,6 +41,7 @@ struct SimulationParameters {
   std::int64_t sort_interval = 500;
   ViscosityMethod viscosity_method = ViscosityMethod::Standard;
   KernelMethod kernel_method = KernelMethod::PrecomputedCubic;
+  VorticityParameters vorticity;
   std::int64_t maximum_viscosity_iterations = 50;
   Real maximum_viscosity_error = Real{0.01};
   Real weiler_tangential_distance_factor = Real{0.5};

@@ -71,6 +71,7 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/forces/viscosity/_viscosity_standard.cpp
   hagelslag/forces/viscosity/_viscosity_bender2017.cpp
   hagelslag/forces/viscosity/_viscosity_weiler2018.cpp
+  hagelslag/forces/vorticity/_vorticity_state.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_divergence.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_factor.cpp

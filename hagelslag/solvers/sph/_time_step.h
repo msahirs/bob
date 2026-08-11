@@ -13,6 +13,8 @@ class Simulation;
 class StepRecord;
 class ViscosityState;
 class ViscosityStateView;
+class VorticityState;
+class VorticityStateView;
 
 class TimeStep {
 public:
@@ -41,13 +43,15 @@ void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
 
 void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
-                              Real time_step_size,
+                              Real time_step_size, Real *velocities,
+                              VorticityState &vorticity_state,
                               ViscosityState &viscosity_state,
                               Real *accelerations, Real *diagnostics);
 
 void computeNonPressureForcesReplay(const FluidModelView &fluid,
                                     const SimulationParameters &parameters,
-                                    Real time_step_size,
+                                    Real time_step_size, Real *velocities,
+                                    const VorticityStateView &vorticity_state,
                                     const ViscosityStateView &viscosity_state,
                                     Real *accelerations, Real *diagnostics);
 

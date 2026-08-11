@@ -40,7 +40,7 @@ void TimeStepDFSPH::step() {
                             diagnostics[0]);
   if (active_step_record_ != nullptr) {
     active_step_record_->capture(simulation_.fluidModelView(), boundary_model,
-                                 simulation_data_,
+                                 simulation_data_, simulation_.vorticityState(),
                                  simulation_.viscosityState());
   }
   FluidModelView fluid = simulation_.fluidModelView();
@@ -61,6 +61,7 @@ void TimeStepDFSPH::step() {
   fluid = simulation_.fluidModelView();
   const double non_pressure_start = omp_get_wtime();
   computeNonPressureForces(fluid, simulation_parameters, time_step_size,
+                           model.velocities(), simulation_.vorticityState(),
                            simulation_.viscosityState(), model.accelerations(),
                            diagnostics.data());
   diagnostics[15] = static_cast<Real>(omp_get_wtime() - non_pressure_start);
@@ -145,19 +146,16 @@ bool TimeStepDFSPH::sortParticles() {
       model.densities(), model.volumes(),
       simulation_data_.pressureMultipliers().data(),
       simulation_data_.divergenceMultipliers().data()};
-  if (Real *viscosity_history = simulation_.viscosityState().historyValues()) {
-    const std::array<Real *, 2> vector_fields = {model.velocities(),
-                                                 viscosity_history};
-    return neighborhood_search.sort(
-        model.activeParticleCount(), simulation_.stepIndex(),
-        simulation_.parameters().sort_interval, model.positions(),
-        scalar_fields, vector_fields);
-  }
-  const std::array<Real *, 1> vector_fields = {model.velocities()};
+  std::array<Real *, 3> vector_fields = {model.velocities(), nullptr, nullptr};
+  std::size_t vector_field_count = 1;
+  if (Real *vorticity_history = simulation_.vorticityState().historyValues())
+    vector_fields[vector_field_count++] = vorticity_history;
+  if (Real *viscosity_history = simulation_.viscosityState().historyValues())
+    vector_fields[vector_field_count++] = viscosity_history;
   return neighborhood_search.sort(
       model.activeParticleCount(), simulation_.stepIndex(),
       simulation_.parameters().sort_interval, model.positions(), scalar_fields,
-      vector_fields);
+      std::span<Real *const>(vector_fields.data(), vector_field_count));
 }
 
 void TimeStepDFSPH::updateDensityAndFactor() {

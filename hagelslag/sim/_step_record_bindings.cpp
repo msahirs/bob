@@ -71,6 +71,11 @@ void registerStepRecordBindings(nb::module_ &module) {
                      return vectorGradientView(gradients,
                                                gradients.viscosity_history);
                    })
+      .def_prop_ro("vorticity_history",
+                   [](DFSPHGradients &gradients) {
+                     return vectorGradientView(gradients,
+                                               gradients.vorticity_history);
+                   })
       .def_prop_ro("boundary_positions",
                    [](DFSPHGradients &gradients) {
                      return vectorGradientView(gradients,
@@ -143,6 +148,10 @@ void registerStepRecordBindings(nb::module_ &module) {
       .def_ro("time_step_size", &DFSPHGradients::time_step_size)
       .def_ro("weiler_tangential_distance_factor",
               &DFSPHGradients::weiler_tangential_distance_factor)
+      .def_ro("vorticity_refinement_coefficient",
+              &DFSPHGradients::vorticity_refinement_coefficient)
+      .def_ro("vorticity_kinematic_viscosity",
+              &DFSPHGradients::vorticity_kinematic_viscosity)
       .def_prop_ro("gravity", [](const DFSPHGradients &gradients) {
         return nb::make_tuple(gradients.gravity[0], gradients.gravity[1],
                               gradients.gravity[2]);

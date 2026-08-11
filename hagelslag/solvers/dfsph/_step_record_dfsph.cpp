@@ -1,6 +1,7 @@
 #include "hagelslag/solvers/dfsph/_step_record_dfsph.h"
 
 #include <algorithm>
+#include <cstring>
 #include <memory>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_boundary_model.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
+#include "hagelslag/forces/vorticity/_vorticity_state.h"
 #include "hagelslag/solvers/sph/_time_step.h"
 
 extern int enzyme_dup;
@@ -40,6 +42,7 @@ struct DFSPHTransitionContext {
   std::vector<Real> previous_pressure_multipliers;
   std::vector<Real> previous_divergence_multipliers;
   std::vector<Real> previous_viscosity_history;
+  std::vector<Real> previous_vorticity_history;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
@@ -146,6 +149,7 @@ struct DFSPHTransitionState {
   Real *fluid_volume_gradients = nullptr;
   Real *accelerations = nullptr;
   ViscosityStateView viscosity_state;
+  VorticityStateView vorticity_state;
   Real *divergence_velocities = nullptr;
   Real *non_pressure_velocities = nullptr;
   Real *predicted_density = nullptr;
@@ -199,6 +203,8 @@ public:
         accelerations(3 * context.particle_count, Real{0}),
         viscosity_state(context.simulation_parameters.viscosity_method,
                         context.particle_count),
+        vorticity_state(context.simulation_parameters.vorticity.method,
+                        context.particle_count),
         divergence_velocities(3 * context.particle_count, Real{0}),
         non_pressure_velocities(3 * context.particle_count, Real{0}),
         predicted_density(context.particle_count, Real{0}),
@@ -234,6 +240,7 @@ public:
             fluid_volume_gradients.data(),
             accelerations.data(),
             viscosity_state.view(),
+            vorticity_state.view(),
             divergence_velocities.data(),
             non_pressure_velocities.data(),
             predicted_density.data(),
@@ -266,6 +273,7 @@ public:
   std::vector<Real> fluid_volume_gradients;
   std::vector<Real> accelerations;
   ViscosityState viscosity_state;
+  VorticityState vorticity_state;
   std::vector<Real> divergence_velocities;
   std::vector<Real> non_pressure_velocities;
   std::vector<Real> predicted_density;
@@ -476,6 +484,7 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.velocities = state->divergence_velocities;
   computeNonPressureForcesReplay(
       fluid, simulation_parameters, context->time_step_size,
+      state->divergence_velocities, state->vorticity_state,
       state->viscosity_state, state->accelerations, state->diagnostics);
   for (std::int64_t index = 0; index < 3 * particle_count; ++index) {
     state->non_pressure_velocities[index] =
@@ -520,6 +529,12 @@ void resizeShadowField(const std::vector<T> &primal, std::vector<T> &shadow) {
 
 DFSPHTransitionContext makeShadowContext(const DFSPHTransitionContext &primal) {
   DFSPHTransitionContext shadow;
+  std::memset(&shadow.simulation_parameters, 0,
+              sizeof(shadow.simulation_parameters));
+  std::memset(&shadow.divergence_parameters, 0,
+              sizeof(shadow.divergence_parameters));
+  std::memset(&shadow.pressure_parameters, 0,
+              sizeof(shadow.pressure_parameters));
   resizeShadowField(primal.positions, shadow.positions);
   resizeShadowField(primal.velocities, shadow.velocities);
   resizeShadowField(primal.volumes, shadow.volumes);
@@ -616,6 +631,7 @@ void DFSPHStepRecord::captureInitialState(const FluidModelView &fluid) {
 void DFSPHStepRecord::capture(const FluidModelView &fluid,
                               const BoundaryModel &boundary_model,
                               const SimulationDataDFSPH &simulation_data,
+                              const VorticityState &vorticity_state,
                               const ViscosityState &viscosity_state) {
   DFSPHTransitionContext &context = implementation_->context;
   context.boundary_count = fluid.boundary_count;
@@ -634,6 +650,13 @@ void DFSPHStepRecord::capture(const FluidModelView &fluid,
   if (history != nullptr) {
     context.previous_viscosity_history.assign(
         history, history + viscosity_state.historyRealCount());
+  }
+  const Real *vorticity_history = vorticity_state.historyValues();
+  context.previous_vorticity_history.clear();
+  if (vorticity_history != nullptr) {
+    context.previous_vorticity_history.assign(
+        vorticity_history,
+        vorticity_history + vorticity_state.historyRealCount());
   }
 
   const std::int64_t fluid_edge_count =
@@ -780,6 +803,11 @@ DFSPHGradients DFSPHStepRecord::pullback(const Real *position_cotangent,
               context.previous_viscosity_history.end(),
               primal.viscosity_state.historyValues());
   }
+  if (!context.previous_vorticity_history.empty()) {
+    std::copy(context.previous_vorticity_history.begin(),
+              context.previous_vorticity_history.end(),
+              primal.vorticity_state.historyValues());
+  }
   primal.viscosity = context.simulation_parameters.viscosity;
   std::copy_n(context.simulation_parameters.gravity, 3, primal.gravity);
   std::copy_n(position_cotangent, 3 * context.particle_count,
@@ -810,6 +838,13 @@ DFSPHGradients DFSPHStepRecord::pullback(const Real *position_cotangent,
         history_gradient,
         history_gradient + shadow.viscosity_state.historyRealCount());
   }
+  const Real *vorticity_history_gradient =
+      shadow.vorticity_state.historyValues();
+  if (vorticity_history_gradient != nullptr) {
+    gradients.vorticity_history.assign(
+        vorticity_history_gradient,
+        vorticity_history_gradient + shadow.vorticity_state.historyRealCount());
+  }
   gradients.boundary_positions = std::move(shadow_context.boundary_positions);
   gradients.boundary_velocities = std::move(shadow_context.boundary_velocities);
   gradients.boundary_volumes = std::move(shadow_context.boundary_volumes);
@@ -839,6 +874,11 @@ DFSPHGradients DFSPHStepRecord::pullback(const Real *position_cotangent,
   gradients.weiler_tangential_distance_factor =
       shadow_context_view.simulation_parameters
           .weiler_tangential_distance_factor;
+  gradients.vorticity_refinement_coefficient =
+      shadow_context_view.simulation_parameters.vorticity
+          .refinement_coefficient;
+  gradients.vorticity_kinematic_viscosity =
+      shadow_context_view.simulation_parameters.vorticity.kinematic_viscosity;
   std::copy_n(shadow_state.gravity, 3, gradients.gravity);
   return gradients;
 }

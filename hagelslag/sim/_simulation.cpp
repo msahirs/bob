@@ -14,7 +14,8 @@ Simulation::Simulation(const Real *positions, const Real *velocities,
       neighborhood_search_(parameters.support_radius), parameters_(parameters),
       boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
       time_step_size_(initial_time_step_size),
-      viscosity_state_(parameters.viscosity_method, particle_count) {}
+      viscosity_state_(parameters.viscosity_method, particle_count),
+      vorticity_state_(parameters.vorticity.method, particle_count) {}
 
 Simulation::Simulation(std::vector<Real> positions,
                        std::vector<Real> velocities, std::vector<Real> volumes,
@@ -27,6 +28,8 @@ Simulation::Simulation(std::vector<Real> positions,
       boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
       time_step_size_(initial_time_step_size),
       viscosity_state_(parameters.viscosity_method,
+                       fluid_model_.particleCount()),
+      vorticity_state_(parameters.vorticity.method,
                        fluid_model_.particleCount()) {}
 
 void Simulation::setTimeStep(std::unique_ptr<TimeStep> time_step) {

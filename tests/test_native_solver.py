@@ -329,6 +329,68 @@ def test_weiler2018_viscosity_gradient_matches_finite_difference() -> None:
     )
 
 
+def test_liu2021_vorticity_refinement_gradient_matches_finite_difference() -> None:
+    def create_simulation(coefficient: float) -> DFSPH:
+        simulation = DFSPH(
+            DamBreakConfig(
+                domain_max=(0.8, 0.8, 0.8),
+                fluid_min=(0.16, 0.16, 0.16),
+                fluid_max=(0.48, 0.48, 0.48),
+                fluid_counts=(3, 3, 3),
+                particle_diameter=0.08,
+                boundary_method="bender2019",
+                boundary_map_resolution=(8, 8, 8),
+                kernel_method="cubic",
+                vorticity_method="liu2021",
+                vorticity_refinement_coefficient=coefficient,
+                vorticity_kinematic_viscosity=0.05,
+                viscosity_method="none",
+                gravity=(0.0, 0.0, 0.0),
+                dt=2.0e-4,
+                min_pressure_iterations=2,
+                max_pressure_iterations=2,
+                min_divergence_iterations=1,
+                max_divergence_iterations=1,
+                enable_pressure_warmstart=False,
+                enable_divergence_warmstart=False,
+            ),
+            precision="f64",
+        )
+        positions = np.asarray(simulation.positions)
+        center = positions.mean(axis=0)
+        relative = positions - center
+        simulation.velocities[:, 0] = -relative[:, 1]
+        simulation.velocities[:, 1] = relative[:, 0]
+        simulation.velocities[:, 2] = 0.2 * relative[:, 0]
+        return simulation
+
+    coefficient = 0.7
+    simulation = create_simulation(coefficient)
+    generator = np.random.default_rng(29)
+    position_cotangent = generator.normal(size=simulation.positions.shape)
+    velocity_cotangent = generator.normal(size=simulation.velocities.shape)
+    gradients = simulation.record_step().pullback(
+        position_cotangent, velocity_cotangent
+    )
+
+    def loss(value: float) -> float:
+        perturbed = create_simulation(value)
+        perturbed.step()
+        return float(
+            np.sum(perturbed.positions * position_cotangent)
+            + np.sum(perturbed.velocities * velocity_cotangent)
+        )
+
+    epsilon = 1.0e-5
+    finite_difference = (
+        loss(coefficient + epsilon) - loss(coefficient - epsilon)
+    ) / (2.0 * epsilon)
+    assert np.isfinite(gradients.vorticity_refinement_coefficient)
+    assert gradients.vorticity_refinement_coefficient == pytest.approx(
+        finite_difference, rel=5.0e-6, abs=2.0e-8
+    )
+
+
 def test_dynamic_akinci_body_uses_native_rigid_state() -> None:
     def create_simulation(body_velocity_x: float) -> DFSPH:
         body = RigidBodyDefinition(

@@ -12,6 +12,7 @@ namespace hagelslag {
 
 class BoundaryModel;
 class ViscosityState;
+class VorticityState;
 
 struct DFSPHGradients {
   std::vector<Real> positions;
@@ -20,6 +21,7 @@ struct DFSPHGradients {
   std::vector<Real> pressure_multipliers;
   std::vector<Real> divergence_multipliers;
   std::vector<Real> viscosity_history;
+  std::vector<Real> vorticity_history;
   std::vector<Real> boundary_positions;
   std::vector<Real> boundary_velocities;
   std::vector<Real> boundary_volumes;
@@ -39,6 +41,8 @@ struct DFSPHGradients {
   Real support_radius = Real{0};
   Real time_step_size = Real{0};
   Real weiler_tangential_distance_factor = Real{0};
+  Real vorticity_refinement_coefficient = Real{0};
+  Real vorticity_kinematic_viscosity = Real{0};
   Real gravity[3] = {Real{0}, Real{0}, Real{0}};
 };
 
@@ -52,6 +56,7 @@ public:
   void captureInitialState(const FluidModelView &fluid);
   void capture(const FluidModelView &fluid, const BoundaryModel &boundary_model,
                const SimulationDataDFSPH &simulation_data,
+               const VorticityState &vorticity_state,
                const ViscosityState &viscosity_state);
   void complete(std::int64_t divergence_iterations,
                 std::int64_t pressure_iterations);

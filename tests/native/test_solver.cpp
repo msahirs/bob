@@ -16,6 +16,7 @@
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
+#include "hagelslag/forces/vorticity/_vorticity_state.h"
 #include "hagelslag/geometry/_signed_distance_geometry.h"
 #include "hagelslag/sim/_scene_loader.h"
 #include "hagelslag/solvers/dfsph/_dfsph_simulation_factory.h"
@@ -487,6 +488,80 @@ void testSelectedViscosityWorkspaceOwnership() {
           "Weiler 2018 selection must expose its persistent history");
 }
 
+void testVorticityRefinementLiu2021() {
+  constexpr std::int64_t particle_count = 3;
+  Real positions[9] = {Real{-0.1}, Real{0}, Real{0},   Real{0.1}, Real{0},
+                       Real{0},    Real{0}, Real{0.1}, Real{0}};
+  Real parallel_velocities[9] = {Real{0}, Real{-1}, Real{0}, Real{0}, Real{1},
+                                 Real{0}, Real{-1}, Real{0}, Real{0}};
+  Real replay_velocities[9];
+  std::copy_n(parallel_velocities, 9, replay_velocities);
+  const Real densities[3] = {Real{1000}, Real{1000}, Real{1000}};
+  const Real volumes[3] = {Real{0.001}, Real{0.001}, Real{0.001}};
+  const bool active[3] = {true, true, true};
+  const std::int64_t offsets[4] = {0, 2, 4, 6};
+  const unsigned int indices[6] = {1, 2, 0, 2, 0, 1};
+  Real volume_gradients[18];
+  for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+    for (std::int64_t edge = offsets[particle]; edge < offsets[particle + 1];
+         ++edge) {
+      const std::int64_t neighbor = indices[edge];
+      const Real displacement[3] = {
+          positions[3 * particle] - positions[3 * neighbor],
+          positions[3 * particle + 1] - positions[3 * neighbor + 1], Real{0}};
+      Real gradient[3];
+      hagelslag::CubicKernel::gradW(displacement, Real{0.3}, gradient, true);
+      for (int component = 0; component < 3; ++component)
+        volume_gradients[3 * edge + component] =
+            volumes[neighbor] * gradient[component];
+    }
+  }
+  hagelslag::FluidModelView fluid;
+  fluid.positions = positions;
+  fluid.velocities = parallel_velocities;
+  fluid.densities = densities;
+  fluid.volumes = volumes;
+  fluid.active = active;
+  fluid.capacity = particle_count;
+  fluid.active_count = particle_count;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = Real{0.3};
+  fluid.sim2d = true;
+  fluid.neighborhood = {offsets, indices, volume_gradients,
+                        nullptr, nullptr, particle_count};
+  hagelslag::VorticityParameters parameters;
+  parameters.method = hagelslag::VorticityMethod::Liu2021;
+  hagelslag::VorticityState parallel_state(parameters.method, particle_count);
+  hagelslag::VorticityState replay_state(parameters.method, particle_count);
+  hagelslag::applySelectedVorticity(fluid, parameters, Real{0.001},
+                                    parallel_velocities, parallel_state);
+  fluid.velocities = replay_velocities;
+  hagelslag::applySelectedVorticityReplay(
+      fluid, parameters, Real{0.001}, replay_velocities, replay_state.view());
+  require(parallel_state.allocatedRealCount() == 9 * particle_count &&
+              parallel_state.historyRealCount() == 3 * particle_count,
+          "Liu 2021 must own exactly its three vector fields");
+  Real total_change = Real{0};
+  for (int index = 0; index < 9; ++index) {
+    requireNear(parallel_velocities[index], replay_velocities[index],
+                Real{2.0e-6},
+                "threaded and differentiable Liu 2021 paths must agree");
+    total_change +=
+        std::fabs(parallel_velocities[index] - (index == 1   ? Real{-1}
+                                                : index == 4 ? Real{1}
+                                                : index == 6 ? Real{-1}
+                                                             : Real{0}));
+  }
+  require(total_change > Real{1.0e-7},
+          "Liu 2021 refinement must change a rotational velocity field");
+  requireNear(parallel_velocities[2], Real{0}, Real{0},
+              "2-D refinement must preserve planar velocity");
+  requireNear(parallel_velocities[5], Real{0}, Real{0},
+              "2-D refinement must preserve planar velocity");
+  requireNear(parallel_velocities[8], Real{0}, Real{0},
+              "2-D refinement must preserve planar velocity");
+}
+
 void testFluidModelActivePrefix() {
   const Real positions[12] = {};
   const Real velocities[12] = {};
@@ -557,6 +632,7 @@ int main() {
     testAkinciCFLUsesSampleVelocitiesAndPlanarKinematics();
     testBenderContactsDoNotSatisfyDFSPHDeficiencyCount();
     testSelectedViscosityWorkspaceOwnership();
+    testVorticityRefinementLiu2021();
     testFluidModelActivePrefix();
     testInPlaceParallelExclusiveScan();
     testRigidContactAtCenterDoesNotRotate();

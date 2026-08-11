@@ -139,6 +139,19 @@ class DFSPH:
         parameters.viscosity_method = viscosity_methods[
             self.config.viscosity_method.lower()
         ]
+        vorticity_methods = {
+            "none": self._native.VorticityMethod.Disabled,
+            "liu2021": self._native.VorticityMethod.Liu2021,
+        }
+        parameters.vorticity.method = vorticity_methods[
+            self.config.vorticity_method.lower()
+        ]
+        parameters.vorticity.refinement_coefficient = float(
+            self.config.vorticity_refinement_coefficient
+        )
+        parameters.vorticity.kinematic_viscosity = float(
+            self.config.vorticity_kinematic_viscosity
+        )
         kernel_methods = {
             "cubic": self._native.KernelMethod.Cubic,
             "precomputed_cubic": self._native.KernelMethod.PrecomputedCubic,

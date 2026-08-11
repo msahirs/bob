@@ -6,6 +6,7 @@
 
 #include "hagelslag/boundaries/_boundary_model.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
+#include "hagelslag/forces/vorticity/_vorticity_state.h"
 #include "hagelslag/search/_neighborhood_search.h"
 #include "hagelslag/sim/_step_record.h"
 #include "hagelslag/solvers/sph/_fluid_model.h"
@@ -51,6 +52,8 @@ public:
   }
   ViscosityState &viscosityState() { return viscosity_state_; }
   const ViscosityState &viscosityState() const { return viscosity_state_; }
+  VorticityState &vorticityState() { return vorticity_state_; }
+  const VorticityState &vorticityState() const { return vorticity_state_; }
   std::vector<Real> &kernelGradients() { return kernel_gradients_; }
 
   FluidModelView fluidModelView() const;
@@ -65,6 +68,7 @@ private:
   std::int64_t step_index_ = 0;
   std::unique_ptr<TimeStep> time_step_;
   ViscosityState viscosity_state_;
+  VorticityState vorticity_state_;
   std::vector<Real> kernel_gradients_;
 };
 
