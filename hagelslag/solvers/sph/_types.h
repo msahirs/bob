@@ -42,8 +42,8 @@ struct SimulationParameters {
   ViscosityMethod viscosity_method = ViscosityMethod::Standard;
   KernelMethod kernel_method = KernelMethod::PrecomputedCubic;
   VorticityParameters vorticity;
-  std::int64_t maximum_viscosity_iterations = 50;
-  Real maximum_viscosity_error = Real{0.01};
+  std::int64_t maximum_viscosity_iterations = 100;
+  Real maximum_viscosity_error = Real{1.0e-2};
   Real weiler_tangential_distance_factor = Real{0.5};
   std::int64_t maximum_boundary_contact_iterations = 100;
 };

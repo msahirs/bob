@@ -85,7 +85,7 @@ inline void invert3x3(const Real *matrix, Real *inverse) {
 inline Real boundaryViscosityCoefficient(const FluidModelView &fluid,
                                          Real dynamic_viscosity, Real volume,
                                          Real density) {
-  const Real volume_term = hasAlignedBoundary(fluid)
+  const Real volume_term = hasVolumeMapBoundary(fluid)
                                ? volume
                                : fluid.density0 * volume / density;
   return (fluid.sim2d ? Real{8} : Real{10}) * dynamic_viscosity * volume_term;
@@ -94,7 +94,7 @@ inline Real boundaryViscosityCoefficient(const FluidModelView &fluid,
 inline std::int64_t viscosityBoundarySampleCount(const FluidModelView &fluid,
                                                  std::int64_t particle) {
   const std::int64_t contacts = boundaryNeighborCount(fluid, particle);
-  return hasAlignedBoundary(fluid) ? 4 * contacts : contacts;
+  return hasVolumeMapBoundary(fluid) ? 4 * contacts : contacts;
 }
 
 inline bool viscosityBoundarySample(const FluidModelView &fluid,
@@ -104,7 +104,7 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
                                     std::int64_t &slot, std::int64_t &body,
                                     Real *sample_displacement, Real &volume,
                                     Real *sample_velocity) {
-  const bool aligned = hasAlignedBoundary(fluid);
+  const bool aligned = hasVolumeMapBoundary(fluid);
   const std::int64_t ordinal = aligned ? sample_index / 4 : sample_index;
   const int tangent_sample = aligned ? static_cast<int>(sample_index % 4) : 0;
   if (!boundaryNeighbor(fluid, particle, ordinal, slot, body))

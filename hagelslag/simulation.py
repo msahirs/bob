@@ -109,6 +109,38 @@ class DFSPH:
         self._time = 0.0
         self._closed = False
 
+    @classmethod
+    def create_with_boundary_bodies(
+        cls,
+        config: DamBreakConfig,
+        boundary_body_builder,
+        *,
+        precision: str = "f32",
+    ) -> "DFSPH":
+        """Create DFSPH from boundary bodies assembled through native APIs.
+
+        The callback receives the loaded native module and the resolved scene.
+        It performs scene composition only; sampling and numerics remain C++.
+        """
+        instance = cls.__new__(cls)
+        instance.config = replace(config)
+        instance._native = _load_native_solver(precision)
+        scene = instance._scene_parameters()
+        instance._resolved_scene = instance._native.resolve_dam_break_scene(scene)
+        boundary_bodies = boundary_body_builder(
+            instance._native, instance._resolved_scene
+        )
+        instance._simulation = (
+            instance._native.create_dfsph_simulation_with_boundaries(
+                scene, boundary_bodies, instance._dfsph_parameters()
+            )
+        )
+        instance.last_step_report = None
+        instance.last_step_stats = {}
+        instance._time = 0.0
+        instance._closed = False
+        return instance
+
     def _simulation_parameters(self):
         parameters = self._native.SimulationParameters()
         parameters.support_radius = float(self.config.support_radius or 0.0)
@@ -421,18 +453,31 @@ class DFSPH:
         )
 
     def run(
-        self, steps: int, save_every: int = 0, log_every: int = 0
+        self,
+        steps: int,
+        save_every: int = 0,
+        log_every: int = 0,
+        snapshot_callback=None,
     ) -> list[SimulationState]:
         states = []
         for step in range(1, steps + 1):
-            state = self.step()
+            time_step_size = self.dt
+            step_start = perf_counter()
+            self._simulation.step()
+            elapsed_s = perf_counter() - step_start
+            self._time += time_step_size
+            self._record_step_report(elapsed_s, time_step_size, 1, elapsed_s)
             if self.last_step_report is not None and log_every and step % log_every == 0:
                 print(
-                    self.last_step_report.format_log_line(step, steps, state.time),
+                    self.last_step_report.format_log_line(step, steps, self._time),
                     flush=True,
                 )
             if save_every and step % save_every == 0:
-                states.append(state)
+                state = self._snapshot_state()
+                if snapshot_callback is None:
+                    states.append(state)
+                else:
+                    snapshot_callback(state)
         return states
 
     def close(self) -> None:

@@ -23,11 +23,11 @@ struct FluidModelView {
   const Real *densities = nullptr;
   const Real *volumes = nullptr;
   const bool *active = nullptr;
-  // Aligned (Bender2019) boundary buffers are laid out per body:
+  // Volume-map boundary buffers are laid out per body:
   //   boundary_positions  : [boundary_body_count, boundary_count, 3]
   //   boundary_volumes    : [boundary_body_count, boundary_count]
-  // For the static-particle (Akinci) path, boundary_body_count == 1 and these
-  // degrade to the previous single-set layout.
+  // Particle-sample boundaries use one flattened sample set with a separate
+  // sample-to-body index.
   const Real *boundary_positions = nullptr;
   const Real *boundary_velocities = nullptr;
   const Real *boundary_volumes = nullptr;
@@ -44,7 +44,7 @@ struct FluidModelView {
 
   NeighborhoodData neighborhood;
 
-  // Fluid -> rigid reaction force accumulation (dynamic Bender bodies only).
+  // Fluid -> rigid reaction force accumulation for dynamic boundary bodies.
   // When body_force/body_torque are non-null, pressure acceleration adds the
   // reaction -m_i*a at the boundary contact point into per-thread, per-body
   // slots. body_position holds each body's centre of mass

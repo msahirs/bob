@@ -124,11 +124,7 @@ void computeDensitiesAndNeighborhoodDataWith(
                 std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]),
                 fluid.support_radius);
         rho_sum += weighted_kernel;
-        // SPlisHSPlasH counts CompactNSearch point-set neighbors for the
-        // DFSPH deficiency test. Akinci boundary samples are point-set
-        // neighbors; Bender volume-map contacts are not.
-        if (fluid.boundary_representation ==
-            BoundaryRepresentation::ParticleSamples)
+        if (boundaryNeighborsCountForDeficiency(fluid))
           count += Real{1.0};
       }
     }

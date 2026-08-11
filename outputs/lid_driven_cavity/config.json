@@ -1,0 +1,76 @@
+{
+  "domain_min": [
+    0.0,
+    0.0,
+    -0.0024875621890547263
+  ],
+  "domain_max": [
+    1.0,
+    1.0,
+    0.0024875621890547263
+  ],
+  "fluid_min": [
+    0.0,
+    0.0,
+    -0.0024875621890547263
+  ],
+  "fluid_max": [
+    1.0,
+    1.0,
+    0.0024875621890547263
+  ],
+  "fluid_counts": [
+    200,
+    200,
+    1
+  ],
+  "particle_diameter": 0.004975124378109453,
+  "particle_spacing": null,
+  "sampling_spacing": null,
+  "fluid_block_mode": 0,
+  "fluid_geometry": null,
+  "boundary_method": "akinci2012",
+  "boundary_sample_distance": null,
+  "boundary_map_resolution": [
+    20,
+    20,
+    20
+  ],
+  "boundary_map_thickness": 0.0,
+  "sim2d": true,
+  "steps_per_z_sort": 500,
+  "support_radius": null,
+  "density0": 1000.0,
+  "dt": 0.005,
+  "gravity": [
+    0.0,
+    0.0,
+    0.0
+  ],
+  "viscosity": 0.0001,
+  "boundary_viscosity": 0.0001,
+  "viscosity_method": "weiler2018",
+  "vorticity_method": "liu2021",
+  "vorticity_refinement_coefficient": 1.0,
+  "vorticity_kinematic_viscosity": 0.05,
+  "kernel_method": "cubic",
+  "max_viscosity_iterations": 100,
+  "max_viscosity_error": 0.0001,
+  "weiler_tangential_distance_factor": 0.5,
+  "max_pressure_iterations": 100,
+  "max_divergence_iterations": 100,
+  "min_pressure_iterations": 2,
+  "min_divergence_iterations": 1,
+  "max_density_error_percent": 0.01,
+  "max_divergence_error_percent": 0.1,
+  "jacobi_omega": 0.5,
+  "enable_pressure_warmstart": true,
+  "enable_divergence_warmstart": true,
+  "cfl_factor": 1.0,
+  "cfl_min_time_step_size": 1e-05,
+  "cfl_max_time_step_size": 0.005,
+  "bender_constraint_tolerance": 1e-05,
+  "bender_constraint_max_iterations": 100,
+  "rigid_bodies": [],
+  "output_dir": "outputs/lid_driven_cavity"
+}

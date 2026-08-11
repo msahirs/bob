@@ -107,7 +107,7 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
         std::int64_t body;
         if (!boundaryNeighbor(fluid, i, boundary_index, j, body))
           continue;
-        if (hasStaticBoundary(fluid)) {
+        if (hasParticleSampleBoundary(fluid)) {
           Real displacement[3];
           Real gradient[3];
           boundaryDisplacement(fluid, i, j, displacement);

@@ -307,21 +307,22 @@ SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
                             scene.simulation_2d);
   }
   if (scene.boundary_handling_method == BoundaryHandlingMethod::Akinci2012) {
-    boundary_model = createAkinciBoxBoundary(
-        scene.domain_minimum, scene.domain_maximum,
-        scene.boundary_particle_spacing, scene.boundary_map_parameters,
-        scene.closed_boundary_faces, scene.simulation_parameters.kernel_method,
-        std::move(dynamic_bodies));
+    dynamic_bodies.insert(dynamic_bodies.begin(),
+                          createAkinciBoxBoundarySurface(
+                              scene.domain_minimum, scene.domain_maximum,
+                              scene.boundary_particle_spacing,
+                              scene.boundary_map_parameters,
+                              scene.closed_boundary_faces));
   } else {
     dynamic_bodies.insert(
         dynamic_bodies.begin(),
-        createBenderBoxContainer(scene.domain_minimum, scene.domain_maximum,
-                                 scene.boundary_map_parameters,
-                                 scene.closed_boundary_faces));
-    boundary_model =
-        createBenderBoundary(std::move(dynamic_bodies), fluid_particle_count,
-                             scene.simulation_2d);
+        createBenderBoxBoundarySurface(
+            scene.domain_minimum, scene.domain_maximum,
+            scene.boundary_map_parameters, scene.closed_boundary_faces));
   }
+  boundary_model = createBoundaryModel(
+      scene.boundary_handling_method, std::move(dynamic_bodies),
+      fluid_particle_count, scene.boundary_map_parameters);
   return createSimulation(std::move(fluid), std::move(boundary_model),
                           scene.simulation_parameters,
                           scene.initial_time_step_size, scene.simulation_2d);
@@ -333,23 +334,56 @@ std::unique_ptr<BoundaryModel> SceneLoader::createAkinciBoxBoundary(
     const BoundaryMapParameters &map_parameters,
     const std::array<std::int32_t, 6> &closed_faces, KernelMethod kernel_method,
     std::vector<RigidBoundaryBody> bodies) {
-  const bool simulation_2d = map_parameters.simulation_2d;
-  std::vector<Real> world_positions =
-      sampleBoxBoundary(domain_minimum, domain_maximum, particle_spacing,
-                        simulation_2d, closed_faces);
-  RigidBoundaryBody container = createBenderBoxContainer(
-      domain_minimum, domain_maximum, map_parameters, closed_faces);
-  container.akinci_boundary_particles.resize(world_positions.size());
-  for (std::size_t entry = 0; entry < world_positions.size(); ++entry)
-    container.akinci_boundary_particles[entry] =
-        world_positions[entry] - container.position[entry % 3];
-  bodies.insert(bodies.begin(), std::move(container));
-  return std::make_unique<BoundaryModelAkinci2012>(
-      std::move(bodies), map_parameters.support_radius, simulation_2d,
-      kernel_method);
+  bodies.insert(bodies.begin(), createAkinciBoxBoundarySurface(
+                                  domain_minimum, domain_maximum,
+                                  particle_spacing, map_parameters,
+                                  closed_faces));
+  return createAkinciBoundary(std::move(bodies), map_parameters.support_radius,
+                              map_parameters.simulation_2d, kernel_method);
 }
 
-RigidBoundaryBody SceneLoader::createBenderBoxContainer(
+RigidBoundaryBody SceneLoader::createAkinciBoxBoundarySurface(
+    const std::array<Real, 3> &domain_minimum,
+    const std::array<Real, 3> &domain_maximum, Real particle_spacing,
+    const BoundaryMapParameters &map_parameters,
+    const std::array<std::int32_t, 6> &closed_faces) {
+  RigidBoundaryBody result;
+  for (int axis = 0; axis < 3; ++axis) {
+    result.position[axis] =
+        Real{0.5} * (domain_minimum[axis] + domain_maximum[axis]);
+  }
+  const std::vector<Real> world_positions = sampleBoxBoundary(
+      domain_minimum, domain_maximum, particle_spacing,
+      map_parameters.simulation_2d, closed_faces);
+  result.akinci_boundary_particles.resize(world_positions.size());
+  for (std::size_t entry = 0; entry < world_positions.size(); ++entry) {
+    result.akinci_boundary_particles[entry] = world_positions[entry] -
+                                               result.position[entry % 3];
+  }
+  return result;
+}
+
+std::unique_ptr<BoundaryModel> SceneLoader::createAkinciBoundary(
+    std::vector<RigidBoundaryBody> bodies, Real support_radius,
+    bool simulation_2d, KernelMethod kernel_method) {
+  return std::make_unique<BoundaryModelAkinci2012>(
+      std::move(bodies), support_radius, simulation_2d, kernel_method);
+}
+
+std::unique_ptr<BoundaryModel> SceneLoader::createBoundaryModel(
+    BoundaryHandlingMethod method, std::vector<RigidBoundaryBody> bodies,
+    std::int64_t fluid_particle_count,
+    const BoundaryMapParameters &map_parameters) {
+  if (method == BoundaryHandlingMethod::Akinci2012) {
+    return createAkinciBoundary(std::move(bodies), map_parameters.support_radius,
+                                map_parameters.simulation_2d,
+                                map_parameters.kernel_method);
+  }
+  return createBenderBoundary(std::move(bodies), fluid_particle_count,
+                              map_parameters.simulation_2d);
+}
+
+RigidBoundaryBody SceneLoader::createBenderBoxBoundarySurface(
     const std::array<Real, 3> &domain_minimum,
     const std::array<Real, 3> &domain_maximum,
     const BoundaryMapParameters &map_parameters,

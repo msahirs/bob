@@ -340,8 +340,24 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
   module.def("create_sampled_rigid_boundary_body",
              &SceneLoader::createSampledRigidBoundaryBody, nb::arg("geometry"),
              nb::arg("density"), nb::arg("rigid_body"));
+  module.def("create_akinci_box_boundary_surface",
+             &SceneLoader::createAkinciBoxBoundarySurface,
+             nb::arg("domain_minimum"), nb::arg("domain_maximum"),
+             nb::arg("particle_spacing"), nb::arg("map_parameters"),
+             nb::arg("closed_faces"),
+             nb::call_guard<nb::gil_scoped_release>());
+  module.def("create_bender_box_boundary_surface",
+             &SceneLoader::createBenderBoxBoundarySurface,
+             nb::arg("domain_minimum"), nb::arg("domain_maximum"),
+             nb::arg("map_parameters"), nb::arg("closed_faces"),
+             nb::call_guard<nb::gil_scoped_release>());
   module.def("create_dfsph_simulation", &DFSPHSimulationFactory::create,
              nb::arg("scene_parameters"), nb::arg("dynamic_bodies"),
+             nb::arg("solver_parameters"),
+             nb::call_guard<nb::gil_scoped_release>());
+  module.def("create_dfsph_simulation_with_boundaries",
+             &DFSPHSimulationFactory::createWithBoundaryBodies,
+             nb::arg("scene_parameters"), nb::arg("boundary_bodies"),
              nb::arg("solver_parameters"),
              nb::call_guard<nb::gil_scoped_release>());
 

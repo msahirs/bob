@@ -40,7 +40,7 @@ void computeAkinciBoundaryVolumes(const Real *positions,
                                   KernelMethod kernel_method, Real *volumes) {
   CompactNSearch::NeighborhoodSearch search(support_radius);
   search.add_point_set(positions, static_cast<std::size_t>(particle_count),
-                       false, false, true);
+                       false, true, true);
   search.find_neighbors();
   const auto &particles = search.point_set(0);
   const Real origin = SimulationKernel::W(Real{0}, support_radius,

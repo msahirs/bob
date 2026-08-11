@@ -17,19 +17,25 @@ inline bool hasBoundaryData(const FluidModelView &fluid) {
          fluid.boundary_volumes != nullptr;
 }
 
-inline bool hasStaticBoundary(const FluidModelView &fluid) {
+inline bool hasParticleSampleBoundary(const FluidModelView &fluid) {
   return hasBoundaryData(fluid) && fluid.boundary_representation ==
                                        BoundaryRepresentation::ParticleSamples;
 }
 
-inline bool hasAlignedBoundary(const FluidModelView &fluid) {
+inline bool hasVolumeMapBoundary(const FluidModelView &fluid) {
   return hasBoundaryData(fluid) &&
          fluid.boundary_representation == BoundaryRepresentation::VolumeMap;
 }
 
-// slot indexes the flattened per-body boundary buffers: for the aligned
-// (Bender) path slot = body * boundary_count + i; for the static (Akinci) path
-// there is a single body so slot is just the boundary particle index j.
+inline bool boundaryNeighborsCountForDeficiency(const FluidModelView &fluid) {
+  return hasBoundaryData(fluid) &&
+         fluid.boundary_representation ==
+             BoundaryRepresentation::ParticleSamples;
+}
+
+// slot indexes flattened per-body boundary buffers. For a volume map,
+// slot = body * boundary_count + i; for particle samples, slot is the boundary
+// particle index j.
 inline bool hasValidBoundaryVolume(const FluidModelView &fluid, int64_t slot) {
   return slot >= 0 && slot < fluid.boundary_body_count * fluid.boundary_count &&
          fluid.boundary_volumes[slot] > Real{0.0};
@@ -44,9 +50,9 @@ inline void boundaryDisplacement(const FluidModelView &fluid, int64_t i,
 
 inline int64_t boundaryNeighborCount(const FluidModelView &fluid,
                                      int64_t particle) {
-  if (hasAlignedBoundary(fluid))
+  if (hasVolumeMapBoundary(fluid))
     return fluid.boundary_body_count;
-  if (!hasStaticBoundary(fluid))
+  if (!hasParticleSampleBoundary(fluid))
     return 0;
   return fluid.neighborhood.boundary_neighbor_offsets[particle + 1] -
          fluid.neighborhood.boundary_neighbor_offsets[particle];
@@ -54,7 +60,7 @@ inline int64_t boundaryNeighborCount(const FluidModelView &fluid,
 
 inline bool boundaryNeighbor(const FluidModelView &fluid, int64_t particle,
                              int64_t ordinal, int64_t &slot, int64_t &body) {
-  if (hasAlignedBoundary(fluid)) {
+  if (hasVolumeMapBoundary(fluid)) {
     body = ordinal;
     slot = body * fluid.boundary_count + particle;
   } else {
@@ -76,7 +82,7 @@ inline bool boundaryNeighbor(const FluidModelView &fluid, int64_t particle,
 template <typename Fn>
 inline void forEachBoundaryNeighbor(const FluidModelView &fluid, int64_t i,
                                     Fn &&fn) {
-  if (hasAlignedBoundary(fluid)) {
+  if (hasVolumeMapBoundary(fluid)) {
     for (int64_t b = 0; b < fluid.boundary_body_count; ++b) {
       const int64_t slot = b * fluid.boundary_count + i;
       if (hasValidBoundaryVolume(fluid, slot))
@@ -84,7 +90,7 @@ inline void forEachBoundaryNeighbor(const FluidModelView &fluid, int64_t i,
     }
     return;
   }
-  if (!hasStaticBoundary(fluid))
+  if (!hasParticleSampleBoundary(fluid))
     return;
   const int64_t begin = fluid.neighborhood.boundary_neighbor_offsets[i];
   const int64_t end = fluid.neighborhood.boundary_neighbor_offsets[i + 1];

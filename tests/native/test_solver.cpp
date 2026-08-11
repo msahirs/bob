@@ -133,6 +133,16 @@ void testAkinciVolumes() {
     require(volume <= Real{3.14159265358979323846} * Real{0.04},
             "Akinci boundary volume must not exceed the support disk");
   }
+  const Real self_kernel = hagelslag::SimulationKernel::W(
+      Real{0}, Real{0.2}, true, hagelslag::KernelMethod::Cubic);
+  const Real neighbor_kernel = hagelslag::SimulationKernel::W(
+      Real{0.1}, Real{0.2}, true, hagelslag::KernelMethod::Cubic);
+  requireNear(volumes[0], Real{1} / (self_kernel + neighbor_kernel),
+              Real{1.0e-5} * volumes[0],
+              "Akinci endpoint volume must include its boundary neighbor");
+  requireNear(volumes[1], Real{1} / (self_kernel + Real{2} * neighbor_kernel),
+              Real{1.0e-5} * volumes[1],
+              "Akinci interior volume must include both boundary neighbors");
 }
 
 void testStandardViscosityFluidTerm(bool simulation_2d) {
@@ -562,6 +572,70 @@ void testVorticityRefinementLiu2021() {
               "2-D refinement must preserve planar velocity");
 }
 
+void testVorticityRefinementLiu2021TwoDimensionalScaling() {
+  constexpr std::int64_t particle_count = 3;
+  const Real base_positions[9] = {Real{-0.1}, Real{0},   Real{0},
+                                  Real{0.1},  Real{0},   Real{0},
+                                  Real{0},    Real{0.1}, Real{0}};
+  const Real initial_velocities[9] = {Real{0},  Real{-1}, Real{0},
+                                      Real{0},  Real{1},  Real{0},
+                                      Real{-1}, Real{0},  Real{0}};
+  const Real densities[3] = {Real{1000}, Real{1000}, Real{1000}};
+  const bool active[3] = {true, true, true};
+  const std::int64_t offsets[4] = {0, 2, 4, 6};
+  const unsigned int indices[6] = {1, 2, 0, 2, 0, 1};
+  Real refined_velocities[2][9];
+  constexpr Real scales[2] = {Real{1}, Real{0.5}};
+
+  for (int case_index = 0; case_index < 2; ++case_index) {
+    const Real scale = scales[case_index];
+    Real positions[9];
+    Real volumes[3];
+    Real volume_gradients[18];
+    std::copy_n(initial_velocities, 9, refined_velocities[case_index]);
+    for (int entry = 0; entry < 9; ++entry)
+      positions[entry] = scale * base_positions[entry];
+    std::fill_n(volumes, 3, Real{0.001} * scale * scale);
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (std::int64_t edge = offsets[particle]; edge < offsets[particle + 1];
+           ++edge) {
+        const std::int64_t neighbor = indices[edge];
+        const Real displacement[3] = {
+            positions[3 * particle] - positions[3 * neighbor],
+            positions[3 * particle + 1] - positions[3 * neighbor + 1], Real{0}};
+        Real gradient[3];
+        hagelslag::CubicKernel::gradW(displacement, Real{0.3} * scale, gradient,
+                                      true);
+        for (int component = 0; component < 3; ++component)
+          volume_gradients[3 * edge + component] =
+              volumes[neighbor] * gradient[component];
+      }
+    }
+    hagelslag::FluidModelView fluid;
+    fluid.positions = positions;
+    fluid.velocities = refined_velocities[case_index];
+    fluid.densities = densities;
+    fluid.volumes = volumes;
+    fluid.active = active;
+    fluid.capacity = particle_count;
+    fluid.active_count = particle_count;
+    fluid.density0 = Real{1000};
+    fluid.support_radius = Real{0.3} * scale;
+    fluid.sim2d = true;
+    fluid.neighborhood = {offsets, indices, volume_gradients,
+                          nullptr, nullptr, particle_count};
+    hagelslag::VorticityParameters parameters;
+    parameters.method = hagelslag::VorticityMethod::Liu2021;
+    hagelslag::VorticityState state(parameters.method, particle_count);
+    hagelslag::applySelectedVorticity(fluid, parameters, Real{0.001},
+                                      refined_velocities[case_index], state);
+  }
+  for (int entry = 0; entry < 9; ++entry)
+    requireNear(refined_velocities[0][entry], refined_velocities[1][entry],
+                Real{3.0e-6},
+                "2-D Liu refinement must be invariant to spatial units");
+}
+
 void testFluidModelActivePrefix() {
   const Real positions[12] = {};
   const Real velocities[12] = {};
@@ -633,6 +707,7 @@ int main() {
     testBenderContactsDoNotSatisfyDFSPHDeficiencyCount();
     testSelectedViscosityWorkspaceOwnership();
     testVorticityRefinementLiu2021();
+    testVorticityRefinementLiu2021TwoDimensionalScaling();
     testFluidModelActivePrefix();
     testInPlaceParallelExclusiveScan();
     testRigidContactAtCenterDoesNotRotate();

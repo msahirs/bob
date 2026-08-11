@@ -121,14 +121,26 @@ void computeStreamFunction(const FluidModelView &fluid, const Real *dissipated,
     const Real dz = xi[2] - xj[2];
     const Real neighbor_volume =
         fluid.density0 * fluid.volumes[neighbor] / fluid.densities[neighbor];
+    const Real distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+    // Liu et al. recover velocity through the Green function of -Laplacian.
+    // SPlisHSPlasH implements the 3-D fundamental solution 1/(4*pi*r), but
+    // applying that expression to an actual 2-D particle volume has the wrong
+    // dimensions and makes refinement grow as the particle spacing shrinks.
+    // The 2-D fundamental solution is -log(r)/(2*pi).  Expressing the
+    // logarithm relative to h removes its arbitrary dimensional constant.
     const Real scale =
-        neighbor_volume / (std::sqrt(dx * dx + dy * dy + dz * dz) + epsilon);
+        fluid.sim2d ? neighbor_volume *
+                          std::log(fluid.support_radius / (distance + epsilon))
+                    : neighbor_volume / (distance + epsilon);
     for (int component = 0; component < 3; ++component)
       output[component] += scale * dissipated[3 * neighbor + component];
   }
   constexpr Real inverse_four_pi = Real{0.079577471545947667884441881686257181};
+  constexpr Real inverse_two_pi = Real{0.159154943091895335768883763372514362};
+  const Real green_function_scale =
+      fluid.sim2d ? inverse_two_pi : inverse_four_pi;
   for (int component = 0; component < 3; ++component)
-    output[component] *= inverse_four_pi;
+    output[component] *= green_function_scale;
 }
 
 void computeVelocityRefinement(const FluidModelView &fluid,

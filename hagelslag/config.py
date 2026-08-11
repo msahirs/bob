@@ -136,8 +136,8 @@ class DamBreakConfig:
     vorticity_refinement_coefficient: float = 1.0
     vorticity_kinematic_viscosity: float = 0.05
     kernel_method: str = "precomputed_cubic"
-    max_viscosity_iterations: int = 50
-    max_viscosity_error: float = 0.01
+    max_viscosity_iterations: int = 100
+    max_viscosity_error: float = 1.0e-2
     weiler_tangential_distance_factor: float = 0.5
     max_pressure_iterations: int = 100
     max_divergence_iterations: int = 100

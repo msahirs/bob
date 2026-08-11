@@ -17,6 +17,11 @@ public:
   create(const DamBreakSceneParameters &scene_parameters,
          std::vector<RigidBoundaryBody> dynamic_bodies,
          const DFSPHParameters &solver_parameters);
+
+  static std::unique_ptr<Simulation> createWithBoundaryBodies(
+      const DamBreakSceneParameters &scene_parameters,
+      std::vector<RigidBoundaryBody> boundary_bodies,
+      const DFSPHParameters &solver_parameters);
 };
 
 } // namespace hagelslag

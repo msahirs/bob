@@ -106,11 +106,34 @@ public:
                           KernelMethod kernel_method,
                           std::vector<RigidBoundaryBody> dynamic_bodies = {});
 
+  // Creates sampled Akinci boundary particles for selected faces of an
+  // axis-aligned box. Scene code assigns prescribed or dynamic motion to the
+  // returned body; no boundary condition belongs to a fluid timestep.
+  static RigidBoundaryBody createAkinciBoxBoundarySurface(
+      const std::array<Real, 3> &domain_minimum,
+      const std::array<Real, 3> &domain_maximum, Real particle_spacing,
+      const BoundaryMapParameters &map_parameters,
+      const std::array<std::int32_t, 6> &closed_faces);
+
+  static std::unique_ptr<BoundaryModel>
+  createAkinciBoundary(std::vector<RigidBoundaryBody> bodies,
+                       Real support_radius, bool simulation_2d,
+                       KernelMethod kernel_method);
+
+  // Composes an already-defined boundary-body collection into the selected
+  // representation.  Geometry and prescribed motion remain with each body.
+  static std::unique_ptr<BoundaryModel>
+  createBoundaryModel(BoundaryHandlingMethod method,
+                      std::vector<RigidBoundaryBody> bodies,
+                      std::int64_t fluid_particle_count,
+                      const BoundaryMapParameters &map_parameters);
+
   static RigidBoundaryBody
-  createBenderBoxContainer(const std::array<Real, 3> &domain_minimum,
-                           const std::array<Real, 3> &domain_maximum,
-                           const BoundaryMapParameters &map_parameters,
-                           const std::array<std::int32_t, 6> &closed_faces);
+  createBenderBoxBoundarySurface(
+      const std::array<Real, 3> &domain_minimum,
+      const std::array<Real, 3> &domain_maximum,
+      const BoundaryMapParameters &map_parameters,
+      const std::array<std::int32_t, 6> &closed_faces);
 
   static RigidBoundaryBody
   createBoxRigidBoundaryBody(const std::array<Real, 3> &size, Real density,
