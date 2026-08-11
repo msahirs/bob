@@ -5,7 +5,13 @@ import sys
 import numpy as np
 import pytest
 
-from hagelslag import DamBreakConfig, DFSPH, SphereFluidGeometry
+from hagelslag import (
+    BoxGeometry,
+    DamBreakConfig,
+    DFSPH,
+    RigidBodyDefinition,
+    SphereFluidGeometry,
+)
 
 
 def uniform_configuration(*, simulation_2d: bool) -> DamBreakConfig:
@@ -149,3 +155,96 @@ def test_bender_step_pullback_matches_finite_difference() -> None:
 
 def test_public_solver_import_does_not_load_jax() -> None:
     assert "jax" not in sys.modules
+
+
+def test_precomputed_cubic_bender2017_step_is_differentiable() -> None:
+    def create_simulation(viscosity: float) -> DFSPH:
+        result = DFSPH(
+            DamBreakConfig(
+                domain_max=(0.8, 0.8, 0.8),
+                fluid_min=(0.12, 0.12, 0.12),
+                fluid_max=(0.44, 0.44, 0.44),
+                fluid_counts=(3, 3, 3),
+                particle_diameter=0.08,
+                boundary_method="bender2019",
+                boundary_map_resolution=(8, 8, 8),
+                kernel_method="precomputed_cubic",
+                viscosity_method="bender2017",
+                viscosity=viscosity,
+                gravity=(0.0, -1.0, 0.0),
+                dt=2.0e-4,
+                min_pressure_iterations=2,
+                max_pressure_iterations=2,
+                min_divergence_iterations=1,
+                max_divergence_iterations=1,
+                enable_pressure_warmstart=False,
+                enable_divergence_warmstart=False,
+            ),
+            precision="f64",
+        )
+        result.velocities[0] = (0.2, -0.1, 0.05)
+        return result
+
+    simulation = create_simulation(0.02)
+    simulation.velocities[0] = (0.2, -0.1, 0.05)
+    generator = np.random.default_rng(12)
+    position_cotangent = generator.normal(size=simulation.positions.shape)
+    velocity_cotangent = generator.normal(size=simulation.velocities.shape)
+    record = simulation.record_step()
+    gradients = record.pullback(position_cotangent, velocity_cotangent)
+    assert np.isfinite(simulation.positions).all()
+    assert np.isfinite(simulation.velocities).all()
+    assert np.isfinite(gradients.positions).all()
+    assert np.isfinite(gradients.velocities).all()
+    assert np.isfinite(gradients.volumes).all()
+    assert np.isfinite(gradients.viscosity)
+
+    def loss(viscosity: float) -> float:
+        perturbed = create_simulation(viscosity)
+        perturbed.step()
+        return float(
+            np.sum(perturbed.positions * position_cotangent)
+            + np.sum(perturbed.velocities * velocity_cotangent)
+        )
+
+    epsilon = 1.0e-5
+    finite_difference = (loss(0.02 + epsilon) - loss(0.02 - epsilon)) / (
+        2.0 * epsilon
+    )
+    assert gradients.viscosity == pytest.approx(
+        finite_difference, rel=2.0e-6, abs=2.0e-8
+    )
+
+
+def test_dynamic_akinci_body_uses_native_rigid_state() -> None:
+    body = RigidBodyDefinition(
+        geometry=BoxGeometry((0.12, 0.12, 0.12)),
+        center=(0.58, 0.55, 0.4),
+        density=600.0,
+    )
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_max=(0.8, 0.8, 0.8),
+            fluid_min=(0.1, 0.1, 0.1),
+            fluid_max=(0.34, 0.34, 0.34),
+            fluid_counts=(2, 2, 2),
+            particle_diameter=0.08,
+            boundary_method="akinci2012",
+            boundary_map_resolution=(8, 8, 8),
+            rigid_bodies=(body,),
+            gravity=(0.0, -1.0, 0.0),
+            dt=2.0e-4,
+        )
+    )
+    initial_center = np.asarray(simulation.rigid_body_positions[1]).copy()
+    initial_samples = np.asarray(simulation.boundary_positions).copy()
+    record = simulation.record_step()
+    gradients = record.pullback(
+        np.ones_like(simulation.positions), np.ones_like(simulation.velocities)
+    )
+    assert np.isfinite(gradients.positions).all()
+    for _ in range(2):
+        simulation.step()
+    assert simulation.rigid_body_positions[1, 1] < initial_center[1]
+    assert np.isfinite(simulation.rigid_body_velocities).all()
+    assert not np.array_equal(initial_samples, np.asarray(simulation.boundary_positions))

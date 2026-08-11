@@ -20,7 +20,7 @@ void appendArray(std::vector<Value> &destination,
 } // namespace
 
 BoundaryModelBender2019::BoundaryModelBender2019(
-    std::vector<BenderBoundaryBody> bodies, std::int64_t fluid_particle_count)
+    std::vector<RigidBoundaryBody> bodies, std::int64_t fluid_particle_count)
     : body_count_(static_cast<std::int64_t>(bodies.size())),
       fluid_particle_count_(fluid_particle_count),
       body_positions_(3 * bodies.size(), Real{0}),
@@ -44,7 +44,7 @@ BoundaryModelBender2019::BoundaryModelBender2019(
       updated_fluid_positions_(3 * fluid_particle_count, Real{0}),
       updated_fluid_velocities_(3 * fluid_particle_count, Real{0}) {
   for (std::size_t body = 0; body < bodies.size(); ++body) {
-    BenderBoundaryBody &descriptor = bodies[body];
+    RigidBoundaryBody &descriptor = bodies[body];
     std::copy(descriptor.position.begin(), descriptor.position.end(),
               body_positions_.begin() + static_cast<std::ptrdiff_t>(3 * body));
     std::copy(descriptor.rotation.begin(), descriptor.rotation.end(),
@@ -65,7 +65,7 @@ BoundaryModelBender2019::BoundaryModelBender2019(
                   static_cast<std::ptrdiff_t>(9 * body));
     body_maximum_distances_[body] = descriptor.maximum_distance;
 
-    BenderBoundaryMap &map = descriptor.boundary_map;
+    BenderBoundaryMap &map = descriptor.bender_boundary_map;
     appendArray(box_min_, map.box_min);
     appendArray(box_max_, map.box_max);
     appendArray(domain_min_, map.domain_min);
@@ -211,10 +211,9 @@ void BoundaryModelBender2019::applyReactionForces(Real time_step_size,
     const Real *inverse_inertia = body_world_inverse_inertia_.data() + 9 * body;
     for (int row = 0; row < 3; ++row) {
       const std::ptrdiff_t matrix_row = 3 * static_cast<std::ptrdiff_t>(row);
-      angular_acceleration[row] =
-          inverse_inertia[matrix_row] * torque[0] +
-          inverse_inertia[matrix_row + 1] * torque[1] +
-          inverse_inertia[matrix_row + 2] * torque[2];
+      angular_acceleration[row] = inverse_inertia[matrix_row] * torque[0] +
+                                  inverse_inertia[matrix_row + 1] * torque[1] +
+                                  inverse_inertia[matrix_row + 2] * torque[2];
       body_angular_velocities_[3 * body + row] +=
           time_step_size * angular_acceleration[row];
     }

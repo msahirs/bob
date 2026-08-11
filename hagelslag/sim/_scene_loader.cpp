@@ -32,7 +32,9 @@ void appendBoundaryPoint(std::vector<Real> &positions, Real x, Real y, Real z) {
 
 std::vector<Real> sampleBoxBoundary(const std::array<Real, 3> &minimum,
                                     const std::array<Real, 3> &maximum,
-                                    Real spacing, bool simulation_2d) {
+                                    Real spacing, bool simulation_2d,
+                                    const std::array<std::int32_t, 6> &faces = {
+                                        1, 1, 1, 1, 1, 1}) {
   const std::vector<Real> x =
       boundaryAxisPoints(minimum[0], maximum[0], spacing);
   const std::vector<Real> y =
@@ -41,12 +43,16 @@ std::vector<Real> sampleBoxBoundary(const std::array<Real, 3> &minimum,
   if (simulation_2d) {
     positions.reserve(6 * (x.size() + y.size()));
     for (Real x_position : x) {
-      appendBoundaryPoint(positions, x_position, minimum[1], Real{0});
-      appendBoundaryPoint(positions, x_position, maximum[1], Real{0});
+      if (faces[2])
+        appendBoundaryPoint(positions, x_position, minimum[1], Real{0});
+      if (faces[3])
+        appendBoundaryPoint(positions, x_position, maximum[1], Real{0});
     }
     for (Real y_position : y) {
-      appendBoundaryPoint(positions, minimum[0], y_position, Real{0});
-      appendBoundaryPoint(positions, maximum[0], y_position, Real{0});
+      if (faces[0])
+        appendBoundaryPoint(positions, minimum[0], y_position, Real{0});
+      if (faces[1])
+        appendBoundaryPoint(positions, maximum[0], y_position, Real{0});
     }
   } else {
     const std::vector<Real> z =
@@ -55,20 +61,26 @@ std::vector<Real> sampleBoxBoundary(const std::array<Real, 3> &minimum,
         6 * (x.size() * y.size() + x.size() * z.size() + y.size() * z.size()));
     for (Real y_position : y) {
       for (Real z_position : z) {
-        appendBoundaryPoint(positions, minimum[0], y_position, z_position);
-        appendBoundaryPoint(positions, maximum[0], y_position, z_position);
+        if (faces[0])
+          appendBoundaryPoint(positions, minimum[0], y_position, z_position);
+        if (faces[1])
+          appendBoundaryPoint(positions, maximum[0], y_position, z_position);
       }
     }
     for (Real x_position : x) {
       for (Real z_position : z) {
-        appendBoundaryPoint(positions, x_position, minimum[1], z_position);
-        appendBoundaryPoint(positions, x_position, maximum[1], z_position);
+        if (faces[2])
+          appendBoundaryPoint(positions, x_position, minimum[1], z_position);
+        if (faces[3])
+          appendBoundaryPoint(positions, x_position, maximum[1], z_position);
       }
     }
     for (Real x_position : x) {
       for (Real y_position : y) {
-        appendBoundaryPoint(positions, x_position, y_position, minimum[2]);
-        appendBoundaryPoint(positions, x_position, y_position, maximum[2]);
+        if (faces[4])
+          appendBoundaryPoint(positions, x_position, y_position, minimum[2]);
+        if (faces[5])
+          appendBoundaryPoint(positions, x_position, y_position, maximum[2]);
       }
     }
   }
@@ -120,19 +132,19 @@ Real maximumDistance(const std::array<Real, 3> &size) {
          std::sqrt(size[0] * size[0] + size[1] * size[1] + size[2] * size[2]);
 }
 
-void requireBodyInsideDomain(const BenderBoundaryBody &body,
+void requireBodyInsideDomain(const RigidBoundaryBody &body,
                              const std::array<Real, 3> &domain_minimum,
                              const std::array<Real, 3> &domain_maximum,
                              bool simulation_2d) {
   for (int x = 0; x < 2; ++x) {
     for (int y = 0; y < 2; ++y) {
       for (int z = 0; z < 2; ++z) {
-        const Real local[3] = {x == 0 ? body.boundary_map.box_min[0]
-                                      : body.boundary_map.box_max[0],
-                               y == 0 ? body.boundary_map.box_min[1]
-                                      : body.boundary_map.box_max[1],
-                               z == 0 ? body.boundary_map.box_min[2]
-                                      : body.boundary_map.box_max[2]};
+        const Real local[3] = {x == 0 ? body.bender_boundary_map.box_min[0]
+                                      : body.bender_boundary_map.box_max[0],
+                               y == 0 ? body.bender_boundary_map.box_min[1]
+                                      : body.bender_boundary_map.box_max[1],
+                               z == 0 ? body.bender_boundary_map.box_min[2]
+                                      : body.bender_boundary_map.box_max[2]};
         Real world[3];
         for (int row = 0; row < 3; ++row) {
           world[row] = body.position[row] + body.rotation[3 * row] * local[0] +
@@ -278,26 +290,29 @@ SceneLoader::resolveDamBreakScene(const DamBreakSceneParameters &parameters) {
       parameters.boundary_map_resolution;
   result.boundary_map_parameters.thickness = parameters.boundary_map_thickness;
   result.boundary_map_parameters.simulation_2d = parameters.simulation_2d;
+  result.boundary_map_parameters.kernel_method =
+      result.simulation_parameters.kernel_method;
   return result;
 }
 
 std::unique_ptr<Simulation>
 SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
-                               std::vector<BenderBoundaryBody> dynamic_bodies) {
+                               std::vector<RigidBoundaryBody> dynamic_bodies) {
   ResolvedDamBreakScene scene = resolveDamBreakScene(parameters);
   FluidInitialState fluid = sampleFluidBlock(scene.fluid_block);
   const std::int64_t fluid_particle_count = fluid.particleCount();
   std::unique_ptr<BoundaryModel> boundary_model;
+  for (const RigidBoundaryBody &body : dynamic_bodies) {
+    requireBodyInsideDomain(body, scene.domain_minimum, scene.domain_maximum,
+                            scene.simulation_2d);
+  }
   if (scene.boundary_handling_method == BoundaryHandlingMethod::Akinci2012) {
     boundary_model = createAkinciBoxBoundary(
         scene.domain_minimum, scene.domain_maximum,
-        scene.boundary_particle_spacing,
-        scene.simulation_parameters.support_radius, scene.simulation_2d);
+        scene.boundary_particle_spacing, scene.boundary_map_parameters,
+        scene.closed_boundary_faces, scene.simulation_parameters.kernel_method,
+        std::move(dynamic_bodies));
   } else {
-    for (const BenderBoundaryBody &body : dynamic_bodies) {
-      requireBodyInsideDomain(body, scene.domain_minimum, scene.domain_maximum,
-                              scene.simulation_2d);
-    }
     dynamic_bodies.insert(
         dynamic_bodies.begin(),
         createBenderBoxContainer(scene.domain_minimum, scene.domain_maximum,
@@ -311,28 +326,34 @@ SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
                           scene.initial_time_step_size, scene.simulation_2d);
 }
 
-std::unique_ptr<BoundaryModel>
-SceneLoader::createAkinciBoxBoundary(const std::array<Real, 3> &domain_minimum,
-                                     const std::array<Real, 3> &domain_maximum,
-                                     Real particle_spacing, Real support_radius,
-                                     bool simulation_2d) {
-  std::vector<Real> positions = sampleBoxBoundary(
-      domain_minimum, domain_maximum, particle_spacing, simulation_2d);
-  const std::int64_t particle_count =
-      static_cast<std::int64_t>(positions.size() / 3);
-  std::vector<Real> volumes(static_cast<std::size_t>(particle_count));
-  computeAkinciBoundaryVolumes(positions.data(), particle_count, support_radius,
-                               simulation_2d, volumes.data());
+std::unique_ptr<BoundaryModel> SceneLoader::createAkinciBoxBoundary(
+    const std::array<Real, 3> &domain_minimum,
+    const std::array<Real, 3> &domain_maximum, Real particle_spacing,
+    const BoundaryMapParameters &map_parameters,
+    const std::array<std::int32_t, 6> &closed_faces, KernelMethod kernel_method,
+    std::vector<RigidBoundaryBody> bodies) {
+  const bool simulation_2d = map_parameters.simulation_2d;
+  std::vector<Real> world_positions =
+      sampleBoxBoundary(domain_minimum, domain_maximum, particle_spacing,
+                        simulation_2d, closed_faces);
+  RigidBoundaryBody container = createBenderBoxContainer(
+      domain_minimum, domain_maximum, map_parameters, closed_faces);
+  container.akinci_boundary_particles.resize(world_positions.size());
+  for (std::size_t entry = 0; entry < world_positions.size(); ++entry)
+    container.akinci_boundary_particles[entry] =
+        world_positions[entry] - container.position[entry % 3];
+  bodies.insert(bodies.begin(), std::move(container));
   return std::make_unique<BoundaryModelAkinci2012>(
-      positions.data(), volumes.data(), particle_count);
+      std::move(bodies), map_parameters.support_radius, simulation_2d,
+      kernel_method);
 }
 
-BenderBoundaryBody SceneLoader::createBenderBoxContainer(
+RigidBoundaryBody SceneLoader::createBenderBoxContainer(
     const std::array<Real, 3> &domain_minimum,
     const std::array<Real, 3> &domain_maximum,
     const BoundaryMapParameters &map_parameters,
     const std::array<std::int32_t, 6> &closed_faces) {
-  BenderBoundaryBody result;
+  RigidBoundaryBody result;
   std::array<Real, 3> local_minimum;
   std::array<Real, 3> local_maximum;
   for (int axis = 0; axis < 3; ++axis) {
@@ -341,11 +362,11 @@ BenderBoundaryBody SceneLoader::createBenderBoxContainer(
     local_minimum[axis] = domain_minimum[axis] - result.position[axis];
     local_maximum[axis] = domain_maximum[axis] - result.position[axis];
   }
-  result.boundary_map = createBoxBoundaryMap(
+  result.bender_boundary_map = createBoxBoundaryMap(
       local_minimum, local_maximum, map_parameters.support_radius,
       map_parameters.particle_radius, map_parameters.resolution,
       map_parameters.simulation_2d, map_parameters.thickness, false,
-      closed_faces);
+      closed_faces, map_parameters.kernel_method);
   const std::array<Real, 3> size = {domain_maximum[0] - domain_minimum[0],
                                     domain_maximum[1] - domain_minimum[1],
                                     domain_maximum[2] - domain_minimum[2]};
@@ -353,11 +374,11 @@ BenderBoundaryBody SceneLoader::createBenderBoxContainer(
   return result;
 }
 
-BenderBoundaryBody
-SceneLoader::createBenderBoxBody(const std::array<Real, 3> &size, Real density,
-                                 const RigidBodyParameters &rigid_body,
-                                 const BoundaryMapParameters &map_parameters) {
-  BenderBoundaryBody result;
+RigidBoundaryBody SceneLoader::createBoxRigidBoundaryBody(
+    const std::array<Real, 3> &size, Real density,
+    const RigidBodyParameters &rigid_body,
+    const BoundaryMapParameters &map_parameters) {
+  RigidBoundaryBody result;
   result.position = rigid_body.position;
   result.rotation = rigid_body.rotation;
   result.velocity = rigid_body.velocity;
@@ -376,20 +397,22 @@ SceneLoader::createBenderBoxBody(const std::array<Real, 3> &size, Real density,
       Real{-0.5} * size[0], Real{-0.5} * size[1], Real{-0.5} * size[2]};
   const std::array<Real, 3> local_maximum = {
       Real{0.5} * size[0], Real{0.5} * size[1], Real{0.5} * size[2]};
-  result.boundary_map = createBoxBoundaryMap(
+  result.bender_boundary_map = createBoxBoundaryMap(
       local_minimum, local_maximum, map_parameters.support_radius,
       map_parameters.particle_radius, map_parameters.resolution,
       map_parameters.simulation_2d, map_parameters.thickness, true,
-      {1, 1, 1, 1, 1, 1});
+      {1, 1, 1, 1, 1, 1}, map_parameters.kernel_method);
+  result.akinci_boundary_particles = sampleBoxBoundary(
+      local_minimum, local_maximum, Real{2} * map_parameters.particle_radius,
+      map_parameters.simulation_2d);
   return result;
 }
 
-BenderBoundaryBody
-SceneLoader::createBenderSampledBody(SampledRigidBodyGeometry geometry,
-                                     Real density,
-                                     const RigidBodyParameters &rigid_body) {
-  BenderBoundaryBody result;
-  result.boundary_map = std::move(geometry.boundary_map);
+RigidBoundaryBody SceneLoader::createSampledRigidBoundaryBody(
+    SampledRigidBodyGeometry geometry, Real density,
+    const RigidBodyParameters &rigid_body) {
+  RigidBoundaryBody result;
+  result.bender_boundary_map = std::move(geometry.boundary_map);
   result.position = rigid_body.position;
   result.rotation = rigid_body.rotation;
   result.velocity = rigid_body.velocity;
@@ -405,12 +428,12 @@ SceneLoader::createBenderSampledBody(SampledRigidBodyGeometry geometry,
   for (int x = 0; x < 2; ++x) {
     for (int y = 0; y < 2; ++y) {
       for (int z = 0; z < 2; ++z) {
-        const Real point[3] = {x == 0 ? result.boundary_map.box_min[0]
-                                      : result.boundary_map.box_max[0],
-                               y == 0 ? result.boundary_map.box_min[1]
-                                      : result.boundary_map.box_max[1],
-                               z == 0 ? result.boundary_map.box_min[2]
-                                      : result.boundary_map.box_max[2]};
+        const Real point[3] = {x == 0 ? result.bender_boundary_map.box_min[0]
+                                      : result.bender_boundary_map.box_max[0],
+                               y == 0 ? result.bender_boundary_map.box_min[1]
+                                      : result.bender_boundary_map.box_max[1],
+                               z == 0 ? result.bender_boundary_map.box_min[2]
+                                      : result.bender_boundary_map.box_max[2]};
         maximum_squared_distance = std::max(
             maximum_squared_distance,
             point[0] * point[0] + point[1] * point[1] + point[2] * point[2]);
@@ -418,12 +441,14 @@ SceneLoader::createBenderSampledBody(SampledRigidBodyGeometry geometry,
     }
   }
   result.maximum_distance = std::sqrt(maximum_squared_distance);
-  result.boundary_map.contact_geometry_kind = 1;
+  result.bender_boundary_map.contact_geometry_kind = 1;
+  result.akinci_boundary_particles =
+      result.bender_boundary_map.contact_local_points;
   return result;
 }
 
 std::unique_ptr<BoundaryModel>
-SceneLoader::createBenderBoundary(std::vector<BenderBoundaryBody> bodies,
+SceneLoader::createBenderBoundary(std::vector<RigidBoundaryBody> bodies,
                                   std::int64_t fluid_particle_count) {
   return std::make_unique<BoundaryModelBender2019>(std::move(bodies),
                                                    fluid_particle_count);

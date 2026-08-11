@@ -12,6 +12,7 @@
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 #include "hagelslag/boundaries/_boundary_model_akinci2012.h"
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
+#include "hagelslag/forces/viscosity/_viscosity_standard.h"
 #include "hagelslag/geometry/_signed_distance_geometry.h"
 #include "hagelslag/sim/_scene_loader.h"
 #include "hagelslag/sim/_simulation_factory.h"
@@ -121,8 +122,8 @@ void testAkinciVolumes() {
   const Real positions[] = {Real{0}, Real{0},   Real{0}, Real{0.1}, Real{0},
                             Real{0}, Real{0.2}, Real{0}, Real{0}};
   Real volumes[3] = {};
-  hagelslag::computeAkinciBoundaryVolumes(positions, 3, Real{0.2}, true,
-                                          volumes);
+  hagelslag::computeAkinciBoundaryVolumes(
+      positions, 3, Real{0.2}, true, hagelslag::KernelMethod::Cubic, volumes);
   for (Real volume : volumes) {
     require(std::isfinite(volume) && volume > Real{0},
             "Akinci boundary volumes must be positive and finite");
@@ -131,11 +132,123 @@ void testAkinciVolumes() {
   }
 }
 
+void testStandardViscosityFluidTerm(bool simulation_2d) {
+  const Real support_radius = Real{0.1};
+  const Real positions[6] = {Real{0},    Real{0}, Real{0},
+                             Real{0.05}, Real{0}, Real{0}};
+  const Real velocities[6] = {Real{1}, Real{0}, Real{0},
+                              Real{0}, Real{0}, Real{0}};
+  const Real densities[2] = {Real{900}, Real{800}};
+  const Real volumes[2] = {Real{0.001}, Real{0.0012}};
+  const bool active[2] = {true, true};
+  const std::int64_t offsets[3] = {0, 1, 2};
+  const unsigned int indices[2] = {1, 0};
+  const std::int64_t boundary_offsets[3] = {0, 0, 0};
+  Real gradients[6] = {};
+  for (std::int64_t particle = 0; particle < 2; ++particle) {
+    const std::int64_t neighbor = 1 - particle;
+    const Real displacement[3] = {
+        positions[3 * particle] - positions[3 * neighbor], Real{0}, Real{0}};
+    Real gradient[3];
+    hagelslag::SimulationKernel::gradW(displacement, support_radius, gradient,
+                                       simulation_2d,
+                                       hagelslag::KernelMethod::Cubic);
+    for (int component = 0; component < 3; ++component)
+      gradients[3 * particle + component] =
+          volumes[neighbor] * gradient[component];
+  }
+
+  hagelslag::FluidModelView fluid;
+  fluid.positions = positions;
+  fluid.velocities = velocities;
+  fluid.densities = densities;
+  fluid.volumes = volumes;
+  fluid.active = active;
+  fluid.capacity = 2;
+  fluid.active_count = 2;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = support_radius;
+  fluid.sim2d = simulation_2d;
+  fluid.neighborhood = {offsets,          indices, gradients,
+                        boundary_offsets, nullptr, 2};
+  hagelslag::SimulationParameters parameters;
+  parameters.viscosity = Real{0.01};
+  parameters.boundary_viscosity = Real{0};
+  Real acceleration[6] = {};
+  hagelslag::applyViscosityStandardSerial(fluid, parameters, acceleration);
+
+  const Real displacement = positions[0] - positions[3];
+  const Real projected_velocity =
+      (velocities[0] - velocities[3]) * displacement;
+  const Real dimension_factor = simulation_2d ? Real{8} : Real{10};
+  const Real expected = dimension_factor * parameters.viscosity *
+                        fluid.density0 / densities[1] * projected_velocity /
+                        (displacement * displacement +
+                         Real{0.01} * support_radius * support_radius) *
+                        gradients[0];
+  requireNear(acceleration[0], expected,
+              std::max(Real{1.0e-5}, std::abs(expected) * Real{2.0e-5}),
+              simulation_2d ? "2D standard viscosity coefficient"
+                            : "3D standard viscosity coefficient");
+}
+
+void testStandardViscosityAkinciBoundaryTerm() {
+  const Real support_radius = Real{0.1};
+  const Real positions[3] = {Real{0.05}, Real{0}, Real{0}};
+  const Real velocities[3] = {Real{1}, Real{0}, Real{0}};
+  const Real densities[1] = {Real{900}};
+  const Real volumes[1] = {Real{0.001}};
+  const bool active[1] = {true};
+  const Real boundary_positions[3] = {Real{0}, Real{0}, Real{0}};
+  const Real boundary_velocities[3] = {Real{0}, Real{0}, Real{0}};
+  const Real boundary_volumes[1] = {Real{0.0015}};
+  const std::int64_t fluid_offsets[2] = {0, 0};
+  const std::int64_t boundary_offsets[2] = {0, 1};
+  const unsigned int boundary_indices[1] = {0};
+
+  hagelslag::FluidModelView fluid;
+  fluid.positions = positions;
+  fluid.velocities = velocities;
+  fluid.densities = densities;
+  fluid.volumes = volumes;
+  fluid.active = active;
+  fluid.boundary_positions = boundary_positions;
+  fluid.boundary_velocities = boundary_velocities;
+  fluid.boundary_volumes = boundary_volumes;
+  fluid.capacity = 1;
+  fluid.active_count = 1;
+  fluid.boundary_count = 1;
+  fluid.boundary_body_count = 1;
+  fluid.boundary_mode = 0;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = support_radius;
+  fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
+                        boundary_offsets, boundary_indices, 1};
+  hagelslag::SimulationParameters parameters;
+  parameters.viscosity = Real{0};
+  parameters.boundary_viscosity = Real{0.02};
+  Real acceleration[3] = {};
+  hagelslag::applyViscosityStandardSerial(fluid, parameters, acceleration);
+
+  Real gradient[3];
+  hagelslag::SimulationKernel::gradW(positions, support_radius, gradient, false,
+                                     hagelslag::KernelMethod::Cubic);
+  const Real distance_squared = positions[0] * positions[0];
+  const Real expected =
+      Real{10} * parameters.boundary_viscosity *
+      (fluid.density0 * boundary_volumes[0] / densities[0]) * positions[0] /
+      (distance_squared + Real{0.01} * support_radius * support_radius) *
+      gradient[0];
+  requireNear(acceleration[0], expected,
+              std::max(Real{1.0e-5}, std::abs(expected) * Real{2.0e-5}),
+              "Akinci standard boundary viscosity coefficient");
+}
+
 std::array<Real, 4> queryBoxBoundary(bool solid_inside, Real x) {
   const auto boundary_map = hagelslag::createBoxBoundaryMap(
       {Real{-0.5}, Real{-0.5}, Real{-0.5}}, {Real{0.5}, Real{0.5}, Real{0.5}},
       Real{0.2}, Real{0.05}, {8, 8, 8}, false, Real{0}, solid_inside,
-      {1, 1, 1, 1, 1, 1});
+      {1, 1, 1, 1, 1, 1}, hagelslag::KernelMethod::Cubic);
   const Real body_position[3] = {};
   const Real body_rotation[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
                                  Real{0}, Real{0}, Real{0}, Real{1}};
@@ -313,6 +426,9 @@ int main() {
     testCubicKernel();
     testSignedDistanceGeometry();
     testAkinciVolumes();
+    testStandardViscosityFluidTerm(false);
+    testStandardViscosityFluidTerm(true);
+    testStandardViscosityAkinciBoundaryTerm();
     testBenderBoundaryOrientation();
     testInitializationAndFactors(false);
     testInitializationAndFactors(true);

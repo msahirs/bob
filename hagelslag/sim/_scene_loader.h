@@ -7,6 +7,7 @@
 
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 #include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/boundaries/_rigid_boundary_body.h"
 #include "hagelslag/geometry/_particle_sampling.h"
 #include "hagelslag/sim/_simulation.h"
 
@@ -26,6 +27,7 @@ struct BoundaryMapParameters {
   std::array<std::int32_t, 3> resolution{};
   Real thickness = Real{0};
   bool simulation_2d = false;
+  KernelMethod kernel_method = KernelMethod::Cubic;
 };
 
 struct SampledRigidBodyGeometry {
@@ -93,28 +95,32 @@ public:
 
   static std::unique_ptr<Simulation>
   loadDamBreakScene(const DamBreakSceneParameters &parameters,
-                    std::vector<BenderBoundaryBody> dynamic_bodies = {});
+                    std::vector<RigidBoundaryBody> dynamic_bodies = {});
 
   static std::unique_ptr<BoundaryModel>
   createAkinciBoxBoundary(const std::array<Real, 3> &domain_minimum,
                           const std::array<Real, 3> &domain_maximum,
-                          Real particle_spacing, Real support_radius,
-                          bool simulation_2d);
+                          Real particle_spacing,
+                          const BoundaryMapParameters &map_parameters,
+                          const std::array<std::int32_t, 6> &closed_faces,
+                          KernelMethod kernel_method,
+                          std::vector<RigidBoundaryBody> dynamic_bodies = {});
 
-  static BenderBoundaryBody
+  static RigidBoundaryBody
   createBenderBoxContainer(const std::array<Real, 3> &domain_minimum,
                            const std::array<Real, 3> &domain_maximum,
                            const BoundaryMapParameters &map_parameters,
                            const std::array<std::int32_t, 6> &closed_faces);
 
-  static BenderBoundaryBody
-  createBenderBoxBody(const std::array<Real, 3> &size, Real density,
-                      const RigidBodyParameters &rigid_body,
-                      const BoundaryMapParameters &map_parameters);
+  static RigidBoundaryBody
+  createBoxRigidBoundaryBody(const std::array<Real, 3> &size, Real density,
+                             const RigidBodyParameters &rigid_body,
+                             const BoundaryMapParameters &map_parameters);
 
-  static BenderBoundaryBody
-  createBenderSampledBody(SampledRigidBodyGeometry geometry, Real density,
-                          const RigidBodyParameters &rigid_body);
+  static RigidBoundaryBody
+  createSampledRigidBoundaryBody(SampledRigidBodyGeometry geometry,
+                                 Real density,
+                                 const RigidBodyParameters &rigid_body);
 
   static std::unique_ptr<Simulation>
   createSimulation(FluidInitialState fluid,
@@ -123,7 +129,7 @@ public:
                    Real initial_time_step_size, bool simulation_2d);
 
   static std::unique_ptr<BoundaryModel>
-  createBenderBoundary(std::vector<BenderBoundaryBody> bodies,
+  createBenderBoundary(std::vector<RigidBoundaryBody> bodies,
                        std::int64_t fluid_particle_count);
 };
 

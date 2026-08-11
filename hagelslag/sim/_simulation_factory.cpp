@@ -7,7 +7,7 @@ namespace hagelslag {
 std::unique_ptr<Simulation>
 SimulationFactory::create(SimulationMethod method,
                           const DamBreakSceneParameters &scene_parameters,
-                          std::vector<BenderBoundaryBody> dynamic_bodies,
+                          std::vector<RigidBoundaryBody> dynamic_bodies,
                           const DFSPHParameters &dfsph_parameters) {
   std::unique_ptr<Simulation> simulation = SceneLoader::loadDamBreakScene(
       scene_parameters, std::move(dynamic_bodies));

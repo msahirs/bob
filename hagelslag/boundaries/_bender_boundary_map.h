@@ -31,28 +31,13 @@ struct BenderBoundaryMap {
   std::vector<Real> pair_contact_weights;
 };
 
-// Complete native description of one Bender boundary body. The volume map and
-// rigid state travel together so the simulation has one authoritative body
-// object instead of parallel Python and C++ state paths.
-struct BenderBoundaryBody {
-  BenderBoundaryMap boundary_map;
-  std::array<Real, 3> position{};
-  std::array<Real, 9> rotation{Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
-                               Real{0}, Real{0}, Real{0}, Real{1}};
-  std::array<Real, 3> velocity{};
-  std::array<Real, 3> angular_velocity{};
-  bool dynamic = false;
-  Real inverse_mass = Real{0};
-  std::array<Real, 9> local_inverse_inertia{};
-  Real maximum_distance = Real{0};
-};
-
 BenderBoundaryMap
 createBoxBoundaryMap(const std::array<Real, 3> &box_min,
                      const std::array<Real, 3> &box_max, Real support_radius,
                      Real particle_radius,
                      const std::array<std::int32_t, 3> &resolution,
                      bool simulation_2d, Real thickness, bool solid_inside,
-                     const std::array<std::int32_t, 6> &closed_faces);
+                     const std::array<std::int32_t, 6> &closed_faces,
+                     KernelMethod kernel_method);
 
 } // namespace hagelslag

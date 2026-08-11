@@ -1,67 +1,277 @@
 #include "hagelslag/boundaries/_boundary_model_akinci2012.h"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 
+#include <omp.h>
+
 #include "CompactNSearch.h"
+#include "hagelslag/boundaries/_rigid_body.h"
+#include "hagelslag/boundaries/_rigid_contact_generator.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 
 namespace hagelslag {
+namespace {
+
+template <class T, std::size_t N>
+void append(std::vector<T> &target, const std::array<T, N> &source) {
+  target.insert(target.end(), source.begin(), source.end());
+}
+
+} // namespace
 
 void computeAkinciBoundaryVolumes(const Real *positions,
                                   std::int64_t particle_count,
                                   Real support_radius, bool simulation_2d,
-                                  Real *volumes) {
-  CompactNSearch::NeighborhoodSearch neighborhood_search(support_radius);
-  neighborhood_search.add_point_set(
-      positions, static_cast<std::size_t>(particle_count), false, false, true);
-  neighborhood_search.find_neighbors();
-  const auto &particles = neighborhood_search.point_set(0);
-  const Real kernel_at_origin =
-      SimulationKernel::W(Real{0}, support_radius, simulation_2d);
+                                  KernelMethod kernel_method, Real *volumes) {
+  CompactNSearch::NeighborhoodSearch search(support_radius);
+  search.add_point_set(positions, static_cast<std::size_t>(particle_count),
+                       false, false, true);
+  search.find_neighbors();
+  const auto &particles = search.point_set(0);
+  const Real origin = SimulationKernel::W(Real{0}, support_radius,
+                                          simulation_2d, kernel_method);
 #pragma omp parallel for schedule(static)
   for (std::int64_t i = 0; i < particle_count; ++i) {
-    Real kernel_sum = kernel_at_origin;
-    const auto &neighbors =
-        particles.neighbor_list(0, static_cast<unsigned int>(i));
-    for (const unsigned int neighbor : neighbors) {
-      const Real displacement[3] = {
-          positions[3 * i] - positions[3 * neighbor],
-          positions[3 * i + 1] - positions[3 * neighbor + 1],
-          positions[3 * i + 2] - positions[3 * neighbor + 2],
-      };
-      const Real distance = std::sqrt(displacement[0] * displacement[0] +
-                                      displacement[1] * displacement[1] +
-                                      displacement[2] * displacement[2]);
-      kernel_sum +=
-          SimulationKernel::W(distance, support_radius, simulation_2d);
+    Real sum = origin;
+    for (const unsigned int neighbor :
+         particles.neighbor_list(0, static_cast<unsigned int>(i))) {
+      const Real dx = positions[3 * i] - positions[3 * neighbor];
+      const Real dy = positions[3 * i + 1] - positions[3 * neighbor + 1];
+      const Real dz = positions[3 * i + 2] - positions[3 * neighbor + 2];
+      sum += SimulationKernel::W(std::sqrt(dx * dx + dy * dy + dz * dz),
+                                 support_radius, simulation_2d, kernel_method);
     }
-    volumes[i] = Real{1} / kernel_sum;
+    volumes[i] = Real{1} / sum;
   }
 }
 
-BoundaryModelAkinci2012::BoundaryModelAkinci2012(const Real *positions,
-                                                 const Real *volumes,
-                                                 std::int64_t particle_count)
-    : positions_(positions, positions + 3 * particle_count),
-      velocities_(static_cast<std::size_t>(3 * particle_count), Real{0}),
-      volumes_(volumes, volumes + particle_count),
-      particle_count_(particle_count),
-      body_dynamic_(std::make_unique<bool[]>(1)) {
-  body_dynamic_[0] = false;
+BoundaryModelAkinci2012::BoundaryModelAkinci2012(
+    std::vector<RigidBoundaryBody> bodies, Real support_radius,
+    bool simulation_2d, KernelMethod kernel_method)
+    : body_count_(static_cast<std::int64_t>(bodies.size())),
+      body_positions_(3 * bodies.size()), body_rotations_(9 * bodies.size()),
+      body_velocities_(3 * bodies.size()),
+      body_angular_velocities_(3 * bodies.size()),
+      body_dynamic_(std::make_unique<bool[]>(bodies.size())),
+      body_inverse_masses_(bodies.size()),
+      body_local_inverse_inertia_(9 * bodies.size()),
+      body_world_inverse_inertia_(9 * bodies.size()),
+      body_maximum_distances_(bodies.size()),
+      force_thread_count_(std::max(1, omp_get_max_threads())),
+      force_slot_size_(std::max<std::int64_t>(
+          3, (64 + static_cast<std::int64_t>(sizeof(Real)) - 1) /
+                 static_cast<std::int64_t>(sizeof(Real)))) {
+  for (std::size_t body = 0; body < bodies.size(); ++body) {
+    RigidBoundaryBody &source = bodies[body];
+    std::copy_n(source.position.data(), 3, body_positions_.data() + 3 * body);
+    std::copy_n(source.rotation.data(), 9, body_rotations_.data() + 9 * body);
+    std::copy_n(source.velocity.data(), 3, body_velocities_.data() + 3 * body);
+    std::copy_n(source.angular_velocity.data(), 3,
+                body_angular_velocities_.data() + 3 * body);
+    body_dynamic_[body] = source.dynamic;
+    has_dynamic_body_ |= source.dynamic;
+    body_inverse_masses_[body] = source.dynamic ? source.inverse_mass : Real{0};
+    std::copy_n(source.local_inverse_inertia.data(), 9,
+                body_local_inverse_inertia_.data() + 9 * body);
+    body_maximum_distances_[body] = source.maximum_distance;
+    const std::size_t samples = source.akinci_boundary_particles.size() / 3;
+    local_positions_.insert(local_positions_.end(),
+                            source.akinci_boundary_particles.begin(),
+                            source.akinci_boundary_particles.end());
+    particle_body_indices_.insert(particle_body_indices_.end(), samples,
+                                  static_cast<std::int32_t>(body));
+
+    BenderBoundaryMap &map = source.bender_boundary_map;
+    append(box_min_, map.box_min);
+    append(box_max_, map.box_max);
+    append(domain_min_, map.domain_min);
+    append(domain_max_, map.domain_max);
+    append(resolution_, map.resolution);
+    append(cell_size_, map.cell_size);
+    append(inverse_cell_size_, map.inverse_cell_size);
+    cells_.insert(cells_.end(), map.cells.begin(), map.cells.end());
+    signed_distance_.insert(signed_distance_.end(), map.signed_distance.begin(),
+                            map.signed_distance.end());
+    cell_offsets_.push_back(cell_offsets_.back() + map.cells.size() / 32);
+    node_offsets_.push_back(node_offsets_.back() + map.signed_distance.size());
+    append(closed_faces_, map.closed_faces);
+    contact_geometry_kinds_.push_back(map.contact_geometry_kind);
+    contact_local_points_.insert(contact_local_points_.end(),
+                                 map.contact_local_points.begin(),
+                                 map.contact_local_points.end());
+    contact_weights_.insert(contact_weights_.end(), map.contact_weights.begin(),
+                            map.contact_weights.end());
+    contact_point_offsets_.push_back(contact_point_offsets_.back() +
+                                     map.contact_local_points.size() / 3);
+    pair_contact_local_points_.insert(pair_contact_local_points_.end(),
+                                      map.pair_contact_local_points.begin(),
+                                      map.pair_contact_local_points.end());
+    pair_contact_weights_.insert(pair_contact_weights_.end(),
+                                 map.pair_contact_weights.begin(),
+                                 map.pair_contact_weights.end());
+    pair_contact_point_offsets_.push_back(pair_contact_point_offsets_.back() +
+                                          map.pair_contact_local_points.size() /
+                                              3);
+  }
+  particle_count_ = static_cast<std::int64_t>(particle_body_indices_.size());
+  positions_.resize(3 * particle_count_);
+  velocities_.resize(3 * particle_count_);
+  volumes_.resize(particle_count_);
+  if (has_dynamic_body_) {
+    const std::size_t size =
+        bodies.size() * force_thread_count_ * force_slot_size_;
+    reaction_forces_.assign(size, Real{0});
+    reaction_torques_.assign(size, Real{0});
+  }
+  updateWorldInverseInertia();
+  updateBoundaryParticles();
+  computeAkinciBoundaryVolumes(positions_.data(), particle_count_,
+                               support_radius, simulation_2d, kernel_method,
+                               volumes_.data());
 }
 
-void BoundaryModelAkinci2012::update(FluidModel & /*fluid_model*/,
-                                     Real * /*diagnostics*/) {}
+void BoundaryModelAkinci2012::updateBoundaryParticles() {
+#pragma omp parallel for schedule(static)
+  for (std::int64_t sample = 0; sample < particle_count_; ++sample) {
+    const std::int64_t body = particle_body_indices_[sample];
+    const Real *local = local_positions_.data() + 3 * sample;
+    const Real *rotation = body_rotations_.data() + 9 * body;
+    Real *world = positions_.data() + 3 * sample;
+    for (int row = 0; row < 3; ++row)
+      world[row] =
+          body_positions_[3 * body + row] + rotation[3 * row] * local[0] +
+          rotation[3 * row + 1] * local[1] + rotation[3 * row + 2] * local[2];
+    const Real arm[3] = {world[0] - body_positions_[3 * body],
+                         world[1] - body_positions_[3 * body + 1],
+                         world[2] - body_positions_[3 * body + 2]};
+    const Real *omega = body_angular_velocities_.data() + 3 * body;
+    velocities_[3 * sample] =
+        body_velocities_[3 * body] + omega[1] * arm[2] - omega[2] * arm[1];
+    velocities_[3 * sample + 1] =
+        body_velocities_[3 * body + 1] + omega[2] * arm[0] - omega[0] * arm[2];
+    velocities_[3 * sample + 2] =
+        body_velocities_[3 * body + 2] + omega[0] * arm[1] - omega[1] * arm[0];
+  }
+}
+
+void BoundaryModelAkinci2012::update(FluidModel &, Real *) {
+  updateBoundaryParticles();
+}
 
 void BoundaryModelAkinci2012::addToFluidModelView(FluidModelView &view) {
   view.boundary_positions = positions_.data();
   view.boundary_velocities = velocities_.data();
   view.boundary_volumes = volumes_.data();
   view.boundary_count = particle_count_;
-  view.boundary_body_count = 1;
+  view.boundary_body_count = body_count_;
   view.boundary_mode = 0;
+  view.boundary_body_indices = particle_body_indices_.data();
+  view.body_position = body_positions_.data();
+  view.body_inv_mass = body_inverse_masses_.data();
+  view.body_world_inertia_inverse = body_world_inverse_inertia_.data();
   view.body_dynamic = body_dynamic_.get();
-  view.body_angular_velocity = body_angular_velocity_;
+  view.body_angular_velocity = body_angular_velocities_.data();
+  view.body_force = has_dynamic_body_ ? reaction_forces_.data() : nullptr;
+  view.body_torque = has_dynamic_body_ ? reaction_torques_.data() : nullptr;
+  view.force_thread_stride = force_thread_count_;
+  view.force_slot_reals = force_slot_size_;
+}
+
+void BoundaryModelAkinci2012::clearReactionForces() {
+  std::fill(reaction_forces_.begin(), reaction_forces_.end(), Real{0});
+  std::fill(reaction_torques_.begin(), reaction_torques_.end(), Real{0});
+}
+
+void BoundaryModelAkinci2012::applyReactionForces(Real dt,
+                                                  const Real *gravity) {
+  if (!has_dynamic_body_)
+    return;
+#pragma omp parallel for schedule(static)
+  for (std::int64_t body = 0; body < body_count_; ++body) {
+    if (!body_dynamic_[body])
+      continue;
+    Real force[3] = {}, torque[3] = {};
+    for (std::int64_t thread = 0; thread < force_thread_count_; ++thread) {
+      const std::int64_t base =
+          (body * force_thread_count_ + thread) * force_slot_size_;
+      for (int component = 0; component < 3; ++component) {
+        force[component] += reaction_forces_[base + component];
+        torque[component] += reaction_torques_[base + component];
+      }
+    }
+    for (int component = 0; component < 3; ++component)
+      body_velocities_[3 * body + component] +=
+          dt * (body_inverse_masses_[body] * force[component] +
+                (gravity == nullptr ? Real{0} : gravity[component]));
+    const Real *inverse = body_world_inverse_inertia_.data() + 9 * body;
+    for (int row = 0; row < 3; ++row)
+      body_angular_velocities_[3 * body + row] +=
+          dt *
+          (inverse[3 * row] * torque[0] + inverse[3 * row + 1] * torque[1] +
+           inverse[3 * row + 2] * torque[2]);
+  }
+}
+
+void BoundaryModelAkinci2012::consumeDivergenceReaction(Real dt) {
+  applyReactionForces(dt, nullptr);
+}
+void BoundaryModelAkinci2012::beginNonPressureForces() {
+  clearReactionForces();
+}
+void BoundaryModelAkinci2012::consumeNonPressureReactionAndGravity(
+    Real dt, const Real *gravity) {
+  applyReactionForces(dt, gravity);
+}
+void BoundaryModelAkinci2012::updateContactPointVelocities() {
+  updateBoundaryParticles();
+}
+void BoundaryModelAkinci2012::consumePressureReaction(Real dt) {
+  applyReactionForces(dt, nullptr);
+}
+
+void BoundaryModelAkinci2012::updateWorldInverseInertia() {
+#pragma omp parallel for schedule(static)
+  for (std::int64_t body = 0; body < body_count_; ++body)
+    computeWorldInverseInertia(body_rotations_.data() + 9 * body,
+                               body_local_inverse_inertia_.data() + 9 * body,
+                               body_world_inverse_inertia_.data() + 9 * body);
+}
+
+void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, Real tolerance,
+                                                   int maximum_iterations,
+                                                   Real *diagnostics) {
+  if (!has_dynamic_body_)
+    return;
+  updateWorldInverseInertia();
+  solveNativeRigidContacts(
+      contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
+      closed_faces_.data(), contact_local_points_.data(),
+      contact_weights_.data(), contact_point_offsets_.data(),
+      pair_contact_local_points_.data(), pair_contact_weights_.data(),
+      pair_contact_point_offsets_.data(), domain_min_.data(),
+      domain_max_.data(), resolution_.data(), cell_size_.data(),
+      inverse_cell_size_.data(), cell_offsets_.data(), cells_.data(),
+      node_offsets_.data(), signed_distance_.data(), body_count_,
+      body_positions_.data(), body_rotations_.data(),
+      body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
+      body_velocities_.data(), body_angular_velocities_.data(), dt, tolerance,
+      maximum_iterations, diagnostics);
+#pragma omp parallel for schedule(static)
+  for (std::int64_t body = 0; body < body_count_; ++body) {
+    if (!body_dynamic_[body])
+      continue;
+    Real position[3], rotation[9];
+    predictRigidPose(
+        body_positions_.data() + 3 * body, body_rotations_.data() + 9 * body,
+        body_velocities_.data() + 3 * body,
+        body_angular_velocities_.data() + 3 * body, dt, position, rotation);
+    std::copy_n(position, 3, body_positions_.data() + 3 * body);
+    std::copy_n(rotation, 9, body_rotations_.data() + 9 * body);
+  }
+  updateWorldInverseInertia();
+  updateBoundaryParticles();
 }
 
 } // namespace hagelslag

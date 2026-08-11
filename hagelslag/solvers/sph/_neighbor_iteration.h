@@ -56,11 +56,13 @@ inline bool boundaryNeighbor(const FluidModelView &fluid, int64_t particle,
     body = ordinal;
     slot = body * fluid.boundary_count + particle;
   } else {
-    body = 0;
     const int64_t edge =
         fluid.neighborhood.boundary_neighbor_offsets[particle] + ordinal;
     slot = static_cast<int64_t>(
         fluid.neighborhood.boundary_neighbor_indices[edge]);
+    body = fluid.boundary_body_indices == nullptr
+               ? int64_t{0}
+               : static_cast<int64_t>(fluid.boundary_body_indices[slot]);
   }
   return hasValidBoundaryVolume(fluid, slot);
 }

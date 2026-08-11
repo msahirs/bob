@@ -136,10 +136,20 @@ class DFSPH:
         viscosity_methods = {
             "none": self._native.ViscosityMethod.Disabled,
             "standard": self._native.ViscosityMethod.Standard,
+            "bender2017": self._native.ViscosityMethod.Bender2017,
         }
         parameters.viscosity_method = viscosity_methods[
             self.config.viscosity_method.lower()
         ]
+        kernel_methods = {
+            "cubic": self._native.KernelMethod.Cubic,
+            "precomputed_cubic": self._native.KernelMethod.PrecomputedCubic,
+        }
+        parameters.kernel_method = kernel_methods[self.config.kernel_method]
+        parameters.maximum_viscosity_iterations = int(
+            self.config.max_viscosity_iterations
+        )
+        parameters.maximum_viscosity_error = float(self.config.max_viscosity_error)
         parameters.gravity = self.config.gravity
         return parameters
 
@@ -199,7 +209,7 @@ class DFSPH:
             rigid_body.angular_velocity = definition.angular_velocity
             if isinstance(definition.geometry, BoxGeometry):
                 bodies.append(
-                    self._native.create_bender_box_body(
+                    self._native.create_box_rigid_boundary_body(
                         definition.geometry.size,
                         definition.density,
                         rigid_body,
@@ -217,7 +227,7 @@ class DFSPH:
                 geometry.inertia_per_density
             )
             bodies.append(
-                self._native.create_bender_sampled_body(
+                self._native.create_sampled_rigid_boundary_body(
                     sampled, definition.density, rigid_body
                 )
             )

@@ -68,7 +68,8 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/boundaries/_rigid_contact_solver.cpp
   hagelslag/search/_neighborhood_search.cpp
   hagelslag/solvers/sph/_time_step.cpp
-  hagelslag/forces/viscosity/_viscosity.cpp
+  hagelslag/forces/viscosity/_viscosity_standard.cpp
+  hagelslag/forces/viscosity/_viscosity_bender2017.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_divergence.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_factor.cpp
@@ -77,16 +78,13 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/solvers/dfsph/_step_record_dfsph.cpp
   extern/CompactNSearch/src/CompactNSearch.cpp)
 
-file(GLOB_RECURSE HAGELSLAG_NATIVE_HEADERS CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/hagelslag/*.h"
-  "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include/*.h")
-
 function(hagelslag_add_native_module precision use_double)
   set(bitcode_directory "${CMAKE_CURRENT_BINARY_DIR}/bitcode/${precision}")
   set(bitcode_files)
   foreach(source IN LISTS HAGELSLAG_NATIVE_CORE_SOURCES)
     string(MD5 source_id "${source}")
     set(bitcode_file "${bitcode_directory}/${source_id}.bc")
+    set(dependency_file "${bitcode_directory}/${source_id}.d")
     set(precision_flags)
     if(use_double)
       list(APPEND precision_flags -DUSE_DOUBLE)
@@ -96,14 +94,16 @@ function(hagelslag_add_native_module precision use_double)
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${bitcode_directory}"
       COMMAND
         "${HAGELSLAG_CLANGXX}"
-        -std=c++20 -O3 -gline-tables-only -DNDEBUG -DHAGELSLAG_ANALYTIC_KERNEL
-        -march=native -fno-math-errno -fopenmp -fPIC -emit-llvm -c
+        -std=c++20 -O3 -gline-tables-only -DNDEBUG
+        -march=native -fno-math-errno -fopenmp -fPIC -emit-llvm -MMD
+        "-MF${dependency_file}" -c
         ${precision_flags}
         "-I${CMAKE_CURRENT_SOURCE_DIR}"
         "-I${HAGELSLAG_COMPACT_NSEARCH_DIR}/include"
         "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
         -o "${bitcode_file}"
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}" ${HAGELSLAG_NATIVE_HEADERS}
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
+      DEPFILE "${dependency_file}"
       VERBATIM)
     list(APPEND bitcode_files "${bitcode_file}")
   endforeach()
@@ -142,8 +142,7 @@ function(hagelslag_add_native_module precision use_double)
     "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include")
   target_compile_definitions(
     "${module_name}" PRIVATE
-    HAGELSLAG_NATIVE_MODULE_NAME=${module_name}
-    HAGELSLAG_ANALYTIC_KERNEL)
+    HAGELSLAG_NATIVE_MODULE_NAME=${module_name})
   if(use_double)
     target_compile_definitions("${module_name}" PRIVATE USE_DOUBLE)
   endif()
@@ -164,8 +163,6 @@ function(hagelslag_add_native_module precision use_double)
     target_include_directories(
       hagelslag_native_tests SYSTEM PRIVATE
       "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include")
-    target_compile_definitions(
-      hagelslag_native_tests PRIVATE HAGELSLAG_ANALYTIC_KERNEL)
     target_compile_options(
       hagelslag_native_tests PRIVATE -O3 -march=native -fno-math-errno
                                       -Wall -Wextra

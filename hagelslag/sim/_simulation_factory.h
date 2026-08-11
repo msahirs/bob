@@ -18,7 +18,7 @@ public:
   static std::unique_ptr<Simulation>
   create(SimulationMethod method,
          const DamBreakSceneParameters &scene_parameters,
-         std::vector<BenderBoundaryBody> dynamic_bodies,
+         std::vector<RigidBoundaryBody> dynamic_bodies,
          const DFSPHParameters &dfsph_parameters);
 };
 

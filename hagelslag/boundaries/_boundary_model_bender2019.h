@@ -7,12 +7,13 @@
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 #include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/boundaries/_rigid_boundary_body.h"
 
 namespace hagelslag {
 
 class BoundaryModelBender2019 final : public BoundaryModel {
 public:
-  BoundaryModelBender2019(std::vector<BenderBoundaryBody> bodies,
+  BoundaryModelBender2019(std::vector<RigidBoundaryBody> bodies,
                           std::int64_t fluid_particle_count);
 
   void update(FluidModel &fluid_model, Real *diagnostics) override;

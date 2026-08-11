@@ -42,6 +42,7 @@ struct DFSPHTransitionContext {
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
   std::vector<unsigned int> boundary_neighbor_indices;
+  std::vector<std::int32_t> boundary_body_indices;
   std::vector<Real> boundary_positions;
   std::vector<Real> boundary_velocities;
   std::vector<Real> boundary_volumes;
@@ -95,6 +96,7 @@ struct DFSPHTransitionContextView {
   const unsigned int *fluid_neighbor_indices;
   const std::int64_t *boundary_neighbor_offsets;
   const unsigned int *boundary_neighbor_indices;
+  const std::int32_t *boundary_body_indices;
   const Real *boundary_positions;
   const Real *boundary_velocities;
   const Real *boundary_volumes;
@@ -137,6 +139,9 @@ struct DFSPHTransitionState {
   Real *neighbor_counts = nullptr;
   Real *fluid_volume_gradients = nullptr;
   Real *accelerations = nullptr;
+  Real *target_strain_rates = nullptr;
+  Real *viscosity_factors = nullptr;
+  Real *viscosity_multipliers = nullptr;
   Real *divergence_velocities = nullptr;
   Real *non_pressure_velocities = nullptr;
   Real *predicted_density = nullptr;
@@ -182,6 +187,9 @@ public:
         neighbor_counts(context.particle_count, Real{0}),
         fluid_volume_gradients(3 * context.fluid_neighbor_count, Real{0}),
         accelerations(3 * context.particle_count, Real{0}),
+        target_strain_rates(6 * context.particle_count, Real{0}),
+        viscosity_factors(36 * context.particle_count, Real{0}),
+        viscosity_multipliers(6 * context.particle_count, Real{0}),
         divergence_velocities(3 * context.particle_count, Real{0}),
         non_pressure_velocities(3 * context.particle_count, Real{0}),
         predicted_density(context.particle_count, Real{0}),
@@ -220,6 +228,9 @@ public:
             neighbor_counts.data(),
             fluid_volume_gradients.data(),
             accelerations.data(),
+            target_strain_rates.data(),
+            viscosity_factors.data(),
+            viscosity_multipliers.data(),
             divergence_velocities.data(),
             non_pressure_velocities.data(),
             predicted_density.data(),
@@ -253,6 +264,9 @@ public:
   std::vector<Real> neighbor_counts;
   std::vector<Real> fluid_volume_gradients;
   std::vector<Real> accelerations;
+  std::vector<Real> target_strain_rates;
+  std::vector<Real> viscosity_factors;
+  std::vector<Real> viscosity_multipliers;
   std::vector<Real> divergence_velocities;
   std::vector<Real> non_pressure_velocities;
   std::vector<Real> predicted_density;
@@ -297,6 +311,7 @@ DFSPHTransitionContextView contextView(const DFSPHTransitionContext &context) {
           context.fluid_neighbor_indices.data(),
           context.boundary_neighbor_offsets.data(),
           context.boundary_neighbor_indices.data(),
+          context.boundary_body_indices.data(),
           context.boundary_positions.data(),
           context.boundary_velocities.data(),
           context.boundary_volumes.data(),
@@ -394,9 +409,11 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.boundary_count = context->boundary_count;
   fluid.boundary_body_count = context->boundary_body_count;
   fluid.boundary_mode = context->boundary_mode;
+  fluid.boundary_body_indices = context->boundary_body_indices;
   fluid.density0 = simulation_parameters.rest_density;
   fluid.support_radius = simulation_parameters.support_radius;
   fluid.sim2d = context->simulation_2d;
+  fluid.kernel_method = simulation_parameters.kernel_method;
   fluid.neighborhood = {
       context->fluid_neighbor_offsets,    context->fluid_neighbor_indices,
       state->fluid_volume_gradients,      context->boundary_neighbor_offsets,
@@ -411,9 +428,9 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.force_thread_stride = context->force_thread_stride;
   fluid.force_slot_reals = context->force_slot_reals;
 
-  computeDensitiesAndNeighborhoodDataSerial(
-      fluid, state->densities, state->neighbor_counts,
-      state->fluid_volume_gradients);
+  computeDensitiesAndNeighborhoodDataSerial(fluid, state->densities,
+                                            state->neighbor_counts,
+                                            state->fluid_volume_gradients);
   computeDFSPHFactorSerial(fluid, state->factors);
 
   SimulationDataDFSPHView simulation_data{
@@ -431,8 +448,10 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       state->divergence_multipliers);
 
   fluid.velocities = state->divergence_velocities;
-  computeNonPressureForcesSerial(fluid, simulation_parameters,
-                                 state->accelerations, state->diagnostics);
+  computeNonPressureForcesSerial(
+      fluid, simulation_parameters, context->time_step_size,
+      state->target_strain_rates, state->viscosity_factors,
+      state->viscosity_multipliers, state->accelerations, state->diagnostics);
   for (std::int64_t index = 0; index < 3 * particle_count; ++index) {
     state->non_pressure_velocities[index] =
         state->divergence_velocities[index] +
@@ -487,6 +506,7 @@ DFSPHTransitionContext makeShadowContext(const DFSPHTransitionContext &primal) {
                     shadow.boundary_neighbor_offsets);
   resizeShadowField(primal.boundary_neighbor_indices,
                     shadow.boundary_neighbor_indices);
+  resizeShadowField(primal.boundary_body_indices, shadow.boundary_body_indices);
   resizeShadowField(primal.boundary_positions, shadow.boundary_positions);
   resizeShadowField(primal.boundary_velocities, shadow.boundary_velocities);
   resizeShadowField(primal.boundary_volumes, shadow.boundary_volumes);
@@ -589,6 +609,8 @@ void DFSPHStepRecord::capture(const FluidModelView &fluid,
       context.boundary_neighbor_offsets.back();
   copyOptionalField(fluid.neighborhood.boundary_neighbor_indices,
                     boundary_edge_count, context.boundary_neighbor_indices);
+  copyOptionalField(fluid.boundary_body_indices, fluid.boundary_count,
+                    context.boundary_body_indices);
 
   const std::int64_t boundary_slot_count =
       fluid.boundary_count * fluid.boundary_body_count;

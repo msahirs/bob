@@ -17,6 +17,12 @@ struct Vector3r {
 enum class ViscosityMethod : std::int32_t {
   Disabled = 0,
   Standard = 1,
+  Bender2017 = 2,
+};
+
+enum class KernelMethod : std::int32_t {
+  Cubic = 0,
+  PrecomputedCubic = 1,
 };
 
 // Runtime parameters shared by SPH time-step methods. Method-specific
@@ -34,6 +40,9 @@ struct SimulationParameters {
   Real gravity[3] = {Real{0}, Real{-9.81}, Real{0}};
   std::int64_t sort_interval = 0;
   ViscosityMethod viscosity_method = ViscosityMethod::Standard;
+  KernelMethod kernel_method = KernelMethod::Cubic;
+  std::int64_t maximum_viscosity_iterations = 50;
+  Real maximum_viscosity_error = Real{0.01};
   std::int64_t maximum_boundary_contact_iterations = 100;
 };
 

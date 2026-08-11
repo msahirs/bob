@@ -1,4 +1,4 @@
-#include "hagelslag/forces/viscosity/_viscosity.h"
+#include "hagelslag/forces/viscosity/_viscosity_standard.h"
 
 #include <cmath>
 
@@ -14,8 +14,7 @@ struct ParallelParticleLoop {
   template <typename Operation>
   void gather(const FluidModelView &fluid, const Operation &operation) const {
 #pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < fluid.active_count;
-         ++particle) {
+    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       operation(particle, omp_get_thread_num());
     }
   }
@@ -24,8 +23,7 @@ struct ParallelParticleLoop {
 struct SerialParticleLoop {
   template <typename Operation>
   void gather(const FluidModelView &fluid, const Operation &operation) const {
-    for (std::int64_t particle = 0; particle < fluid.active_count;
-         ++particle) {
+    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       operation(particle, 0);
     }
   }
@@ -60,15 +58,15 @@ inline void orthogonalVectors(const Real *n, Real *x, Real *y) {
   y[2] *= yi;
 }
 
-// Standard XSPH artificial viscosity (SPlisHSPlasH Viscosity_Standard): adds a
-// velocity-difference-projected force over fluid and boundary neighbors. accel
-// already holds gravity; this accumulates onto it for active particles.
+// Standard viscosity from Ihmsen et al. [IOS+14], using the same stabilized
+// kernel-Laplacian approximation as SPlisHSPlasH Viscosity_Standard.
 template <typename ParticleLoop>
 void applyStandardViscosityWith(const FluidModelView &fluid,
                                 const SimulationParameters &parameters,
                                 Real *accel,
                                 const ParticleLoop &for_particles) {
   const Real h2 = fluid.support_radius * fluid.support_radius;
+  const Real dimension_factor = fluid.sim2d ? Real{8} : Real{10};
   for_particles.gather(fluid, [&](int64_t i, int thread) {
     if (!fluid.active[i])
       return;
@@ -93,9 +91,9 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
       };
       const Real projected =
           vel_diff[0] * dx[0] + vel_diff[1] * dx[1] + vel_diff[2] * dx[2];
-      const Real coeff =
-          (Real{10.0} * parameters.viscosity * fluid.density0 * projected) /
-          ((fluid.densities[j] + Real{1.0e-9}) * (dist2 + Real{0.01} * h2));
+      const Real coeff = (dimension_factor * parameters.viscosity *
+                          fluid.density0 * projected) /
+                         (fluid.densities[j] * (dist2 + Real{0.01} * h2));
       ax += coeff * vg[0];
       ay += coeff * vg[1];
       az += coeff * vg[2];
@@ -108,6 +106,53 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
         std::int64_t body;
         if (!boundaryNeighbor(fluid, i, boundary_index, j, body))
           continue;
+        if (hasStaticBoundary(fluid)) {
+          Real displacement[3];
+          Real gradient[3];
+          boundaryDisplacement(fluid, i, j, displacement);
+          SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
+                                  fluid.sim2d, fluid.kernel_method);
+          const Real *boundary_velocity = fluid.boundary_velocities + 3 * j;
+          const Real velocity_difference[3] = {
+              fluid.velocities[3 * i] - boundary_velocity[0],
+              fluid.velocities[3 * i + 1] - boundary_velocity[1],
+              fluid.velocities[3 * i + 2] - boundary_velocity[2]};
+          const Real distance_squared = displacement[0] * displacement[0] +
+                                        displacement[1] * displacement[1] +
+                                        displacement[2] * displacement[2];
+          const Real projected_velocity =
+              velocity_difference[0] * displacement[0] +
+              velocity_difference[1] * displacement[1] +
+              velocity_difference[2] * displacement[2];
+          const Real coefficient =
+              dimension_factor * parameters.boundary_viscosity *
+              (fluid.density0 * fluid.boundary_volumes[j] /
+               fluid.densities[i]) *
+              projected_velocity / (distance_squared + Real{0.01} * h2);
+          ax += coefficient * gradient[0];
+          ay += coefficient * gradient[1];
+          az += coefficient * gradient[2];
+          if (fluid.body_force != nullptr && fluid.body_torque != nullptr &&
+              fluid.body_position != nullptr && fluid.body_dynamic[body]) {
+            const Real mass = fluid.density0 * fluid.volumes[i];
+            const Real force[3] = {-mass * coefficient * gradient[0],
+                                   -mass * coefficient * gradient[1],
+                                   -mass * coefficient * gradient[2]};
+            const Real *point = fluid.boundary_positions + 3 * j;
+            const Real *center = fluid.body_position + 3 * body;
+            const Real arm[3] = {point[0] - center[0], point[1] - center[1],
+                                 point[2] - center[2]};
+            const int64_t base = fluid.bodyForceBase(body, thread);
+            for (int component = 0; component < 3; ++component)
+              fluid.body_force[base + component] += force[component];
+            fluid.body_torque[base] += arm[1] * force[2] - arm[2] * force[1];
+            fluid.body_torque[base + 1] +=
+                arm[2] * force[0] - arm[0] * force[2];
+            fluid.body_torque[base + 2] +=
+                arm[0] * force[1] - arm[1] * force[0];
+          }
+          continue;
+        }
         // No-slip via tangential spreading (SPlisHSPlasH Viscosity_Standard,
         // volume-map branch): the boundary volume Vj is split into 4 virtual
         // samples placed in the tangent plane at the contact xj, so the viscous
@@ -167,17 +212,17 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
               bv[c] += angular_velocity[c];
           }
           Real grad[3];
-          SimulationKernel::gradW(xixk, fluid.support_radius, grad,
-                                  fluid.sim2d);
+          SimulationKernel::gradW(xixk, fluid.support_radius, grad, fluid.sim2d,
+                                  fluid.kernel_method);
           const Real r2 =
               xixk[0] * xixk[0] + xixk[1] * xixk[1] + xixk[2] * xixk[2];
           const Real projected =
               (fluid.velocities[3 * i + 0] - bv[0]) * xixk[0] +
               (fluid.velocities[3 * i + 1] - bv[1]) * xixk[1] +
               (fluid.velocities[3 * i + 2] - bv[2]) * xixk[2];
-          const Real coeff =
-              (Real{10.0} * parameters.boundary_viscosity * vol * projected) /
-              (r2 + Real{0.01} * h2);
+          const Real coeff = (dimension_factor * parameters.boundary_viscosity *
+                              vol * projected) /
+                             (r2 + Real{0.01} * h2);
           const Real sample_accel[3] = {coeff * grad[0], coeff * grad[1],
                                         coeff * grad[2]};
           ax += sample_accel[0];
@@ -213,27 +258,18 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
 
 } // namespace
 
-void applyViscosity(ViscosityMethod method, const FluidModelView &fluid,
-                    const SimulationParameters &parameters, Real *accel) {
-  switch (method) {
-  case ViscosityMethod::Disabled:
-    return;
-  case ViscosityMethod::Standard:
-    applyStandardViscosityWith(fluid, parameters, accel,
-                               ParallelParticleLoop{});
-    return;
-  }
+void applyViscosityStandard(const FluidModelView &fluid,
+                            const SimulationParameters &parameters,
+                            Real *acceleration) {
+  applyStandardViscosityWith(fluid, parameters, acceleration,
+                             ParallelParticleLoop{});
 }
 
-void applyViscositySerial(ViscosityMethod method, const FluidModelView &fluid,
-                          const SimulationParameters &parameters, Real *accel) {
-  switch (method) {
-  case ViscosityMethod::Disabled:
-    return;
-  case ViscosityMethod::Standard:
-    applyStandardViscosityWith(fluid, parameters, accel, SerialParticleLoop{});
-    return;
-  }
+void applyViscosityStandardSerial(const FluidModelView &fluid,
+                                  const SimulationParameters &parameters,
+                                  Real *acceleration) {
+  applyStandardViscosityWith(fluid, parameters, acceleration,
+                             SerialParticleLoop{});
 }
 
 } // namespace hagelslag

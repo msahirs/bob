@@ -210,11 +210,28 @@ struct PrecomputedCubicKernel {
   }
 };
 
-#ifdef HAGELSLAG_ANALYTIC_KERNEL
-using SimulationKernel = CubicKernel;
-#else
-using SimulationKernel = PrecomputedCubicKernel;
-#endif
+struct SimulationKernel {
+  static Real W(Real r, Real h, bool sim2d, KernelMethod method) {
+    return method == KernelMethod::PrecomputedCubic
+               ? PrecomputedCubicKernel::W(r, h, sim2d)
+               : CubicKernel::W(r, h, sim2d);
+  }
+
+  static void gradW(const Real *dx, Real h, Real *out, bool sim2d,
+                    KernelMethod method) {
+    if (method == KernelMethod::PrecomputedCubic)
+      PrecomputedCubicKernel::gradW(dx, h, out, sim2d);
+    else
+      CubicKernel::gradW(dx, h, out, sim2d);
+  }
+
+  static Real WAndGrad(const Real *dx, Real h, Real *grad_out, bool sim2d,
+                       KernelMethod method) {
+    return method == KernelMethod::PrecomputedCubic
+               ? PrecomputedCubicKernel::WAndGrad(dx, h, grad_out, sim2d)
+               : CubicKernel::WAndGrad(dx, h, grad_out, sim2d);
+  }
+};
 
 inline void displacement(const Real *x, int64_t i, int64_t j, Real *dx) {
   dx[0] = x[3 * i + 0] - x[3 * j + 0];

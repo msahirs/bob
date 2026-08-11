@@ -145,8 +145,7 @@ inline void computePressureAccelerationForParticle(
       az += coeff * vg[2];
     }
     const Real mi = fluid.density0 * fluid.volumes[particle];
-    const std::int64_t boundary_count =
-        boundaryNeighborCount(fluid, particle);
+    const std::int64_t boundary_count = boundaryNeighborCount(fluid, particle);
     for (std::int64_t boundary_index = 0; boundary_index < boundary_count;
          ++boundary_index) {
       std::int64_t slot;
@@ -155,7 +154,8 @@ inline void computePressureAccelerationForParticle(
         continue;
       Real dx[3], grad[3];
       boundaryDisplacement(fluid, particle, slot, dx);
-      SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d);
+      SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d,
+                              fluid.kernel_method);
       const Real coeff = -pressure[particle] * fluid.boundary_volumes[slot];
       const Real abx = coeff * grad[0];
       const Real aby = coeff * grad[1];
@@ -215,8 +215,7 @@ void computePressureAcceleration(const FluidModelView &fluid,
         neighborBalancedParticleRange(fluid.neighborhood, n);
     for (int64_t i = range.begin; i < range.end; ++i) {
       computePressureAccelerationForParticle(fluid, pressure, accel,
-                                             accumulate_forces, i,
-                                             thread_index,
+                                             accumulate_forces, i, thread_index,
                                              velocities_out, velocity_step);
     }
   }
@@ -271,7 +270,7 @@ Real computeDensityChangeForParticle(const FluidModelView &fluid,
     Real gradient[3];
     boundaryDisplacement(fluid, particle, boundary, displacement);
     SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
-                            fluid.sim2d);
+                            fluid.sim2d, fluid.kernel_method);
     const Real *boundary_velocity =
         fluid.boundary_velocities == nullptr
             ? nullptr
@@ -335,7 +334,8 @@ Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
         continue;
       Real dx[3], grad[3];
       boundaryDisplacement(fluid, i, j, dx);
-      SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d);
+      SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d,
+                              fluid.kernel_method);
       const Real vg[3] = {
           fluid.boundary_volumes[j] * grad[0],
           fluid.boundary_volumes[j] * grad[1],
@@ -387,10 +387,9 @@ void finishProjectionSolve(const FluidModelView &fluid,
                               velocities, time_step_size);
 #pragma omp parallel for schedule(static)
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
-    const bool active =
-        particle < fluid.active_count && fluid.active[particle];
-    pressure[particle] = active ? pressure[particle] * multiplier_scale
-                                : Real{0};
+    const bool active = particle < fluid.active_count && fluid.active[particle];
+    pressure[particle] =
+        active ? pressure[particle] * multiplier_scale : Real{0};
     if (!active) {
       velocities[3 * particle + 0] = fluid.velocities[3 * particle + 0];
       velocities[3 * particle + 1] = fluid.velocities[3 * particle + 1];
@@ -422,10 +421,9 @@ void finishProjectionSolveSerial(const FluidModelView &fluid,
                                     dynamic_boundary, velocities,
                                     time_step_size);
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
-    const bool active =
-        particle < fluid.active_count && fluid.active[particle];
-    pressure[particle] = active ? pressure[particle] * multiplier_scale
-                                : Real{0};
+    const bool active = particle < fluid.active_count && fluid.active[particle];
+    pressure[particle] =
+        active ? pressure[particle] * multiplier_scale : Real{0};
     if (!active) {
       velocities[3 * particle + 0] = fluid.velocities[3 * particle + 0];
       velocities[3 * particle + 1] = fluid.velocities[3 * particle + 1];

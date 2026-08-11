@@ -33,7 +33,7 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
         Real gradient[3];
         boundaryDisplacement(fluid, particle, boundary, displacement);
         SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
-                                fluid.sim2d);
+                                fluid.sim2d, fluid.kernel_method);
         gradient_sum[0] += fluid.boundary_volumes[boundary] * gradient[0];
         gradient_sum[1] += fluid.boundary_volumes[boundary] * gradient[1];
         gradient_sum[2] += fluid.boundary_volumes[boundary] * gradient[2];
@@ -50,8 +50,8 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
 void computeDFSPHFactor(const FluidModelView &fluid, Real *factors) {
 #pragma omp parallel
   {
-    const ParticleRange range = neighborBalancedParticleRange(
-        fluid.neighborhood, fluid.active_count);
+    const ParticleRange range =
+        neighborBalancedParticleRange(fluid.neighborhood, fluid.active_count);
     for (std::int64_t particle = range.begin; particle < range.end;
          ++particle) {
       computeDFSPHFactorForParticle(fluid, particle, factors);

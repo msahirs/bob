@@ -105,7 +105,12 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
 
   nb::enum_<ViscosityMethod>(module, "ViscosityMethod")
       .value("Disabled", ViscosityMethod::Disabled)
-      .value("Standard", ViscosityMethod::Standard);
+      .value("Standard", ViscosityMethod::Standard)
+      .value("Bender2017", ViscosityMethod::Bender2017);
+
+  nb::enum_<KernelMethod>(module, "KernelMethod")
+      .value("Cubic", KernelMethod::Cubic)
+      .value("PrecomputedCubic", KernelMethod::PrecomputedCubic);
 
   nb::enum_<BooleanOperation>(module, "BooleanOperation")
       .value("Union", BooleanOperation::Union)
@@ -156,18 +161,20 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &BenderBoundaryMap::pair_contact_local_points)
       .def_rw("pair_contact_weights", &BenderBoundaryMap::pair_contact_weights);
 
-  nb::class_<BenderBoundaryBody>(module, "BenderBoundaryBody")
+  nb::class_<RigidBoundaryBody>(module, "RigidBoundaryBody")
       .def(nb::init<>())
-      .def_rw("boundary_map", &BenderBoundaryBody::boundary_map)
-      .def_rw("position", &BenderBoundaryBody::position)
-      .def_rw("rotation", &BenderBoundaryBody::rotation)
-      .def_rw("velocity", &BenderBoundaryBody::velocity)
-      .def_rw("angular_velocity", &BenderBoundaryBody::angular_velocity)
-      .def_rw("dynamic", &BenderBoundaryBody::dynamic)
-      .def_rw("inverse_mass", &BenderBoundaryBody::inverse_mass)
+      .def_rw("bender_boundary_map", &RigidBoundaryBody::bender_boundary_map)
+      .def_rw("akinci_boundary_particles",
+              &RigidBoundaryBody::akinci_boundary_particles)
+      .def_rw("position", &RigidBoundaryBody::position)
+      .def_rw("rotation", &RigidBoundaryBody::rotation)
+      .def_rw("velocity", &RigidBoundaryBody::velocity)
+      .def_rw("angular_velocity", &RigidBoundaryBody::angular_velocity)
+      .def_rw("dynamic", &RigidBoundaryBody::dynamic)
+      .def_rw("inverse_mass", &RigidBoundaryBody::inverse_mass)
       .def_rw("local_inverse_inertia",
-              &BenderBoundaryBody::local_inverse_inertia)
-      .def_rw("maximum_distance", &BenderBoundaryBody::maximum_distance);
+              &RigidBoundaryBody::local_inverse_inertia)
+      .def_rw("maximum_distance", &RigidBoundaryBody::maximum_distance);
 
   nb::class_<SimulationParameters>(module, "SimulationParameters")
       .def(nb::init<>())
@@ -185,6 +192,11 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &SimulationParameters::maximum_time_step_size)
       .def_rw("sort_interval", &SimulationParameters::sort_interval)
       .def_rw("viscosity_method", &SimulationParameters::viscosity_method)
+      .def_rw("kernel_method", &SimulationParameters::kernel_method)
+      .def_rw("maximum_viscosity_iterations",
+              &SimulationParameters::maximum_viscosity_iterations)
+      .def_rw("maximum_viscosity_error",
+              &SimulationParameters::maximum_viscosity_error)
       .def_rw("maximum_boundary_contact_iterations",
               &SimulationParameters::maximum_boundary_contact_iterations)
       .def_prop_rw(
@@ -234,7 +246,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .def_rw("particle_radius", &BoundaryMapParameters::particle_radius)
       .def_rw("resolution", &BoundaryMapParameters::resolution)
       .def_rw("thickness", &BoundaryMapParameters::thickness)
-      .def_rw("simulation_2d", &BoundaryMapParameters::simulation_2d);
+      .def_rw("simulation_2d", &BoundaryMapParameters::simulation_2d)
+      .def_rw("kernel_method", &BoundaryMapParameters::kernel_method);
 
   nb::class_<SampledRigidBodyGeometry>(module, "SampledRigidBodyGeometry")
       .def(nb::init<>())
@@ -308,12 +321,13 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
 
   module.def("resolve_dam_break_scene", &SceneLoader::resolveDamBreakScene,
              nb::arg("parameters"));
-  module.def("create_bender_box_body", &SceneLoader::createBenderBoxBody,
-             nb::arg("size"), nb::arg("density"), nb::arg("rigid_body"),
+  module.def("create_box_rigid_boundary_body",
+             &SceneLoader::createBoxRigidBoundaryBody, nb::arg("size"),
+             nb::arg("density"), nb::arg("rigid_body"),
              nb::arg("map_parameters"),
              nb::call_guard<nb::gil_scoped_release>());
-  module.def("create_bender_sampled_body",
-             &SceneLoader::createBenderSampledBody, nb::arg("geometry"),
+  module.def("create_sampled_rigid_boundary_body",
+             &SceneLoader::createSampledRigidBoundaryBody, nb::arg("geometry"),
              nb::arg("density"), nb::arg("rigid_body"));
   module.def("create_simulation", &SimulationFactory::create, nb::arg("method"),
              nb::arg("scene_parameters"), nb::arg("dynamic_bodies"),

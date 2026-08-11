@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/forces/viscosity/_viscosity_bender2017.h"
 #include "hagelslag/search/_neighborhood_search.h"
 #include "hagelslag/sim/_step_record.h"
 #include "hagelslag/solvers/sph/_fluid_model.h"
@@ -48,6 +49,9 @@ public:
   std::int64_t boundaryBodyCount() const {
     return boundary_model_->bodyCount();
   }
+  ViscosityBender2017State &bender2017ViscosityState() {
+    return bender2017_viscosity_state_;
+  }
 
   FluidModelView fluidModelView() const;
 
@@ -60,6 +64,7 @@ private:
   Real time_step_size_;
   std::int64_t step_index_ = 0;
   std::unique_ptr<TimeStep> time_step_;
+  ViscosityBender2017State bender2017_viscosity_state_;
 };
 
 } // namespace hagelslag

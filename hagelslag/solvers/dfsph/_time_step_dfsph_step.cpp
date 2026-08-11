@@ -43,8 +43,7 @@ void TimeStepDFSPH::step() {
   const double divergence_start = omp_get_wtime();
   divergenceSolve(
       fluid, simulation_data_.view(), time_step_size, divergence_parameters,
-      simulation_data_.neighborCounts().data(),
-      model.velocities(),
+      simulation_data_.neighborCounts().data(), model.velocities(),
       simulation_data_.divergenceMultipliers().data(), diagnostics.data());
   diagnostics[14] = static_cast<Real>(omp_get_wtime() - divergence_start);
   boundary_model.consumeDivergenceReaction(time_step_size);
@@ -53,7 +52,8 @@ void TimeStepDFSPH::step() {
   fluid = simulation_.fluidModelView();
   boundary_model.beginNonPressureForces();
   const double non_pressure_start = omp_get_wtime();
-  computeNonPressureForces(fluid, simulation_parameters,
+  computeNonPressureForces(fluid, simulation_parameters, time_step_size,
+                           simulation_.bender2017ViscosityState(),
                            simulation_data_.accelerations().data(),
                            diagnostics.data());
   diagnostics[15] = static_cast<Real>(omp_get_wtime() - non_pressure_start);
@@ -87,10 +87,10 @@ void TimeStepDFSPH::step() {
       parameters_.pressure_warmstart};
   fluid = simulation_.fluidModelView();
   const double pressure_start = omp_get_wtime();
-  pressureSolve(
-      fluid, simulation_data_.view(), time_step_size, pressure_parameters,
-      model.velocities(),
-      simulation_data_.pressureMultipliers().data(), diagnostics.data());
+  pressureSolve(fluid, simulation_data_.view(), time_step_size,
+                pressure_parameters, model.velocities(),
+                simulation_data_.pressureMultipliers().data(),
+                diagnostics.data());
   diagnostics[17] = static_cast<Real>(omp_get_wtime() - pressure_start);
   boundary_model.consumePressureReaction(time_step_size);
 

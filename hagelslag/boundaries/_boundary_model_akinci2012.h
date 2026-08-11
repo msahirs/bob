@@ -5,18 +5,20 @@
 #include <vector>
 
 #include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/boundaries/_rigid_boundary_body.h"
 
 namespace hagelslag {
 
 void computeAkinciBoundaryVolumes(const Real *positions,
                                   std::int64_t particle_count,
                                   Real support_radius, bool simulation_2d,
-                                  Real *volumes);
+                                  KernelMethod kernel_method, Real *volumes);
 
 class BoundaryModelAkinci2012 final : public BoundaryModel {
 public:
-  BoundaryModelAkinci2012(const Real *positions, const Real *volumes,
-                          std::int64_t particle_count);
+  BoundaryModelAkinci2012(std::vector<RigidBoundaryBody> bodies,
+                          Real support_radius, bool simulation_2d,
+                          KernelMethod kernel_method);
 
   void update(FluidModel &fluid_model, Real *diagnostics) override;
   void addToFluidModelView(FluidModelView &view) override;
@@ -27,31 +29,67 @@ public:
   const Real *samplePositions() const override { return positions_.data(); }
   const Real *sampleVolumes() const override { return volumes_.data(); }
   std::int64_t sampleCount() const override { return particle_count_; }
-  std::int64_t bodyCount() const override { return 1; }
-
-  const Real *bodyPositions() const override { return body_position_; }
-  const Real *bodyRotations() const override { return body_rotation_; }
-  const Real *bodyVelocities() const override { return body_velocity_; }
+  std::int64_t bodyCount() const override { return body_count_; }
+  const Real *bodyPositions() const override { return body_positions_.data(); }
+  const Real *bodyRotations() const override { return body_rotations_.data(); }
+  const Real *bodyVelocities() const override {
+    return body_velocities_.data();
+  }
   const Real *bodyAngularVelocities() const override {
-    return body_angular_velocity_;
+    return body_angular_velocities_.data();
   }
   const bool *dynamicBodies() const override { return body_dynamic_.get(); }
   const Real *bodyMaximumDistances() const override {
-    return body_maximum_distance_;
+    return body_maximum_distances_.data();
   }
 
+  void consumeDivergenceReaction(Real time_step_size) override;
+  void beginNonPressureForces() override;
+  void consumeNonPressureReactionAndGravity(Real time_step_size,
+                                            const Real *gravity) override;
+  void updateContactPointVelocities() override;
+  void consumePressureReaction(Real time_step_size) override;
+  void integrateRigidBodies(Real time_step_size, Real contact_tolerance,
+                            int maximum_contact_iterations,
+                            Real *diagnostics) override;
+
 private:
+  void updateBoundaryParticles();
+  void updateWorldInverseInertia();
+  void clearReactionForces();
+  void applyReactionForces(Real time_step_size, const Real *gravity);
+
+  std::int64_t body_count_ = 0;
+  std::int64_t particle_count_ = 0;
+  bool has_dynamic_body_ = false;
+  std::vector<Real> local_positions_;
   std::vector<Real> positions_;
   std::vector<Real> velocities_;
   std::vector<Real> volumes_;
-  std::int64_t particle_count_;
-  Real body_position_[3] = {Real{0}, Real{0}, Real{0}};
-  Real body_rotation_[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
-                            Real{0}, Real{0}, Real{0}, Real{1}};
-  Real body_velocity_[3] = {Real{0}, Real{0}, Real{0}};
-  Real body_angular_velocity_[3] = {Real{0}, Real{0}, Real{0}};
+  std::vector<std::int32_t> particle_body_indices_;
+  std::vector<Real> body_positions_;
+  std::vector<Real> body_rotations_;
+  std::vector<Real> body_velocities_;
+  std::vector<Real> body_angular_velocities_;
   std::unique_ptr<bool[]> body_dynamic_;
-  Real body_maximum_distance_[1] = {Real{0}};
+  std::vector<Real> body_inverse_masses_;
+  std::vector<Real> body_local_inverse_inertia_;
+  std::vector<Real> body_world_inverse_inertia_;
+  std::vector<Real> body_maximum_distances_;
+  std::int64_t force_thread_count_ = 1;
+  std::int64_t force_slot_size_ = 3;
+  std::vector<Real> reaction_forces_;
+  std::vector<Real> reaction_torques_;
+
+  std::vector<Real> box_min_, box_max_, domain_min_, domain_max_, cell_size_;
+  std::vector<Real> inverse_cell_size_, signed_distance_;
+  std::vector<std::int32_t> resolution_, cell_offsets_{0}, cells_;
+  std::vector<std::int32_t> node_offsets_{0}, closed_faces_;
+  std::vector<std::int32_t> contact_geometry_kinds_;
+  std::vector<Real> contact_local_points_, contact_weights_;
+  std::vector<std::int32_t> contact_point_offsets_{0};
+  std::vector<Real> pair_contact_local_points_, pair_contact_weights_;
+  std::vector<std::int32_t> pair_contact_point_offsets_{0};
 };
 
 } // namespace hagelslag

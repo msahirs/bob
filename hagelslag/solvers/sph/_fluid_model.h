@@ -34,6 +34,7 @@ struct FluidModelView {
   Real density0 = 1000.0f;
   Real support_radius = 0.0f;
   bool sim2d = false;
+  KernelMethod kernel_method = KernelMethod::Cubic;
 
   NeighborhoodData neighborhood;
 
@@ -56,6 +57,7 @@ struct FluidModelView {
   const Real *body_world_inertia_inverse = nullptr;
   const bool *body_dynamic = nullptr;
   const Real *body_angular_velocity = nullptr;
+  const std::int32_t *boundary_body_indices = nullptr;
   int64_t force_thread_stride = 0;
   int64_t force_slot_reals = 3;
 

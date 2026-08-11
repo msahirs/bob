@@ -5,6 +5,8 @@
 #include <limits>
 #include <utility>
 
+#include "hagelslag/solvers/sph/_kernels.h"
+
 namespace hagelslag {
 namespace {
 
@@ -47,12 +49,20 @@ inline Real signedDistance(const Real *point,
   return solid_inside ? -distance : distance;
 }
 
-Real cubicExtension(Real distance, Real support_radius) {
+Real cubicExtension(Real distance, Real support_radius, bool simulation_2d,
+                    KernelMethod kernel_method) {
   if (distance <= Real{0})
     return Real{1};
   if (distance >= support_radius)
     return Real{0};
   const Real q = distance / support_radius;
+  if (kernel_method == KernelMethod::PrecomputedCubic) {
+    const unsigned int index = CubicKernelTableIndex(q);
+    const auto &table = simulation_2d ? kCubic2DWTable : kCubicWTable;
+    const Real normalization =
+        simulation_2d ? Real{40} / (Real{7} * kPi) : Real{8} / kPi;
+    return Real{0.5} * (table[index] + table[index + 1]) / normalization;
+  }
   if (q <= Real{0.5}) {
     return Real{6} * q * q * q - Real{6} * q * q + Real{1};
   }
@@ -142,7 +152,8 @@ createBoxBoundaryMap(const std::array<Real, 3> &box_min,
                      Real particle_radius,
                      const std::array<std::int32_t, 3> &resolution,
                      bool simulation_2d, Real thickness, bool solid_inside,
-                     const std::array<std::int32_t, 6> &closed_faces) {
+                     const std::array<std::int32_t, 6> &closed_faces,
+                     KernelMethod kernel_method) {
   BenderBoundaryMap result;
   std::array<std::int32_t, 6> active_faces = closed_faces;
   if (simulation_2d) {
@@ -314,7 +325,7 @@ createBoxBoundaryMap(const std::array<Real, 3> &box_min,
           weights[sample] *
           cubicExtension(signedDistance(point, box_min, box_max, thickness,
                                         solid_inside, closed_box, active_faces),
-                         support_radius);
+                         support_radius, simulation_2d, kernel_method);
     }
     result.boundary_volume[index] = Real{0.8} * volume;
   }
