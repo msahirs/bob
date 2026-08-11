@@ -55,7 +55,6 @@ endforeach()
 
 set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/sim/_simulation.cpp
-  hagelslag/sim/_simulation_factory.cpp
   hagelslag/sim/_scene_loader.cpp
   hagelslag/geometry/_particle_sampling.cpp
   hagelslag/geometry/_signed_distance_geometry.cpp
@@ -68,6 +67,7 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/boundaries/_rigid_contact_solver.cpp
   hagelslag/search/_neighborhood_search.cpp
   hagelslag/solvers/sph/_time_step.cpp
+  hagelslag/forces/viscosity/_viscosity_state.cpp
   hagelslag/forces/viscosity/_viscosity_standard.cpp
   hagelslag/forces/viscosity/_viscosity_bender2017.cpp
   hagelslag/forces/viscosity/_viscosity_weiler2018.cpp
@@ -76,6 +76,7 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/solvers/dfsph/_time_step_dfsph_factor.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_pressure.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_step.cpp
+  hagelslag/solvers/dfsph/_dfsph_simulation_factory.cpp
   hagelslag/solvers/dfsph/_step_record_dfsph.cpp
   extern/CompactNSearch/src/CompactNSearch.cpp)
 

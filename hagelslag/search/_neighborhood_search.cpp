@@ -1,6 +1,7 @@
 #include "hagelslag/search/_neighborhood_search.h"
 
 #include <algorithm>
+#include <type_traits>
 #include <vector>
 
 #include <omp.h>
@@ -8,6 +9,9 @@
 #include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
+
+static_assert(std::is_same_v<Real, CompactNSearch::Real>,
+              "solver and CompactNSearch precision must match");
 
 class NeighborhoodSearch::Implementation {
 public:
@@ -19,7 +23,7 @@ public:
   std::int64_t boundary_particle_count = 0;
   CompactNSearch::NeighborhoodSearch search;
   bool initialized = false;
-  std::vector<Real> fluid_volume_gradient;
+  Real *fluid_volume_gradient = nullptr;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
@@ -75,12 +79,12 @@ NeighborhoodSearchStatistics NeighborhoodSearch::findNeighbors(
 }
 
 MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
-    std::int64_t active_particle_count) {
+    std::int64_t active_particle_count, std::vector<Real> &kernel_gradients) {
   Implementation &state = *implementation_;
   const auto &fluid_particles = state.search.point_set(0);
-  const int scan_block_count = static_cast<int>(std::min<std::int64_t>(
-      std::max(1, omp_get_max_threads()),
-      std::max<std::int64_t>(active_particle_count, 1)));
+  const int scan_block_count = static_cast<int>(
+      std::min<std::int64_t>(std::max(1, omp_get_max_threads()),
+                             std::max<std::int64_t>(active_particle_count, 1)));
   state.scan_block_offsets.resize(static_cast<std::size_t>(scan_block_count));
   state.fluid_neighbor_offsets.resize(
       static_cast<std::size_t>(active_particle_count + 1));
@@ -96,14 +100,13 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
   // is the vector-friendly solver representation and the stable topology
   // captured by differentiable step records. Counts, however, need no second
   // N-sized buffer; the offsets array is scanned in place.
-  parallelExclusiveScan(state.fluid_neighbor_offsets.data(),
-                        active_particle_count,
-                        state.fluid_neighbor_offsets.data(),
-                        state.scan_block_offsets.data());
+  parallelExclusiveScan(
+      state.fluid_neighbor_offsets.data(), active_particle_count,
+      state.fluid_neighbor_offsets.data(), state.scan_block_offsets.data());
   const std::int64_t fluid_neighbor_count =
       state.fluid_neighbor_offsets[active_particle_count];
-  state.fluid_volume_gradient.resize(
-      static_cast<std::size_t>(3 * fluid_neighbor_count));
+  kernel_gradients.resize(static_cast<std::size_t>(3 * fluid_neighbor_count));
+  state.fluid_volume_gradient = kernel_gradients.data();
   state.fluid_neighbor_indices.resize(
       static_cast<std::size_t>(fluid_neighbor_count));
 #pragma omp parallel for schedule(static)
@@ -123,8 +126,8 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     for (std::int64_t i = 0; i < active_particle_count; ++i) {
       state.boundary_neighbor_offsets[static_cast<std::size_t>(i)] =
           static_cast<std::int64_t>(
-          fluid_particles.neighbor_list(1, static_cast<unsigned int>(i))
-              .size());
+              fluid_particles.neighbor_list(1, static_cast<unsigned int>(i))
+                  .size());
     }
     parallelExclusiveScan(state.boundary_neighbor_offsets.data(),
                           active_particle_count,
@@ -147,7 +150,7 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     }
   }
   state.neighborhood_ready = true;
-  return {state.fluid_volume_gradient.data()};
+  return {state.fluid_volume_gradient};
 }
 
 NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
@@ -156,7 +159,7 @@ NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
     return {};
   return {state.fluid_neighbor_offsets.data(),
           state.fluid_neighbor_indices.data(),
-          state.fluid_volume_gradient.data(),
+          state.fluid_volume_gradient,
           state.boundary_neighbor_offsets.data(),
           state.boundary_neighbor_indices.data(),
           state.active_particle_count};

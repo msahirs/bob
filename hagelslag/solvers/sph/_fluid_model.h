@@ -12,6 +12,11 @@
 
 namespace hagelslag {
 
+enum class BoundaryRepresentation : std::int32_t {
+  ParticleSamples = 0,
+  VolumeMap = 1,
+};
+
 struct FluidModelView {
   const Real *positions = nullptr;
   const Real *velocities = nullptr;
@@ -30,7 +35,8 @@ struct FluidModelView {
   int64_t active_count = 0;
   int64_t boundary_count = 0;
   int64_t boundary_body_count = 1;
-  int64_t boundary_mode = 0;
+  BoundaryRepresentation boundary_representation =
+      BoundaryRepresentation::ParticleSamples;
   Real density0 = 1000.0f;
   Real support_radius = 0.0f;
   bool sim2d = false;
@@ -83,6 +89,7 @@ public:
              std::int64_t particle_count, Real rest_density)
       : positions_(positions, positions + 3 * particle_count),
         velocities_(velocities, velocities + 3 * particle_count),
+        accelerations_(3 * particle_count, Real{0}),
         densities_(static_cast<std::size_t>(particle_count), rest_density),
         volumes_(volumes, volumes + particle_count),
         active_(std::make_unique<bool[]>(particle_count)),
@@ -94,11 +101,11 @@ public:
   FluidModel(std::vector<Real> positions, std::vector<Real> velocities,
              std::vector<Real> volumes, Real rest_density)
       : positions_(std::move(positions)), velocities_(std::move(velocities)),
+        accelerations_(3 * volumes.size(), Real{0}),
         densities_(volumes.size(), rest_density), volumes_(std::move(volumes)),
         active_(std::make_unique<bool[]>(volumes_.size())),
         particle_count_(static_cast<std::int64_t>(volumes_.size())),
-        active_particle_count_(particle_count_),
-        rest_density_(rest_density) {
+        active_particle_count_(particle_count_), rest_density_(rest_density) {
     if (positions_.size() != 3 * volumes_.size() ||
         velocities_.size() != positions_.size()) {
       throw std::invalid_argument(
@@ -121,6 +128,8 @@ public:
   const Real *positions() const { return positions_.data(); }
   Real *velocities() { return velocities_.data(); }
   const Real *velocities() const { return velocities_.data(); }
+  Real *accelerations() { return accelerations_.data(); }
+  const Real *accelerations() const { return accelerations_.data(); }
   Real *densities() { return densities_.data(); }
   const Real *densities() const { return densities_.data(); }
   Real *volumes() { return volumes_.data(); }
@@ -131,6 +140,7 @@ public:
 private:
   std::vector<Real> positions_;
   std::vector<Real> velocities_;
+  std::vector<Real> accelerations_;
   std::vector<Real> densities_;
   std::vector<Real> volumes_;
   std::unique_ptr<bool[]> active_;

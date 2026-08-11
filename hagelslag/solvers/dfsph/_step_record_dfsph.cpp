@@ -8,9 +8,7 @@
 
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_boundary_model.h"
-#include "hagelslag/boundaries/_boundary_model_akinci2012.h"
-#include "hagelslag/boundaries/_boundary_model_bender2019.h"
-#include "hagelslag/forces/viscosity/_viscosity_weiler2018.h"
+#include "hagelslag/forces/viscosity/_viscosity_state.h"
 #include "hagelslag/solvers/sph/_time_step.h"
 
 extern int enzyme_dup;
@@ -24,7 +22,8 @@ struct DFSPHTransitionContext {
   std::int64_t fluid_neighbor_count = 0;
   std::int64_t boundary_count = 0;
   std::int64_t boundary_body_count = 0;
-  std::int64_t boundary_mode = 0;
+  BoundaryRepresentation boundary_representation =
+      BoundaryRepresentation::ParticleSamples;
   std::int64_t force_thread_stride = 0;
   std::int64_t force_slot_reals = 3;
   std::int64_t divergence_iterations = 0;
@@ -40,7 +39,7 @@ struct DFSPHTransitionContext {
   std::unique_ptr<bool[]> active;
   std::vector<Real> previous_pressure_multipliers;
   std::vector<Real> previous_divergence_multipliers;
-  std::vector<Real> previous_weiler_velocity_difference;
+  std::vector<Real> previous_viscosity_history;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
@@ -83,7 +82,7 @@ struct DFSPHTransitionContextView {
   std::int64_t fluid_neighbor_count;
   std::int64_t boundary_count;
   std::int64_t boundary_body_count;
-  std::int64_t boundary_mode;
+  BoundaryRepresentation boundary_representation;
   std::int64_t force_thread_stride;
   std::int64_t force_slot_reals;
   std::int64_t divergence_iterations;
@@ -146,17 +145,7 @@ struct DFSPHTransitionState {
   Real *neighbor_counts = nullptr;
   Real *fluid_volume_gradients = nullptr;
   Real *accelerations = nullptr;
-  Real *target_strain_rates = nullptr;
-  Real *viscosity_factors = nullptr;
-  Real *viscosity_multipliers = nullptr;
-  Real *weiler_velocity_difference = nullptr;
-  Real *weiler_right_hand_side = nullptr;
-  Real *weiler_solution = nullptr;
-  Real *weiler_residual = nullptr;
-  Real *weiler_preconditioned_residual = nullptr;
-  Real *weiler_search_direction = nullptr;
-  Real *weiler_matrix_search_direction = nullptr;
-  Real *weiler_inverse_diagonal_blocks = nullptr;
+  ViscosityStateView viscosity_state;
   Real *divergence_velocities = nullptr;
   Real *non_pressure_velocities = nullptr;
   Real *predicted_density = nullptr;
@@ -174,17 +163,6 @@ struct DFSPHTransitionState {
   Real *boundary_positions = nullptr;
   Real *boundary_volumes = nullptr;
   Real *boundary_velocities = nullptr;
-
-  ViscosityWeiler2018Workspace weiler2018Workspace() const {
-    return {weiler_velocity_difference,
-            weiler_right_hand_side,
-            weiler_solution,
-            weiler_residual,
-            weiler_preconditioned_residual,
-            weiler_search_direction,
-            weiler_matrix_search_direction,
-            weiler_inverse_diagonal_blocks};
-  }
 };
 
 std::size_t reactionBufferSize(const DFSPHTransitionContext &context) {
@@ -200,7 +178,7 @@ std::size_t reactionBufferSize(const DFSPHTransitionContext &context) {
 
 std::size_t boundarySlotCount(const DFSPHTransitionContext &context) {
   const std::size_t multiplier =
-      context.boundary_mode == 1
+      context.boundary_representation == BoundaryRepresentation::VolumeMap
           ? static_cast<std::size_t>(context.boundary_body_count)
           : std::size_t{1};
   return multiplier * static_cast<std::size_t>(context.boundary_count);
@@ -219,17 +197,8 @@ public:
         neighbor_counts(context.particle_count, Real{0}),
         fluid_volume_gradients(3 * context.fluid_neighbor_count, Real{0}),
         accelerations(3 * context.particle_count, Real{0}),
-        target_strain_rates(6 * context.particle_count, Real{0}),
-        viscosity_factors(36 * context.particle_count, Real{0}),
-        viscosity_multipliers(6 * context.particle_count, Real{0}),
-        weiler_velocity_difference(3 * context.particle_count, Real{0}),
-        weiler_right_hand_side(3 * context.particle_count, Real{0}),
-        weiler_solution(3 * context.particle_count, Real{0}),
-        weiler_residual(3 * context.particle_count, Real{0}),
-        weiler_preconditioned_residual(3 * context.particle_count, Real{0}),
-        weiler_search_direction(3 * context.particle_count, Real{0}),
-        weiler_matrix_search_direction(3 * context.particle_count, Real{0}),
-        weiler_inverse_diagonal_blocks(9 * context.particle_count, Real{0}),
+        viscosity_state(context.simulation_parameters.viscosity_method,
+                        context.particle_count),
         divergence_velocities(3 * context.particle_count, Real{0}),
         non_pressure_velocities(3 * context.particle_count, Real{0}),
         predicted_density(context.particle_count, Real{0}),
@@ -264,17 +233,7 @@ public:
             neighbor_counts.data(),
             fluid_volume_gradients.data(),
             accelerations.data(),
-            target_strain_rates.data(),
-            viscosity_factors.data(),
-            viscosity_multipliers.data(),
-            weiler_velocity_difference.data(),
-            weiler_right_hand_side.data(),
-            weiler_solution.data(),
-            weiler_residual.data(),
-            weiler_preconditioned_residual.data(),
-            weiler_search_direction.data(),
-            weiler_matrix_search_direction.data(),
-            weiler_inverse_diagonal_blocks.data(),
+            viscosity_state.view(),
             divergence_velocities.data(),
             non_pressure_velocities.data(),
             predicted_density.data(),
@@ -306,17 +265,7 @@ public:
   std::vector<Real> neighbor_counts;
   std::vector<Real> fluid_volume_gradients;
   std::vector<Real> accelerations;
-  std::vector<Real> target_strain_rates;
-  std::vector<Real> viscosity_factors;
-  std::vector<Real> viscosity_multipliers;
-  std::vector<Real> weiler_velocity_difference;
-  std::vector<Real> weiler_right_hand_side;
-  std::vector<Real> weiler_solution;
-  std::vector<Real> weiler_residual;
-  std::vector<Real> weiler_preconditioned_residual;
-  std::vector<Real> weiler_search_direction;
-  std::vector<Real> weiler_matrix_search_direction;
-  std::vector<Real> weiler_inverse_diagonal_blocks;
+  ViscosityState viscosity_state;
   std::vector<Real> divergence_velocities;
   std::vector<Real> non_pressure_velocities;
   std::vector<Real> predicted_density;
@@ -341,7 +290,7 @@ DFSPHTransitionContextView contextView(const DFSPHTransitionContext &context) {
           context.fluid_neighbor_count,
           context.boundary_count,
           context.boundary_body_count,
-          context.boundary_mode,
+          context.boundary_representation,
           context.force_thread_stride,
           context.force_slot_reals,
           context.divergence_iterations,
@@ -460,10 +409,9 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
           context->body_velocities[3 * body + 1] + omega[2] * arm[0] -
           omega[0] * arm[2];
       state->boundary_velocities[3 * sample + 2] =
-          context->simulation_2d
-              ? Real{0}
-              : context->body_velocities[3 * body + 2] +
-                    omega[0] * arm[1] - omega[1] * arm[0];
+          context->simulation_2d ? Real{0}
+                                 : context->body_velocities[3 * body + 2] +
+                                       omega[0] * arm[1] - omega[1] * arm[0];
       state->boundary_volumes[sample] = context->boundary_volumes[sample];
     }
   }
@@ -476,21 +424,21 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.active = context->active;
   fluid.boundary_positions =
       (context->recompute_bender_boundary || context->recompute_akinci_boundary)
-                                 ? state->boundary_positions
-                                 : context->boundary_positions;
+          ? state->boundary_positions
+          : context->boundary_positions;
   fluid.boundary_velocities =
       (context->recompute_bender_boundary || context->recompute_akinci_boundary)
-                                  ? state->boundary_velocities
-                                  : context->boundary_velocities;
+          ? state->boundary_velocities
+          : context->boundary_velocities;
   fluid.boundary_volumes =
       (context->recompute_bender_boundary || context->recompute_akinci_boundary)
-                               ? state->boundary_volumes
-                               : context->boundary_volumes;
+          ? state->boundary_volumes
+          : context->boundary_volumes;
   fluid.capacity = particle_count;
   fluid.active_count = particle_count;
   fluid.boundary_count = context->boundary_count;
   fluid.boundary_body_count = context->boundary_body_count;
-  fluid.boundary_mode = context->boundary_mode;
+  fluid.boundary_representation = context->boundary_representation;
   fluid.boundary_body_indices = context->boundary_body_indices;
   fluid.density0 = simulation_parameters.rest_density;
   fluid.support_radius = simulation_parameters.support_radius;
@@ -516,10 +464,8 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   computeDFSPHFactorReplay(fluid, state->factors);
 
   SimulationDataDFSPHView simulation_data{
-      state->factors,
-      context->previous_pressure_multipliers,
-      context->previous_divergence_multipliers,
-      state->predicted_density,
+      state->factors, context->previous_pressure_multipliers,
+      context->previous_divergence_multipliers, state->predicted_density,
       state->pressure_acceleration};
   TimeStepDFSPH::divergenceSolveDifferentiableReplay(
       fluid, simulation_data, context->time_step_size,
@@ -530,9 +476,7 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.velocities = state->divergence_velocities;
   computeNonPressureForcesReplay(
       fluid, simulation_parameters, context->time_step_size,
-      state->target_strain_rates, state->viscosity_factors,
-      state->viscosity_multipliers, state->weiler2018Workspace(),
-      state->accelerations, state->diagnostics);
+      state->viscosity_state, state->accelerations, state->diagnostics);
   for (std::int64_t index = 0; index < 3 * particle_count; ++index) {
     state->non_pressure_velocities[index] =
         state->divergence_velocities[index] +
@@ -544,15 +488,19 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       fluid, simulation_data, context->time_step_size,
       context->pressure_parameters, context->pressure_iterations,
       state->output_velocities, state->pressure_multipliers);
-  integrateReplay(
-      state->positions, state->output_velocities, state->densities,
-      state->volumes, state->pressure_multipliers,
-      state->divergence_multipliers, context->active, particle_count,
-      particle_count, context->time_step_size, state->output_positions,
-      state->output_velocities, state->integrated_densities,
-      state->integrated_volumes, state->integrated_pressure_multipliers,
-      state->integrated_divergence_multipliers, state->integrated_active,
-      state->diagnostics, context->simulation_2d);
+  for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+    state->integrated_pressure_multipliers[particle] =
+        state->pressure_multipliers[particle];
+    state->integrated_divergence_multipliers[particle] =
+        state->divergence_multipliers[particle];
+  }
+  integrateReplay(state->positions, state->output_velocities, state->densities,
+                  state->volumes, context->active, particle_count,
+                  particle_count, context->time_step_size,
+                  state->output_positions, state->output_velocities,
+                  state->integrated_densities, state->integrated_volumes,
+                  state->integrated_active, state->diagnostics,
+                  context->simulation_2d);
 }
 
 template <typename T>
@@ -665,14 +613,14 @@ void DFSPHStepRecord::captureInitialState(const FluidModelView &fluid) {
                             fluid.velocities + 3 * fluid.active_count);
 }
 
-void DFSPHStepRecord::capture(
-    const FluidModelView &fluid, const BoundaryModel &boundary_model,
-    const SimulationDataDFSPH &simulation_data,
-    const Real *previous_weiler_velocity_difference) {
+void DFSPHStepRecord::capture(const FluidModelView &fluid,
+                              const BoundaryModel &boundary_model,
+                              const SimulationDataDFSPH &simulation_data,
+                              const ViscosityState &viscosity_state) {
   DFSPHTransitionContext &context = implementation_->context;
   context.boundary_count = fluid.boundary_count;
   context.boundary_body_count = fluid.boundary_body_count;
-  context.boundary_mode = fluid.boundary_mode;
+  context.boundary_representation = fluid.boundary_representation;
   context.force_thread_stride = fluid.force_thread_stride;
   context.force_slot_reals = fluid.force_slot_reals;
   context.volumes.assign(fluid.volumes, fluid.volumes + fluid.active_count);
@@ -681,13 +629,11 @@ void DFSPHStepRecord::capture(
   context.previous_pressure_multipliers = simulation_data.pressureMultipliers();
   context.previous_divergence_multipliers =
       simulation_data.divergenceMultipliers();
-  context.previous_weiler_velocity_difference.resize(3 * fluid.active_count);
-  if (previous_weiler_velocity_difference == nullptr) {
-    std::fill(context.previous_weiler_velocity_difference.begin(),
-              context.previous_weiler_velocity_difference.end(), Real{0});
-  } else {
-    std::copy_n(previous_weiler_velocity_difference, 3 * fluid.active_count,
-                context.previous_weiler_velocity_difference.begin());
+  const Real *history = viscosity_state.historyValues();
+  context.previous_viscosity_history.clear();
+  if (history != nullptr) {
+    context.previous_viscosity_history.assign(
+        history, history + viscosity_state.historyRealCount());
   }
 
   const std::int64_t fluid_edge_count =
@@ -709,7 +655,7 @@ void DFSPHStepRecord::capture(
                     context.boundary_body_indices);
 
   const std::int64_t boundary_slot_count =
-      fluid.boundary_mode == 1
+      fluid.boundary_representation == BoundaryRepresentation::VolumeMap
           ? fluid.boundary_count * fluid.boundary_body_count
           : fluid.boundary_count;
   copyOptionalField(fluid.boundary_positions, 3 * boundary_slot_count,
@@ -737,76 +683,69 @@ void DFSPHStepRecord::capture(
                 context.dynamic_bodies.get());
   }
 
-  const auto *akinci_boundary =
-      dynamic_cast<const BoundaryModelAkinci2012 *>(&boundary_model);
-  if (akinci_boundary != nullptr) {
+  const BoundaryReplayView boundary = boundary_model.replayView();
+  if (boundary.representation == BoundaryRepresentation::ParticleSamples) {
     context.recompute_akinci_boundary = true;
     context.recompute_bender_boundary = false;
-    const AkinciBoundaryKinematicsView view = akinci_boundary->kinematicsView();
-    copyOptionalField(view.local_sample_positions, 3 * view.sample_count,
+    copyOptionalField(boundary.local_sample_positions,
+                      3 * boundary.sample_count,
                       context.akinci_local_sample_positions);
-    copyOptionalField(view.body_positions, 3 * view.body_count,
+    copyOptionalField(boundary.body_positions, 3 * boundary.body_count,
                       context.body_positions);
-    copyOptionalField(view.body_rotations, 9 * view.body_count,
+    copyOptionalField(boundary.body_rotations, 9 * boundary.body_count,
                       context.body_rotations);
-    copyOptionalField(view.body_velocities, 3 * view.body_count,
+    copyOptionalField(boundary.body_velocities, 3 * boundary.body_count,
                       context.body_velocities);
-    copyOptionalField(view.body_angular_velocities, 3 * view.body_count,
+    copyOptionalField(boundary.body_angular_velocities, 3 * boundary.body_count,
                       context.body_angular_velocities);
     return;
   }
 
-  const auto *bender_boundary =
-      dynamic_cast<const BoundaryModelBender2019 *>(&boundary_model);
-  if (bender_boundary == nullptr) {
-    context.recompute_akinci_boundary = false;
-    context.recompute_bender_boundary = false;
-    return;
-  }
-
+  context.recompute_akinci_boundary = false;
   context.recompute_bender_boundary = true;
-  const BenderBoundaryBatchView batch = bender_boundary->boundaryBatchView();
-  copyOptionalField(batch.rigid_position, 3 * batch.body_count,
+  copyOptionalField(boundary.body_positions, 3 * boundary.body_count,
                     context.body_positions);
-  copyOptionalField(batch.rigid_rotation, 9 * batch.body_count,
+  copyOptionalField(boundary.body_rotations, 9 * boundary.body_count,
                     context.body_rotations);
-  copyOptionalField(batch.rigid_velocity, 3 * batch.body_count,
+  copyOptionalField(boundary.body_velocities, 3 * boundary.body_count,
                     context.body_velocities);
-  copyOptionalField(batch.rigid_angular_velocity, 3 * batch.body_count,
+  copyOptionalField(boundary.body_angular_velocities, 3 * boundary.body_count,
                     context.body_angular_velocities);
-  copyOptionalField(batch.box_min, 3 * batch.body_count, context.box_min);
-  copyOptionalField(batch.box_max, 3 * batch.body_count, context.box_max);
-  copyOptionalField(batch.map_domain_min, 3 * batch.body_count,
+  copyOptionalField(boundary.box_min, 3 * boundary.body_count, context.box_min);
+  copyOptionalField(boundary.box_max, 3 * boundary.body_count, context.box_max);
+  copyOptionalField(boundary.map_domain_min, 3 * boundary.body_count,
                     context.map_domain_min);
-  copyOptionalField(batch.map_domain_max, 3 * batch.body_count,
+  copyOptionalField(boundary.map_domain_max, 3 * boundary.body_count,
                     context.map_domain_max);
-  copyOptionalField(batch.map_resolution, 3 * batch.body_count,
+  copyOptionalField(boundary.map_resolution, 3 * boundary.body_count,
                     context.map_resolution);
-  copyOptionalField(batch.map_cell_size, 3 * batch.body_count,
+  copyOptionalField(boundary.map_cell_size, 3 * boundary.body_count,
                     context.map_cell_size);
-  copyOptionalField(batch.map_inv_cell_size, 3 * batch.body_count,
+  copyOptionalField(boundary.map_inverse_cell_size, 3 * boundary.body_count,
                     context.map_inverse_cell_size);
-  copyOptionalField(batch.map_cell_offsets, batch.body_count + 1,
+  copyOptionalField(boundary.map_cell_offsets, boundary.body_count + 1,
                     context.map_cell_offsets);
   const std::int64_t map_cell_value_count =
       static_cast<std::int64_t>(context.map_cell_offsets.back()) * 32;
-  copyOptionalField(batch.map_cells, map_cell_value_count, context.map_cells);
-  copyOptionalField(batch.node_offsets, batch.body_count + 1,
+  copyOptionalField(boundary.map_cells, map_cell_value_count,
+                    context.map_cells);
+  copyOptionalField(boundary.map_node_offsets, boundary.body_count + 1,
                     context.map_node_offsets);
   const std::int64_t map_node_count =
       static_cast<std::int64_t>(context.map_node_offsets.back());
-  copyOptionalField(batch.signed_distance_nodes, map_node_count,
+  copyOptionalField(boundary.signed_distance_nodes, map_node_count,
                     context.signed_distance_nodes);
-  copyOptionalField(batch.volume_nodes, map_node_count, context.volume_nodes);
-  copyOptionalField(batch.support_radius, batch.body_count,
+  copyOptionalField(boundary.volume_nodes, map_node_count,
+                    context.volume_nodes);
+  copyOptionalField(boundary.map_support_radius, boundary.body_count,
                     context.map_support_radius);
-  copyOptionalField(batch.particle_radius, batch.body_count,
+  copyOptionalField(boundary.map_particle_radius, boundary.body_count,
                     context.map_particle_radius);
-  copyOptionalField(batch.map_thickness, batch.body_count,
+  copyOptionalField(boundary.map_thickness, boundary.body_count,
                     context.map_thickness);
-  copyOptionalField(batch.solid_inside, batch.body_count,
+  copyOptionalField(boundary.map_solid_inside, boundary.body_count,
                     context.map_solid_inside);
-  copyOptionalField(batch.closed_faces, 6 * batch.body_count,
+  copyOptionalField(boundary.map_closed_faces, 6 * boundary.body_count,
                     context.map_closed_faces);
 }
 
@@ -828,17 +767,19 @@ std::int64_t DFSPHStepRecord::pressureIterations() const {
   return implementation_->context.pressure_iterations;
 }
 
-SimulationGradients
-DFSPHStepRecord::pullback(const Real *position_cotangent,
-                          const Real *velocity_cotangent) const {
+DFSPHGradients DFSPHStepRecord::pullback(const Real *position_cotangent,
+                                         const Real *velocity_cotangent) const {
   const DFSPHTransitionContext &context = implementation_->context;
   DFSPHTransitionWorkspace primal(context);
   DFSPHTransitionWorkspace shadow(context);
   primal.positions = context.positions;
   primal.velocities = context.velocities;
   primal.volumes = context.volumes;
-  primal.weiler_velocity_difference =
-      context.previous_weiler_velocity_difference;
+  if (!context.previous_viscosity_history.empty()) {
+    std::copy(context.previous_viscosity_history.begin(),
+              context.previous_viscosity_history.end(),
+              primal.viscosity_state.historyValues());
+  }
   primal.viscosity = context.simulation_parameters.viscosity;
   std::copy_n(context.simulation_parameters.gravity, 3, primal.gravity);
   std::copy_n(position_cotangent, 3 * context.particle_count,
@@ -855,7 +796,7 @@ DFSPHStepRecord::pullback(const Real *position_cotangent,
                     enzyme_dup, &primal_context_view, &shadow_context_view,
                     enzyme_dup, &primal_state, &shadow_state);
 
-  SimulationGradients gradients;
+  DFSPHGradients gradients;
   gradients.positions = std::move(shadow.positions);
   gradients.velocities = std::move(shadow.velocities);
   gradients.volumes = std::move(shadow.volumes);
@@ -863,12 +804,14 @@ DFSPHStepRecord::pullback(const Real *position_cotangent,
       std::move(shadow_context.previous_pressure_multipliers);
   gradients.divergence_multipliers =
       std::move(shadow_context.previous_divergence_multipliers);
-  gradients.weiler_velocity_difference =
-      std::move(shadow_context.previous_weiler_velocity_difference);
-  gradients.boundary_positions =
-      std::move(shadow_context.boundary_positions);
-  gradients.boundary_velocities =
-      std::move(shadow_context.boundary_velocities);
+  const Real *history_gradient = shadow.viscosity_state.historyValues();
+  if (history_gradient != nullptr) {
+    gradients.viscosity_history.assign(
+        history_gradient,
+        history_gradient + shadow.viscosity_state.historyRealCount());
+  }
+  gradients.boundary_positions = std::move(shadow_context.boundary_positions);
+  gradients.boundary_velocities = std::move(shadow_context.boundary_velocities);
   gradients.boundary_volumes = std::move(shadow_context.boundary_volumes);
   gradients.akinci_local_sample_positions =
       std::move(shadow_context.akinci_local_sample_positions);
@@ -879,8 +822,7 @@ DFSPHStepRecord::pullback(const Real *position_cotangent,
   gradients.body_velocities = std::move(shadow_context.body_velocities);
   gradients.body_angular_velocities =
       std::move(shadow_context.body_angular_velocities);
-  gradients.body_inverse_masses =
-      std::move(shadow_context.body_inverse_masses);
+  gradients.body_inverse_masses = std::move(shadow_context.body_inverse_masses);
   gradients.body_world_inverse_inertia =
       std::move(shadow_context.body_world_inverse_inertia);
   gradients.body_rotations = std::move(shadow_context.body_rotations);

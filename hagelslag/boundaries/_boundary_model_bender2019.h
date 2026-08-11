@@ -41,6 +41,7 @@ public:
     return body_maximum_distances_.data();
   }
   Real maximumPointVelocitySquared() const override;
+  BoundaryReplayView replayView() const override;
 
   void beginFluidStep() override;
   void accumulateFluidReaction() override;
@@ -52,8 +53,7 @@ public:
   BenderBoundaryBatchView boundaryBatchView() const;
 
 private:
-  void applyAccumulatedReactionForces(Real time_step_size,
-                                      const Real *gravity);
+  void applyAccumulatedReactionForces(Real time_step_size, const Real *gravity);
   void clearReactionForces();
   void updateWorldInverseInertia();
 

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <vector>
 
 #include "CompactNSearch.h"
 #include "hagelslag/solvers/sph/_neighborhood_data.h"
@@ -29,13 +30,15 @@ public:
   // Searches exactly the solver-owned active prefix. The current single-fluid
   // API owns an all-active model; neighborhood search does not independently
   // infer a shorter prefix from per-particle flags.
-  NeighborhoodSearchStatistics findNeighbors(
-      const Real *positions, std::int64_t active_particle_count,
-      const Real *boundary_positions, std::int64_t boundary_particle_count,
-      bool search_boundary_particles);
+  NeighborhoodSearchStatistics
+  findNeighbors(const Real *positions, std::int64_t active_particle_count,
+                const Real *boundary_positions,
+                std::int64_t boundary_particle_count,
+                bool search_boundary_particles);
 
   MutableNeighborhoodData
-  prepareNeighborhoodData(std::int64_t active_particle_count);
+  prepareNeighborhoodData(std::int64_t active_particle_count,
+                          std::vector<Real> &kernel_gradients);
   NeighborhoodData neighborhoodData() const;
 
   bool sort(std::int64_t active_particle_count, std::int64_t step_index,

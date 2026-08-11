@@ -35,16 +35,13 @@ void TimeStepDFSPH::step() {
   boundary_model.beginFluidStep();
   const double density_start = omp_get_wtime();
   updateDensityAndFactor();
-  diagnostics[3] = std::max(
-      Real{0}, static_cast<Real>(omp_get_wtime() - density_start) -
-                   diagnostics[0]);
+  diagnostics[3] =
+      std::max(Real{0}, static_cast<Real>(omp_get_wtime() - density_start) -
+                            diagnostics[0]);
   if (active_step_record_ != nullptr) {
-    const auto *weiler2018 = simulation_.viscosityState().weiler2018();
     active_step_record_->capture(simulation_.fluidModelView(), boundary_model,
                                  simulation_data_,
-                                 weiler2018 == nullptr
-                                     ? nullptr
-                                     : weiler2018->velocityDifference());
+                                 simulation_.viscosityState());
   }
   FluidModelView fluid = simulation_.fluidModelView();
 
@@ -64,18 +61,17 @@ void TimeStepDFSPH::step() {
   fluid = simulation_.fluidModelView();
   const double non_pressure_start = omp_get_wtime();
   computeNonPressureForces(fluid, simulation_parameters, time_step_size,
-                           simulation_.viscosityState(),
-                           simulation_data_.accelerations().data(),
+                           simulation_.viscosityState(), model.accelerations(),
                            diagnostics.data());
   diagnostics[15] = static_cast<Real>(omp_get_wtime() - non_pressure_start);
 
   Real next_time_step_size = time_step_size;
   const double cfl_start = omp_get_wtime();
-  updateTimeStepSizeCFL(
-      model.velocities(), simulation_data_.accelerations().data(),
-      model.active(), active_particle_count,
-      boundary_model.maximumPointVelocitySquared(), time_step_size,
-      simulation_parameters, &next_time_step_size, diagnostics.data());
+  updateTimeStepSizeCFL(model.velocities(), model.accelerations(),
+                        model.active(), active_particle_count,
+                        boundary_model.maximumPointVelocitySquared(),
+                        time_step_size, simulation_parameters,
+                        &next_time_step_size, diagnostics.data());
   diagnostics[16] = static_cast<Real>(omp_get_wtime() - cfl_start);
   boundary_model.accumulateFluidReaction();
 
@@ -83,7 +79,7 @@ void TimeStepDFSPH::step() {
   for (std::int64_t i = 0; i < active_particle_count; ++i) {
     for (int component = 0; component < 3; ++component) {
       model.velocities()[3 * i + component] +=
-          time_step_size * simulation_data_.accelerations()[3 * i + component];
+          time_step_size * model.accelerations()[3 * i + component];
     }
   }
 
@@ -103,14 +99,10 @@ void TimeStepDFSPH::step() {
 
   const double integration_start = omp_get_wtime();
   integrate(model.positions(), model.velocities(), model.densities(),
-            model.volumes(), simulation_data_.pressureMultipliers().data(),
-            simulation_data_.divergenceMultipliers().data(), model.active(),
-            particle_count, active_particle_count, time_step_size,
-            model.positions(), model.velocities(), model.densities(),
-            model.volumes(),
-            simulation_data_.pressureMultipliers().data(),
-            simulation_data_.divergenceMultipliers().data(), model.active(),
-            diagnostics.data(), simulation_.is2D());
+            model.volumes(), model.active(), particle_count,
+            active_particle_count, time_step_size, model.positions(),
+            model.velocities(), model.densities(), model.volumes(),
+            model.active(), diagnostics.data(), simulation_.is2D());
   diagnostics[19] = static_cast<Real>(omp_get_wtime() - integration_start);
   boundary_model.integrateRigidBodies(
       time_step_size, simulation_parameters.gravity,
@@ -153,9 +145,9 @@ bool TimeStepDFSPH::sortParticles() {
       model.densities(), model.volumes(),
       simulation_data_.pressureMultipliers().data(),
       simulation_data_.divergenceMultipliers().data()};
-  if (auto *weiler2018 = simulation_.viscosityState().weiler2018()) {
-    const std::array<Real *, 2> vector_fields = {
-        model.velocities(), weiler2018->velocityDifference()};
+  if (Real *viscosity_history = simulation_.viscosityState().historyValues()) {
+    const std::array<Real *, 2> vector_fields = {model.velocities(),
+                                                 viscosity_history};
     return neighborhood_search.sort(
         model.activeParticleCount(), simulation_.stepIndex(),
         simulation_.parameters().sort_interval, model.positions(),
@@ -185,7 +177,8 @@ void TimeStepDFSPH::updateDensityAndFactor() {
       static_cast<Real>(search_statistics.boundary_particle_count);
 
   MutableNeighborhoodData mutable_neighborhood =
-      neighborhood_search.prepareNeighborhoodData(active_particle_count);
+      neighborhood_search.prepareNeighborhoodData(
+          active_particle_count, simulation_.kernelGradients());
   FluidModelView fluid = simulation_.fluidModelView();
   computeDensitiesAndNeighborhoodData(
       fluid, model.densities(), simulation_data_.neighborCounts().data(),

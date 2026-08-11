@@ -18,7 +18,7 @@
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
 #include "hagelslag/geometry/_signed_distance_geometry.h"
 #include "hagelslag/sim/_scene_loader.h"
-#include "hagelslag/sim/_simulation_factory.h"
+#include "hagelslag/solvers/dfsph/_dfsph_simulation_factory.h"
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_time_step.h"
@@ -70,8 +70,7 @@ std::unique_ptr<Simulation> createDFSPH(DamBreakSceneParameters scene) {
   DFSPHParameters parameters;
   parameters.maximum_pressure_iterations = 30;
   parameters.maximum_divergence_iterations = 30;
-  return hagelslag::SimulationFactory::create(
-      hagelslag::SimulationMethod::DFSPH, scene, {}, parameters);
+  return hagelslag::DFSPHSimulationFactory::create(scene, {}, parameters);
 }
 
 void testCubicKernel() {
@@ -222,7 +221,8 @@ void testStandardViscosityAkinciBoundaryTerm() {
   fluid.active_count = 1;
   fluid.boundary_count = 1;
   fluid.boundary_body_count = 1;
-  fluid.boundary_mode = 0;
+  fluid.boundary_representation =
+      hagelslag::BoundaryRepresentation::ParticleSamples;
   fluid.density0 = Real{1000};
   fluid.support_radius = support_radius;
   fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
@@ -383,8 +383,8 @@ void testCFLIncludesRigidBodyVelocity() {
   Real time_step_size = Real{0.1};
   Real diagnostics[32] = {};
   hagelslag::updateTimeStepSizeCFL(fluid_velocity, acceleration, active, 1,
-                                   Real{400}, Real{0.1},
-                                   parameters, &time_step_size, diagnostics);
+                                   Real{400}, Real{0.1}, parameters,
+                                   &time_step_size, diagnostics);
   require(time_step_size <= Real{0.0025} + Real{1.0e-7},
           "CFL must include moving rigid-body velocity");
 }
@@ -396,7 +396,7 @@ void testAkinciCFLUsesSampleVelocitiesAndPlanarKinematics() {
   body.dynamic = true;
   body.velocity = {Real{3}, Real{0}, Real{9}};
   body.angular_velocity = {Real{8}, Real{7}, Real{2}};
-  body.akinci_boundary_particles = {Real{1}, Real{0}, Real{0},
+  body.akinci_boundary_particles = {Real{1},  Real{0}, Real{0},
                                     Real{-1}, Real{0}, Real{0}};
   std::vector<hagelslag::RigidBoundaryBody> bodies;
   bodies.push_back(std::move(body));
@@ -444,13 +444,14 @@ void testBenderContactsDoNotSatisfyDFSPHDeficiencyCount() {
   fluid.neighborhood.boundary_neighbor_offsets = boundary_offsets;
   fluid.neighborhood.boundary_neighbor_indices = boundary_indices;
 
-  fluid.boundary_mode = 1;
+  fluid.boundary_representation = hagelslag::BoundaryRepresentation::VolumeMap;
   hagelslag::computeDensitiesAndNeighborhoodDataReplay(
       fluid, density, neighbor_count, gradient_storage);
   requireNear(neighbor_count[0], Real{0}, Real{0},
               "Bender volume contacts are not point-set neighbors");
 
-  fluid.boundary_mode = 0;
+  fluid.boundary_representation =
+      hagelslag::BoundaryRepresentation::ParticleSamples;
   hagelslag::computeDensitiesAndNeighborhoodDataReplay(
       fluid, density, neighbor_count, gradient_storage);
   requireNear(neighbor_count[0], Real{1}, Real{0},
@@ -473,15 +474,17 @@ void testSelectedViscosityWorkspaceOwnership() {
                                    particle_count);
   require(bender.allocatedRealCount() == 48 * particle_count,
           "Bender 2017 must own only its 48-real particle workspace");
-  require(bender.bender2017() != nullptr && bender.weiler2018() == nullptr,
-          "Bender 2017 selection must not construct Weiler 2018 state");
+  require(bender.view().method() == hagelslag::ViscosityMethod::Bender2017 &&
+              bender.historyRealCount() == 0,
+          "Bender 2017 selection must expose only Bender state");
 
   hagelslag::ViscosityState weiler(hagelslag::ViscosityMethod::Weiler2018,
                                    particle_count);
   require(weiler.allocatedRealCount() == 30 * particle_count,
           "Weiler 2018 must own only its 30-real particle workspace");
-  require(weiler.weiler2018() != nullptr && weiler.bender2017() == nullptr,
-          "Weiler 2018 selection must not construct Bender 2017 state");
+  require(weiler.view().method() == hagelslag::ViscosityMethod::Weiler2018 &&
+              weiler.historyRealCount() == 3 * particle_count,
+          "Weiler 2018 selection must expose its persistent history");
 }
 
 void testFluidModelActivePrefix() {
@@ -501,9 +504,9 @@ void testInPlaceParallelExclusiveScan() {
   std::array<std::int64_t, 6> counts_and_offsets = {3, 0, 4, 1, 2, 0};
   std::vector<std::int64_t> block_offsets(
       static_cast<std::size_t>(std::max(1, omp_get_max_threads())));
-  hagelslag::parallelExclusiveScan(
-      counts_and_offsets.data(), 5, counts_and_offsets.data(),
-      block_offsets.data());
+  hagelslag::parallelExclusiveScan(counts_and_offsets.data(), 5,
+                                   counts_and_offsets.data(),
+                                   block_offsets.data());
   const std::array<std::int64_t, 6> expected = {0, 3, 3, 7, 8, 10};
   require(counts_and_offsets == expected,
           "in-place parallel exclusive scan must preserve each input count");

@@ -54,15 +54,12 @@ public:
     return body_maximum_distances_.data();
   }
   Real maximumPointVelocitySquared() const override;
+  BoundaryReplayView replayView() const override;
   AkinciBoundaryKinematicsView kinematicsView() const {
-    return {local_positions_.data(),
-            particle_body_indices_.data(),
-            body_positions_.data(),
-            body_rotations_.data(),
-            body_velocities_.data(),
-            body_angular_velocities_.data(),
-            particle_count_,
-            body_count_};
+    return {local_positions_.data(), particle_body_indices_.data(),
+            body_positions_.data(),  body_rotations_.data(),
+            body_velocities_.data(), body_angular_velocities_.data(),
+            particle_count_,         body_count_};
   }
 
   void beginFluidStep() override;
@@ -76,8 +73,7 @@ private:
   void updateBoundaryParticles();
   void updateWorldInverseInertia();
   void clearReactionForces();
-  void applyAccumulatedReactionForces(Real time_step_size,
-                                      const Real *gravity);
+  void applyAccumulatedReactionForces(Real time_step_size, const Real *gravity);
 
   std::int64_t body_count_ = 0;
   std::int64_t particle_count_ = 0;

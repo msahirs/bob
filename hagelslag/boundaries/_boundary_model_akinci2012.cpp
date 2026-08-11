@@ -12,6 +12,19 @@
 #include "hagelslag/solvers/sph/_kernels.h"
 
 namespace hagelslag {
+
+BoundaryReplayView BoundaryModelAkinci2012::replayView() const {
+  BoundaryReplayView view;
+  view.representation = BoundaryRepresentation::ParticleSamples;
+  view.body_count = body_count_;
+  view.sample_count = particle_count_;
+  view.local_sample_positions = local_positions_.data();
+  view.body_positions = body_positions_.data();
+  view.body_rotations = body_rotations_.data();
+  view.body_velocities = body_velocities_.data();
+  view.body_angular_velocities = body_angular_velocities_.data();
+  return view;
+}
 namespace {
 
 template <class T, std::size_t N>
@@ -51,9 +64,8 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
     std::vector<RigidBoundaryBody> bodies, Real support_radius,
     bool simulation_2d, KernelMethod kernel_method)
     : body_count_(static_cast<std::int64_t>(bodies.size())),
-      simulation_2d_(simulation_2d),
-      body_positions_(3 * bodies.size()), body_rotations_(9 * bodies.size()),
-      body_velocities_(3 * bodies.size()),
+      simulation_2d_(simulation_2d), body_positions_(3 * bodies.size()),
+      body_rotations_(9 * bodies.size()), body_velocities_(3 * bodies.size()),
       body_angular_velocities_(3 * bodies.size()),
       body_dynamic_(std::make_unique<bool[]>(bodies.size())),
       body_inverse_masses_(bodies.size()),
@@ -174,7 +186,7 @@ void BoundaryModelAkinci2012::addToFluidModelView(FluidModelView &view) {
   view.boundary_volumes = volumes_.data();
   view.boundary_count = particle_count_;
   view.boundary_body_count = body_count_;
-  view.boundary_mode = 0;
+  view.boundary_representation = BoundaryRepresentation::ParticleSamples;
   view.boundary_body_indices = particle_body_indices_.data();
   view.body_position = body_positions_.data();
   view.body_inv_mass = body_inverse_masses_.data();
@@ -278,8 +290,7 @@ void BoundaryModelAkinci2012::updateWorldInverseInertia() {
   }
 }
 
-void BoundaryModelAkinci2012::integrateRigidBodies(Real dt,
-                                                   const Real *gravity,
+void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, const Real *gravity,
                                                    Real tolerance,
                                                    int maximum_iterations,
                                                    Real *diagnostics) {

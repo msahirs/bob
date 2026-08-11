@@ -9,6 +9,35 @@
 #include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
+
+BoundaryReplayView BoundaryModelBender2019::replayView() const {
+  const BenderBoundaryBatchView batch = boundaryBatchView();
+  BoundaryReplayView view;
+  view.representation = BoundaryRepresentation::VolumeMap;
+  view.body_count = batch.body_count;
+  view.body_positions = batch.rigid_position;
+  view.body_rotations = batch.rigid_rotation;
+  view.body_velocities = batch.rigid_velocity;
+  view.body_angular_velocities = batch.rigid_angular_velocity;
+  view.box_min = batch.box_min;
+  view.box_max = batch.box_max;
+  view.map_domain_min = batch.map_domain_min;
+  view.map_domain_max = batch.map_domain_max;
+  view.map_resolution = batch.map_resolution;
+  view.map_cell_size = batch.map_cell_size;
+  view.map_inverse_cell_size = batch.map_inv_cell_size;
+  view.map_cell_offsets = batch.map_cell_offsets;
+  view.map_cells = batch.map_cells;
+  view.map_node_offsets = batch.node_offsets;
+  view.signed_distance_nodes = batch.signed_distance_nodes;
+  view.volume_nodes = batch.volume_nodes;
+  view.map_support_radius = batch.support_radius;
+  view.map_particle_radius = batch.particle_radius;
+  view.map_thickness = batch.map_thickness;
+  view.map_solid_inside = batch.solid_inside;
+  view.map_closed_faces = batch.closed_faces;
+  return view;
+}
 namespace {
 
 template <typename Value, std::size_t Size>
@@ -172,7 +201,7 @@ void BoundaryModelBender2019::addToFluidModelView(FluidModelView &view) {
   view.boundary_volumes = boundary_volumes_.data();
   view.boundary_count = fluid_particle_count_;
   view.boundary_body_count = body_count_;
-  view.boundary_mode = 1;
+  view.boundary_representation = BoundaryRepresentation::VolumeMap;
   view.body_position = body_positions_.data();
   view.body_inv_mass = body_inverse_masses_.data();
   view.body_world_inertia_inverse = body_world_inverse_inertia_.data();

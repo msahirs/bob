@@ -51,6 +51,7 @@ public:
   }
   ViscosityState &viscosityState() { return viscosity_state_; }
   const ViscosityState &viscosityState() const { return viscosity_state_; }
+  std::vector<Real> &kernelGradients() { return kernel_gradients_; }
 
   FluidModelView fluidModelView() const;
 
@@ -64,6 +65,7 @@ private:
   std::int64_t step_index_ = 0;
   std::unique_ptr<TimeStep> time_step_;
   ViscosityState viscosity_state_;
+  std::vector<Real> kernel_gradients_;
 };
 
 } // namespace hagelslag

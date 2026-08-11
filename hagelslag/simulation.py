@@ -100,11 +100,8 @@ class DFSPH:
         scene = self._scene_parameters()
         resolved_scene = self._native.resolve_dam_break_scene(scene)
         dynamic_bodies = self._dynamic_bodies(resolved_scene)
-        self._simulation = self._native.create_simulation(
-            self._native.SimulationMethod.DFSPH,
-            scene,
-            dynamic_bodies,
-            self._dfsph_parameters(),
+        self._simulation = self._native.create_dfsph_simulation(
+            scene, dynamic_bodies, self._dfsph_parameters()
         )
         self._resolved_scene = resolved_scene
         self.last_step_report: DFSPHStepReport | None = None

@@ -2,11 +2,13 @@
 
 #include <cstdint>
 
-#include "Config.h"
-
 namespace hagelslag {
 
-using Real = CompactNSearch::Real;
+#ifdef USE_DOUBLE
+using Real = double;
+#else
+using Real = float;
+#endif
 
 struct Vector3r {
   Real x;

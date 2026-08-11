@@ -5,10 +5,7 @@
 
 #include <omp.h>
 
-#include "hagelslag/forces/viscosity/_viscosity_bender2017.h"
-#include "hagelslag/forces/viscosity/_viscosity_standard.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
-#include "hagelslag/forces/viscosity/_viscosity_weiler2018.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
@@ -69,11 +66,10 @@ void computeDensitiesAndNeighborhoodDataWith(
     const FluidModelView &fluid, Real *densities, Real *neighbor_counts,
     Real *fluid_volume_gradient, const ParticleLoop &for_particles) {
   const int64_t n = fluid.active_count;
-  const Real w0 = SelectedKernel<Method, Simulation2D>::W(
-      Real{0.0}, fluid.support_radius);
+  const Real w0 =
+      SelectedKernel<Method, Simulation2D>::W(Real{0.0}, fluid.support_radius);
   for_particles.gather(fluid, [&](int64_t i) {
-    const std::int64_t row_begin =
-        fluid.neighborhood.fluid_neighbor_offsets[i];
+    const std::int64_t row_begin = fluid.neighborhood.fluid_neighbor_offsets[i];
     const std::int64_t row_size =
         fluid.neighborhood.fluid_neighbor_offsets[i + 1] - row_begin;
     Real *volume_gradient_row = fluid_volume_gradient + 3 * row_begin;
@@ -94,8 +90,7 @@ void computeDensitiesAndNeighborhoodDataWith(
         // CompactNSearch produces indices into the active prefix. Inactive
         // particles within that prefix contribute zero without introducing
         // control flow into this gather-heavy SIMD loop.
-        const std::int64_t j =
-            static_cast<std::int64_t>(neighbor_index_row[k]);
+        const std::int64_t j = static_cast<std::int64_t>(neighbor_index_row[k]);
         const Real neighbor_volume =
             fluid.active[j] ? fluid.volumes[j] : Real{0};
         Real dx[3], grad[3];
@@ -131,7 +126,8 @@ void computeDensitiesAndNeighborhoodDataWith(
         // SPlisHSPlasH counts CompactNSearch point-set neighbors for the
         // DFSPH deficiency test. Akinci boundary samples are point-set
         // neighbors; Bender volume-map contacts are not.
-        if (fluid.boundary_mode == 0)
+        if (fluid.boundary_representation ==
+            BoundaryRepresentation::ParticleSamples)
           count += Real{1.0};
       }
     }
@@ -153,8 +149,8 @@ void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
                            const ParticleLoop &particle_loop) {
   if (fluid.sim2d) {
     if (fluid.kernel_method == KernelMethod::PrecomputedCubic) {
-      computeDensitiesAndNeighborhoodDataWith<
-          KernelMethod::PrecomputedCubic, true>(
+      computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
+                                              true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
           particle_loop);
     } else {
@@ -210,7 +206,6 @@ void computeNonPressureForces(const FluidModelView &fluid,
                               Real time_step_size,
                               ViscosityState &viscosity_state,
                               Real *accelerations, Real *diagnostics) {
-  viscosity_state.select(parameters.viscosity_method, fluid.capacity);
   const int64_t n = fluid.active_count;
   // Reset accelerations: gravity for active particles, zero otherwise (mirrors
   // SPlisHSPlasH clearAccelerations). Selected force modules then accumulate.
@@ -224,79 +219,37 @@ void computeNonPressureForces(const FluidModelView &fluid,
       initializeAcceleration(fluid, parameters, i, accelerations);
     }
   }
-  switch (parameters.viscosity_method) {
-  case ViscosityMethod::Disabled:
-    break;
-  case ViscosityMethod::Standard:
-    applyViscosityStandard(fluid, parameters, accelerations);
-    break;
-  case ViscosityMethod::Bender2017: {
-    ViscosityBender2017State &state = *viscosity_state.bender2017();
-    diagnostics[6] = static_cast<Real>(applyViscosityBender2017(
-        fluid, parameters, time_step_size, accelerations,
-        state.targetStrainRates(), state.viscosityFactors(),
-        state.viscosityMultipliers()));
-    break;
-  }
-  case ViscosityMethod::Weiler2018: {
-    ViscosityWeiler2018State &state = *viscosity_state.weiler2018();
-    diagnostics[6] = static_cast<Real>(applyViscosityWeiler2018(
-        fluid, parameters, time_step_size, accelerations,
-        state.workspace()));
-    break;
-  }
-  }
+  diagnostics[6] = static_cast<Real>(applySelectedViscosity(
+      fluid, parameters, time_step_size, viscosity_state, accelerations));
   if (fluid.sim2d) {
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n; ++i)
       accelerations[3 * i + 2] = Real{0};
   }
-  if (parameters.viscosity_method != ViscosityMethod::Bender2017 &&
-      parameters.viscosity_method != ViscosityMethod::Weiler2018)
-    diagnostics[6] = Real{1};
 }
 
-void computeNonPressureForcesReplay(
-    const FluidModelView &fluid, const SimulationParameters &parameters,
-    Real time_step_size, Real *target_strain_rates, Real *viscosity_factors,
-    Real *viscosity_multipliers,
-    const ViscosityWeiler2018Workspace &weiler2018_workspace,
-    Real *accelerations, Real *diagnostics) {
+void computeNonPressureForcesReplay(const FluidModelView &fluid,
+                                    const SimulationParameters &parameters,
+                                    Real time_step_size,
+                                    const ViscosityStateView &viscosity_state,
+                                    Real *accelerations, Real *diagnostics) {
   for (std::int64_t particle = 0; particle < fluid.capacity; ++particle) {
     initializeAcceleration(fluid, parameters, particle, accelerations);
   }
-  switch (parameters.viscosity_method) {
-  case ViscosityMethod::Disabled:
-    break;
-  case ViscosityMethod::Standard:
-    applyViscosityStandardReplay(fluid, parameters, accelerations);
-    break;
-  case ViscosityMethod::Bender2017:
-    diagnostics[6] = static_cast<Real>(applyViscosityBender2017Replay(
-        fluid, parameters, time_step_size, accelerations, target_strain_rates,
-        viscosity_factors, viscosity_multipliers));
-    break;
-  case ViscosityMethod::Weiler2018:
-    diagnostics[6] = static_cast<Real>(applyViscosityWeiler2018Replay(
-        fluid, parameters, time_step_size, accelerations,
-        weiler2018_workspace));
-    break;
-  }
+  diagnostics[6] = static_cast<Real>(applySelectedViscosityReplay(
+      fluid, parameters, time_step_size, viscosity_state, accelerations));
   if (fluid.sim2d) {
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       accelerations[3 * particle + 2] = Real{0};
     }
   }
-  if (parameters.viscosity_method != ViscosityMethod::Bender2017 &&
-      parameters.viscosity_method != ViscosityMethod::Weiler2018)
-    diagnostics[6] = Real{1};
 }
 
 void updateTimeStepSizeCFL(const Real *velocities, const Real *accelerations,
                            const bool *active, int64_t active_count,
-                           Real maximum_boundary_velocity_squared,
-                           Real dt, const SimulationParameters &parameters,
-                           Real *dt_out, Real *diagnostics) {
+                           Real maximum_boundary_velocity_squared, Real dt,
+                           const SimulationParameters &parameters, Real *dt_out,
+                           Real *diagnostics) {
   Real max_v2 = std::max(Real{1.0e-9}, maximum_boundary_velocity_squared);
 #pragma omp parallel for reduction(max : max_v2) schedule(static)
   for (int64_t i = 0; i < active_count; ++i) {
@@ -346,12 +299,10 @@ void copyFieldReplay(const T *source, T *destination, std::int64_t count) {
 } // namespace
 
 void integrate(const Real *positions, const Real *velocities,
-               const Real *densities, const Real *volumes,
-               const Real *method_state_a, const Real *method_state_b,
-               const bool *active, int64_t capacity, int64_t active_count,
-               Real dt, Real *positions_out, Real *velocities_out,
-               Real *densities_out, Real *volumes_out, Real *method_state_a_out,
-               Real *method_state_b_out, bool *active_out, Real *diagnostics,
+               const Real *densities, const Real *volumes, const bool *active,
+               int64_t capacity, int64_t active_count, Real dt,
+               Real *positions_out, Real *velocities_out, Real *densities_out,
+               Real *volumes_out, bool *active_out, Real *diagnostics,
                bool sim2d) {
   // positions/velocities (and the other buffers below) may alias their _out
   // counterparts. Copy3/Copy1 skip same-buffer
@@ -364,8 +315,6 @@ void integrate(const Real *positions, const Real *velocities,
   copyVectorField(velocities, velocities_out, capacity);
   copyParticleField(densities, densities_out, capacity);
   copyParticleField(volumes, volumes_out, capacity);
-  copyParticleField(method_state_a, method_state_a_out, capacity);
-  copyParticleField(method_state_b, method_state_b_out, capacity);
   copyParticleField(active, active_out, capacity);
 #pragma omp parallel for schedule(static)
   for (int64_t i = 0; i < active_count; ++i) {
@@ -377,18 +326,14 @@ void integrate(const Real *positions, const Real *velocities,
 
 void integrateReplay(const Real *positions, const Real *velocities,
                      const Real *densities, const Real *volumes,
-                     const Real *method_state_a, const Real *method_state_b,
                      const bool *active, int64_t capacity, int64_t active_count,
                      Real dt, Real *positions_out, Real *velocities_out,
-                     Real *densities_out, Real *volumes_out,
-                     Real *method_state_a_out, Real *method_state_b_out,
-                     bool *active_out, Real *diagnostics, bool sim2d) {
+                     Real *densities_out, Real *volumes_out, bool *active_out,
+                     Real *diagnostics, bool sim2d) {
   copyFieldReplay(positions, positions_out, 3 * capacity);
   copyFieldReplay(velocities, velocities_out, 3 * capacity);
   copyFieldReplay(densities, densities_out, capacity);
   copyFieldReplay(volumes, volumes_out, capacity);
-  copyFieldReplay(method_state_a, method_state_a_out, capacity);
-  copyFieldReplay(method_state_b, method_state_b_out, capacity);
   copyFieldReplay(active, active_out, capacity);
   for (std::int64_t particle = 0; particle < active_count; ++particle) {
     integrateParticle(positions, velocities, active, particle, dt,

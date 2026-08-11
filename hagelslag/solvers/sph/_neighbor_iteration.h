@@ -18,11 +18,13 @@ inline bool hasBoundaryData(const FluidModelView &fluid) {
 }
 
 inline bool hasStaticBoundary(const FluidModelView &fluid) {
-  return hasBoundaryData(fluid) && fluid.boundary_mode == 0;
+  return hasBoundaryData(fluid) && fluid.boundary_representation ==
+                                       BoundaryRepresentation::ParticleSamples;
 }
 
 inline bool hasAlignedBoundary(const FluidModelView &fluid) {
-  return hasBoundaryData(fluid) && fluid.boundary_mode == 1;
+  return hasBoundaryData(fluid) &&
+         fluid.boundary_representation == BoundaryRepresentation::VolumeMap;
 }
 
 // slot indexes the flattened per-body boundary buffers: for the aligned

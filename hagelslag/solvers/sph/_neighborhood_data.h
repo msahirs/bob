@@ -6,9 +6,8 @@
 
 namespace hagelslag {
 
-// Contiguous neighborhood data owned by Simulation's neighborhood search.
-// The topology is discrete; kernel gradients are refreshed by TimeStep after
-// each search. This layout is shared by every SPH time-step method.
+// Contiguous topology owned by NeighborhoodSearch plus kernel gradients owned
+// by Simulation's shared SPH state and refreshed after each search.
 struct NeighborhoodData {
   const std::int64_t *fluid_neighbor_offsets = nullptr;
   const unsigned int *fluid_neighbor_indices = nullptr;

@@ -12,7 +12,7 @@ namespace hagelslag {
 class Simulation;
 class StepRecord;
 class ViscosityState;
-struct ViscosityWeiler2018Workspace;
+class ViscosityStateView;
 
 class TimeStep {
 public:
@@ -41,38 +41,34 @@ void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
 
 void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
-                              Real time_step_size, ViscosityState &viscosity_state,
+                              Real time_step_size,
+                              ViscosityState &viscosity_state,
                               Real *accelerations, Real *diagnostics);
 
-void computeNonPressureForcesReplay(
-    const FluidModelView &fluid, const SimulationParameters &parameters,
-    Real time_step_size, Real *target_strain_rates, Real *viscosity_factors,
-    Real *viscosity_multipliers,
-    const ViscosityWeiler2018Workspace &weiler2018_workspace,
-    Real *accelerations, Real *diagnostics);
+void computeNonPressureForcesReplay(const FluidModelView &fluid,
+                                    const SimulationParameters &parameters,
+                                    Real time_step_size,
+                                    const ViscosityStateView &viscosity_state,
+                                    Real *accelerations, Real *diagnostics);
 
 void updateTimeStepSizeCFL(const Real *velocities, const Real *accelerations,
                            const bool *active, int64_t active_count,
-                           Real maximum_boundary_velocity_squared,
-                           Real dt, const SimulationParameters &parameters,
-                           Real *dt_out, Real *diagnostics);
+                           Real maximum_boundary_velocity_squared, Real dt,
+                           const SimulationParameters &parameters, Real *dt_out,
+                           Real *diagnostics);
 
 void integrate(const Real *positions, const Real *velocities,
-               const Real *densities, const Real *volumes,
-               const Real *method_state_a, const Real *method_state_b,
-               const bool *active, int64_t capacity, int64_t active_count,
-               Real dt, Real *positions_out, Real *velocities_out,
-               Real *densities_out, Real *volumes_out, Real *method_state_a_out,
-               Real *method_state_b_out, bool *active_out, Real *diagnostics,
+               const Real *densities, const Real *volumes, const bool *active,
+               int64_t capacity, int64_t active_count, Real dt,
+               Real *positions_out, Real *velocities_out, Real *densities_out,
+               Real *volumes_out, bool *active_out, Real *diagnostics,
                bool sim2d);
 
 void integrateReplay(const Real *positions, const Real *velocities,
                      const Real *densities, const Real *volumes,
-                     const Real *method_state_a, const Real *method_state_b,
                      const bool *active, int64_t capacity, int64_t active_count,
                      Real dt, Real *positions_out, Real *velocities_out,
-                     Real *densities_out, Real *volumes_out,
-                     Real *method_state_a_out, Real *method_state_b_out,
-                     bool *active_out, Real *diagnostics, bool sim2d);
+                     Real *densities_out, Real *volumes_out, bool *active_out,
+                     Real *diagnostics, bool sim2d);
 
 } // namespace hagelslag

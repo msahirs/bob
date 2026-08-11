@@ -14,8 +14,8 @@
 #include "hagelslag/geometry/_signed_distance_geometry.h"
 #include "hagelslag/sim/_scene_loader.h"
 #include "hagelslag/sim/_simulation.h"
-#include "hagelslag/sim/_simulation_factory.h"
 #include "hagelslag/sim/_step_record_bindings.h"
+#include "hagelslag/solvers/dfsph/_dfsph_simulation_factory.h"
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 
 namespace nb = nanobind;
@@ -99,9 +99,6 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
   nb::enum_<BoundaryHandlingMethod>(module, "BoundaryHandlingMethod")
       .value("Akinci2012", BoundaryHandlingMethod::Akinci2012)
       .value("Bender2019", BoundaryHandlingMethod::Bender2019);
-
-  nb::enum_<SimulationMethod>(module, "SimulationMethod")
-      .value("DFSPH", SimulationMethod::DFSPH);
 
   nb::enum_<ViscosityMethod>(module, "ViscosityMethod")
       .value("Disabled", ViscosityMethod::Disabled)
@@ -332,9 +329,9 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
   module.def("create_sampled_rigid_boundary_body",
              &SceneLoader::createSampledRigidBoundaryBody, nb::arg("geometry"),
              nb::arg("density"), nb::arg("rigid_body"));
-  module.def("create_simulation", &SimulationFactory::create, nb::arg("method"),
+  module.def("create_dfsph_simulation", &DFSPHSimulationFactory::create,
              nb::arg("scene_parameters"), nb::arg("dynamic_bodies"),
-             nb::arg("dfsph_parameters"),
+             nb::arg("solver_parameters"),
              nb::call_guard<nb::gil_scoped_release>());
 
   nb::class_<Simulation>(module, "Simulation")
