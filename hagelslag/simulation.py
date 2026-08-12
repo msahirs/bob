@@ -228,6 +228,7 @@ class DFSPH:
             self._native.VolumeSamplingMode.HexagonalClosePacked,
         )
         scene.volume_sampling_mode = sampling_modes[self.config.fluid_block_mode]
+        scene.fluid_volume_factor = float(self.config.fluid_volume_factor)
         boundary_methods = {
             "akinci2012": self._native.BoundaryHandlingMethod.Akinci2012,
             "bender2019": self._native.BoundaryHandlingMethod.Bender2019,

@@ -224,12 +224,12 @@ FluidInitialState VolumeSampling::sample(const FluidBlock &fluid_block) {
   }
   const std::int64_t particle_count =
       static_cast<std::int64_t>(result.positions.size() / 3);
-  const Real particle_volume = fluid_block.simulation_2d
-                                   ? Real{0.8} * fluid_block.particle_diameter *
-                                         fluid_block.particle_diameter
-                                   : Real{0.8} * fluid_block.particle_diameter *
-                                         fluid_block.particle_diameter *
-                                         fluid_block.particle_diameter;
+  const Real particle_volume =
+      fluid_block.simulation_2d
+          ? fluid_block.volume_factor * fluid_block.particle_diameter *
+                fluid_block.particle_diameter
+          : fluid_block.volume_factor * fluid_block.particle_diameter *
+                fluid_block.particle_diameter * fluid_block.particle_diameter;
   result.volumes.assign(static_cast<std::size_t>(particle_count),
                         particle_volume);
   initializeVelocities(fluid_block, result);

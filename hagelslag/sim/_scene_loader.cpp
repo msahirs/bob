@@ -30,57 +30,74 @@ void appendBoundaryPoint(std::vector<Real> &positions, Real x, Real y, Real z) {
   positions.push_back(z);
 }
 
-std::vector<Real> sampleBoxBoundary(const std::array<Real, 3> &minimum,
-                                    const std::array<Real, 3> &maximum,
-                                    Real spacing, bool simulation_2d,
-                                    const std::array<std::int32_t, 6> &faces = {
-                                        1, 1, 1, 1, 1, 1}) {
+// `layers` stacks additional sample sheets outward from each closed face, one
+// spacing apart. A single sheet is what SPlisHSPlasH gets from surface-sampling
+// a container mesh, and Akinci's V = 1/sum_b W then has to stand in for the
+// whole solid: with a support radius of two diameters that inflates the
+// fluid-facing sheet's volume by ~47%, which shows up as a standing
+// over-density in the first fluid layer. A second sheet enters that sum and
+// brings the inflation down to ~19%.
+std::vector<Real>
+sampleBoxBoundary(const std::array<Real, 3> &minimum,
+                  const std::array<Real, 3> &maximum, Real spacing,
+                  bool simulation_2d,
+                  const std::array<std::int32_t, 6> &faces = {1, 1, 1, 1, 1, 1},
+                  std::int32_t layers = 1) {
   const std::vector<Real> x =
       boundaryAxisPoints(minimum[0], maximum[0], spacing);
   const std::vector<Real> y =
       boundaryAxisPoints(minimum[1], maximum[1], spacing);
   std::vector<Real> positions;
-  if (simulation_2d) {
-    positions.reserve(6 * (x.size() + y.size()));
-    for (Real x_position : x) {
-      if (faces[2])
-        appendBoundaryPoint(positions, x_position, minimum[1], Real{0});
-      if (faces[3])
-        appendBoundaryPoint(positions, x_position, maximum[1], Real{0});
+  const std::int32_t sheet_count = std::max<std::int32_t>(1, layers);
+  for (std::int32_t sheet = 0; sheet < sheet_count; ++sheet) {
+    const Real outward = static_cast<Real>(sheet) * spacing;
+    const std::array<Real, 3> low = {minimum[0] - outward, minimum[1] - outward,
+                                     minimum[2] - outward};
+    const std::array<Real, 3> high = {maximum[0] + outward, maximum[1] + outward,
+                                      maximum[2] + outward};
+    if (simulation_2d) {
+      positions.reserve(positions.size() + 6 * (x.size() + y.size()));
+      for (Real x_position : x) {
+        if (faces[2])
+          appendBoundaryPoint(positions, x_position, low[1], Real{0});
+        if (faces[3])
+          appendBoundaryPoint(positions, x_position, high[1], Real{0});
+      }
+      for (Real y_position : y) {
+        if (faces[0])
+          appendBoundaryPoint(positions, low[0], y_position, Real{0});
+        if (faces[1])
+          appendBoundaryPoint(positions, high[0], y_position, Real{0});
+      }
+      continue;
     }
-    for (Real y_position : y) {
-      if (faces[0])
-        appendBoundaryPoint(positions, minimum[0], y_position, Real{0});
-      if (faces[1])
-        appendBoundaryPoint(positions, maximum[0], y_position, Real{0});
-    }
-  } else {
     const std::vector<Real> z =
         boundaryAxisPoints(minimum[2], maximum[2], spacing);
-    positions.reserve(
-        6 * (x.size() * y.size() + x.size() * z.size() + y.size() * z.size()));
+    positions.reserve(positions.size() +
+                      6 * (x.size() * y.size() + x.size() * z.size() +
+                           y.size() * z.size()));
     for (Real y_position : y) {
       for (Real z_position : z) {
         if (faces[0])
-          appendBoundaryPoint(positions, minimum[0], y_position, z_position);
+          appendBoundaryPoint(positions, low[0], y_position, z_position);
         if (faces[1])
-          appendBoundaryPoint(positions, maximum[0], y_position, z_position);
+          appendBoundaryPoint(positions, high[0], y_position, z_position);
       }
     }
     for (Real x_position : x) {
       for (Real z_position : z) {
         if (faces[2])
-          appendBoundaryPoint(positions, x_position, minimum[1], z_position);
+          appendBoundaryPoint(positions, x_position, low[1], z_position);
         if (faces[3])
-          appendBoundaryPoint(positions, x_position, maximum[1], z_position);
+          appendBoundaryPoint(positions, x_position, high[1], z_position);
       }
     }
     for (Real x_position : x) {
       for (Real y_position : y) {
         if (faces[4])
-          appendBoundaryPoint(positions, x_position, y_position, minimum[2]);
+          appendBoundaryPoint(positions, x_position, y_position, low[2]);
         if (faces[5])
-          appendBoundaryPoint(positions, x_position, y_position, maximum[2]);
+          appendBoundaryPoint(positions, x_position, y_position, high[2]);
       }
     }
   }
@@ -234,6 +251,7 @@ SceneLoader::resolveDamBreakScene(const DamBreakSceneParameters &parameters) {
   fluid_block.initial_angular_velocity =
       parameters.initial_fluid_angular_velocity;
   fluid_block.sampling_mode = parameters.volume_sampling_mode;
+  fluid_block.volume_factor = parameters.fluid_volume_factor;
   fluid_block.simulation_2d = parameters.simulation_2d;
 
   Real particle_diameter = parameters.simulation_parameters.particle_diameter;
@@ -346,7 +364,7 @@ RigidBoundaryBody SceneLoader::createAkinciBoxBoundarySurface(
     const std::array<Real, 3> &domain_minimum,
     const std::array<Real, 3> &domain_maximum, Real particle_spacing,
     const BoundaryMapParameters &map_parameters,
-    const std::array<std::int32_t, 6> &closed_faces) {
+    const std::array<std::int32_t, 6> &closed_faces, std::int32_t layers) {
   RigidBoundaryBody result;
   for (int axis = 0; axis < 3; ++axis) {
     result.position[axis] =
@@ -354,7 +372,7 @@ RigidBoundaryBody SceneLoader::createAkinciBoxBoundarySurface(
   }
   const std::vector<Real> world_positions = sampleBoxBoundary(
       domain_minimum, domain_maximum, particle_spacing,
-      map_parameters.simulation_2d, closed_faces);
+      map_parameters.simulation_2d, closed_faces, layers);
   result.akinci_boundary_particles.resize(world_positions.size());
   for (std::size_t entry = 0; entry < world_positions.size(); ++entry) {
     result.akinci_boundary_particles[entry] = world_positions[entry] -

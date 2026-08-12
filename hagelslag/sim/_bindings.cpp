@@ -288,6 +288,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &DamBreakSceneParameters::has_sampling_spacing)
       .def_rw("volume_sampling_mode",
               &DamBreakSceneParameters::volume_sampling_mode)
+      .def_rw("fluid_volume_factor",
+              &DamBreakSceneParameters::fluid_volume_factor)
       .def_rw("boundary_handling_method",
               &DamBreakSceneParameters::boundary_handling_method)
       .def_rw("boundary_particle_spacing",
@@ -328,6 +330,7 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .def_ro("spacing", &FluidBlock::spacing)
       .def_ro("particle_counts", &FluidBlock::particle_counts)
       .def_ro("particle_diameter", &FluidBlock::particle_diameter)
+      .def_ro("volume_factor", &FluidBlock::volume_factor)
       .def_ro("simulation_2d", &FluidBlock::simulation_2d);
 
   module.def("resolve_dam_break_scene", &SceneLoader::resolveDamBreakScene,
@@ -344,7 +347,7 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
              &SceneLoader::createAkinciBoxBoundarySurface,
              nb::arg("domain_minimum"), nb::arg("domain_maximum"),
              nb::arg("particle_spacing"), nb::arg("map_parameters"),
-             nb::arg("closed_faces"),
+             nb::arg("closed_faces"), nb::arg("layers") = 1,
              nb::call_guard<nb::gil_scoped_release>());
   module.def("create_bender_box_boundary_surface",
              &SceneLoader::createBenderBoxBoundarySurface,

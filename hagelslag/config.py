@@ -107,6 +107,15 @@ class DamBreakConfig:
     particle_diameter: float = 0.08
     particle_spacing: tuple[float, float, float] | None = None
     sampling_spacing: float | None = None
+    # Fraction of its lattice cell that a fluid particle's mass represents.
+    # SPlisHSPlasH hardcodes 0.8 (FluidModel::initMasses) so that a freshly
+    # sampled block carries no pressure; gravity then compacts it to rest
+    # density against a free surface. A closed, gravity-free domain has nothing
+    # to compact it, so it stays 20% below rest density -- and DFSPH only
+    # resists compression, so the pressure solve stays switched off and the
+    # fluid behaves as pressureless dust that opens voids. Closed scenes must
+    # set the factor that puts the initial sampling at rest density.
+    fluid_volume_factor: float = 0.8
     fluid_block_mode: int = 0
     fluid_geometry: FluidGeometry | None = None
     boundary_method: str = "bender2019"
@@ -166,6 +175,8 @@ class DamBreakConfig:
             raise ValueError("domain_min must be below domain_max")
         if self.particle_diameter <= 0.0:
             raise ValueError("particle_diameter must be > 0")
+        if self.fluid_volume_factor <= 0.0:
+            raise ValueError("fluid_volume_factor must be > 0")
         boundary_method = str(self.boundary_method).lower()
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:

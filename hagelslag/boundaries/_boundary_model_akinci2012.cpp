@@ -263,10 +263,14 @@ void BoundaryModelAkinci2012::applyAccumulatedReactionForces(
 
 Real BoundaryModelAkinci2012::maximumPointVelocitySquared() const {
   Real maximum = Real{0};
+  // SPlisHSPlasH Simulation::updateTimeStepSizeCFL scans boundary samples of
+  // every body that isDynamic() OR isAnimated(). Filtering on `dynamic` alone
+  // drops kinematic walls -- a prescribed-velocity lid then never bounds dt,
+  // so the step stays pinned at cflMaxTimeStepSize while the wall outruns the
+  // neighbourhood search. Static bodies carry zero velocity, so scanning every
+  // sample reproduces the reference without needing a separate animated flag.
 #pragma omp parallel for reduction(max : maximum) schedule(static)
   for (std::int64_t sample = 0; sample < particle_count_; ++sample) {
-    if (!body_dynamic_[particle_body_indices_[sample]])
-      continue;
     const Real *velocity = velocities_.data() + 3 * sample;
     maximum = std::max(maximum, velocity[0] * velocity[0] +
                                     velocity[1] * velocity[1] +
