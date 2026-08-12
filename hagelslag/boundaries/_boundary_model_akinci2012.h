@@ -25,6 +25,17 @@ void computeAkinciBoundaryVolumes(const Real *positions,
                                   Real support_radius, bool simulation_2d,
                                   KernelMethod kernel_method, Real *volumes);
 
+// Akinci's V = 1/sum_b W, grouped the way SPlisHSPlasH does it in
+// Simulation::updateBoundaryVolume: every body that is neither dynamic nor
+// animated shares one kernel sum, while each dynamic or animated body is
+// summed over its own samples alone. A moving wall therefore never sees the
+// static walls it abuts, and they never see it.
+void computeGroupedAkinciBoundaryVolumes(
+    const Real *positions, const std::int32_t *sample_body_indices,
+    std::int64_t sample_count, const bool *body_dynamic,
+    const bool *body_animated, std::int64_t body_count, Real support_radius,
+    bool simulation_2d, KernelMethod kernel_method, Real *volumes);
+
 class BoundaryModelAkinci2012 final : public BoundaryModel {
 public:
   BoundaryModelAkinci2012(std::vector<RigidBoundaryBody> bodies,
@@ -89,6 +100,7 @@ private:
   std::vector<Real> body_velocities_;
   std::vector<Real> body_angular_velocities_;
   std::unique_ptr<bool[]> body_dynamic_;
+  std::unique_ptr<bool[]> body_animated_;
   std::vector<Real> body_inverse_masses_;
   std::vector<Real> body_local_inverse_inertia_;
   std::vector<Real> body_world_inverse_inertia_;

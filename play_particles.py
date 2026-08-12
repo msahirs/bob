@@ -50,7 +50,7 @@ class Player(QtWidgets.QMainWindow):
         self.playing = True
         self.setWindowTitle(f"particles — {out.name}")
 
-        self.canvas = scene.SceneCanvas(keys=None, bgcolor="#0d0f13", show=False)
+        self.canvas = scene.SceneCanvas(keys=None, bgcolor="#ffffff", show=False)
         view = self.canvas.central_widget.add_view()
         # up="+y": gravity is -Y in the solver, but vispy's TurntableCamera
         # defaults to up="+z", which lays the container on its side.
@@ -67,14 +67,14 @@ class Player(QtWidgets.QMainWindow):
                       [self.lo[0], self.lo[1], self.hi[2]], [self.hi[0], self.lo[1], self.hi[2]],
                       [self.hi[0], self.hi[1], self.hi[2]], [self.lo[0], self.hi[1], self.hi[2]]])
         e = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7]
-        scene.visuals.Line(pos=c[e], connect="segments", color=(1, 1, 1, 0.2),
+        scene.visuals.Line(pos=c[e], connect="segments", color=(1, 1, 1, 0.5),
                            parent=view.scene)
 
         # spherical=True shades each marker as a real sphere; scaling="scene"
         # sizes it in world units so it stays physically sized while zooming.
         self.pts = scene.visuals.Markers(parent=view.scene, scaling="scene",
                                          spherical=True)
-        self.cmap = get_colormap("cool")
+        self.cmap = get_colormap("turbo")
 
         self.btn = QtWidgets.QPushButton("Pause")
         self.btn.setFixedWidth(72)
@@ -158,7 +158,7 @@ def main() -> None:
                     help="temporal: load every Nth snapshot (skips frames)")
     ap.add_argument("--fps", type=int, default=4)
     ap.add_argument("--vmax", type=float, default=None, help="speed for the top colour")
-    ap.add_argument("--size-scale", type=float, default=1.6,
+    ap.add_argument("--size-scale", type=float, default=4,
                     help="sphere diameter as a multiple of the true particle "
                          "diameter (1.0 = physically exact, but leaves visible "
                          "gaps because only the packed core is opaque)")

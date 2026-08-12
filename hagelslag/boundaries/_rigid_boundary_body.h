@@ -19,6 +19,12 @@ struct RigidBoundaryBody {
   std::array<Real, 3> velocity{};
   std::array<Real, 3> angular_velocity{};
   bool dynamic = false;
+  // SPlisHSPlasH RigidBodyObject::isAnimated: a body whose motion is
+  // prescribed rather than solved for. StaticRigidBody::setVelocity is a no-op
+  // unless this is set, so a moving wall must declare it. It also selects how
+  // the Akinci volumes are grouped (Simulation::updateBoundaryVolume) and
+  // whether the body bounds the CFL step.
+  bool animated = false;
   Real inverse_mass = Real{0};
   std::array<Real, 9> local_inverse_inertia{};
   Real maximum_distance = Real{0};

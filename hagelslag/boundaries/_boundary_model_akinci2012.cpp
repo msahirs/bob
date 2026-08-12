@@ -60,6 +60,47 @@ void computeAkinciBoundaryVolumes(const Real *positions,
   }
 }
 
+void computeGroupedAkinciBoundaryVolumes(
+    const Real *positions, const std::int32_t *sample_body_indices,
+    std::int64_t sample_count, const bool *body_dynamic,
+    const bool *body_animated, std::int64_t body_count, Real support_radius,
+    bool simulation_2d, KernelMethod kernel_method, Real *volumes) {
+  std::vector<Real> group_positions;
+  std::vector<std::int64_t> group_samples;
+  std::vector<Real> group_volumes;
+
+  // Runs one kernel sum over the samples selected by `belongs`, then scatters
+  // the result back to the owning samples.
+  const auto solveGroup = [&](auto &&belongs) {
+    group_positions.clear();
+    group_samples.clear();
+    for (std::int64_t sample = 0; sample < sample_count; ++sample) {
+      if (!belongs(static_cast<std::int64_t>(sample_body_indices[sample])))
+        continue;
+      group_samples.push_back(sample);
+      group_positions.insert(group_positions.end(), positions + 3 * sample,
+                             positions + 3 * sample + 3);
+    }
+    if (group_samples.empty())
+      return;
+    group_volumes.assign(group_samples.size(), Real{0});
+    computeAkinciBoundaryVolumes(
+        group_positions.data(), static_cast<std::int64_t>(group_samples.size()),
+        support_radius, simulation_2d, kernel_method, group_volumes.data());
+    for (std::size_t entry = 0; entry < group_samples.size(); ++entry)
+      volumes[group_samples[entry]] = group_volumes[entry];
+  };
+
+  const auto moving = [&](std::int64_t body) {
+    return body_dynamic[body] || body_animated[body];
+  };
+  solveGroup([&](std::int64_t body) { return !moving(body); });
+  for (std::int64_t body = 0; body < body_count; ++body) {
+    if (moving(body))
+      solveGroup([&](std::int64_t other) { return other == body; });
+  }
+}
+
 BoundaryModelAkinci2012::BoundaryModelAkinci2012(
     std::vector<RigidBoundaryBody> bodies, Real support_radius,
     bool simulation_2d, KernelMethod kernel_method)
@@ -68,6 +109,7 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
       body_rotations_(9 * bodies.size()), body_velocities_(3 * bodies.size()),
       body_angular_velocities_(3 * bodies.size()),
       body_dynamic_(std::make_unique<bool[]>(bodies.size())),
+      body_animated_(std::make_unique<bool[]>(bodies.size())),
       body_inverse_masses_(bodies.size()),
       body_local_inverse_inertia_(9 * bodies.size()),
       body_world_inverse_inertia_(9 * bodies.size()),
@@ -89,6 +131,7 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
                                  body_angular_velocities_.data() + 3 * body);
     }
     body_dynamic_[body] = source.dynamic;
+    body_animated_[body] = source.animated;
     has_dynamic_body_ |= source.dynamic;
     body_inverse_masses_[body] = source.dynamic ? source.inverse_mass : Real{0};
     std::copy_n(source.local_inverse_inertia.data(), 9,
@@ -147,9 +190,10 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
   }
   updateWorldInverseInertia();
   updateBoundaryParticles();
-  computeAkinciBoundaryVolumes(positions_.data(), particle_count_,
-                               support_radius, simulation_2d, kernel_method,
-                               volumes_.data());
+  computeGroupedAkinciBoundaryVolumes(
+      positions_.data(), particle_body_indices_.data(), particle_count_,
+      body_dynamic_.get(), body_animated_.get(), body_count_, support_radius,
+      simulation_2d, kernel_method, volumes_.data());
 }
 
 void BoundaryModelAkinci2012::updateBoundaryParticles() {
@@ -267,10 +311,12 @@ Real BoundaryModelAkinci2012::maximumPointVelocitySquared() const {
   // every body that isDynamic() OR isAnimated(). Filtering on `dynamic` alone
   // drops kinematic walls -- a prescribed-velocity lid then never bounds dt,
   // so the step stays pinned at cflMaxTimeStepSize while the wall outruns the
-  // neighbourhood search. Static bodies carry zero velocity, so scanning every
-  // sample reproduces the reference without needing a separate animated flag.
+  // neighbourhood search.
 #pragma omp parallel for reduction(max : maximum) schedule(static)
   for (std::int64_t sample = 0; sample < particle_count_; ++sample) {
+    const std::int64_t body = particle_body_indices_[sample];
+    if (!body_dynamic_[body] && !body_animated_[body])
+      continue;
     const Real *velocity = velocities_.data() + 3 * sample;
     maximum = std::max(maximum, velocity[0] * velocity[0] +
                                     velocity[1] * velocity[1] +

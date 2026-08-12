@@ -33,21 +33,31 @@ LID_SPEED = 1.0
 WALL_LAYERS = 2
 
 
-def build_configuration(output_dir: str = "outputs/lid_driven_cavity") -> DamBreakConfig:
-    """Return the 14,884-particle Re=1000 benchmark configuration.
+def build_configuration(
+    output_dir: str = "outputs/lid_driven_cavity",
+    *,
+    particles_per_axis: int = PARTICLES_PER_AXIS,
+    vorticity_method: str = "none",
+) -> DamBreakConfig:
+    """Return the Re=1000 benchmark configuration.
 
     Cavity length and lid speed are both one, so Re = UL/nu fixes nu = 1e-3.
     The step size is CFL-limited by the lid rather than by the fluid, which
     starts at rest: 0.4*d/U.
+
+    ``vorticity_method`` defaults to off. A refinement model returns energy the
+    viscous term is there to dissipate, so with it on the effective Reynolds
+    number is no longer nu alone and the run stops being comparable to a
+    Ghia et al. reference.
     """
-    particle_diameter = 1.0 / (PARTICLES_PER_AXIS + 1)
+    particle_diameter = 1.0 / (particles_per_axis + 1)
     cfl_time_step = 0.4 * particle_diameter / LID_SPEED
     return DamBreakConfig(
         domain_min=(0.0, 0.0, -0.5 * particle_diameter),
         domain_max=(1.0, 1.0, 0.5 * particle_diameter),
         fluid_min=(0.0, 0.0, -0.5 * particle_diameter),
         fluid_max=(1.0, 1.0, 0.5 * particle_diameter),
-        fluid_counts=(PARTICLES_PER_AXIS, PARTICLES_PER_AXIS, 1),
+        fluid_counts=(particles_per_axis, particles_per_axis, 1),
         particle_diameter=particle_diameter,
         # The cavity is closed and gravity-free, so it cannot compact itself to
         # rest density the way a free-surface scene does. SPlisHSPlasH's 0.8
@@ -55,7 +65,7 @@ def build_configuration(output_dir: str = "outputs/lid_driven_cavity") -> DamBre
         # density constraint produces no pressure at all and the fluid opens
         # voids. Solve for the mass that makes the sampling a rest state.
         fluid_volume_factor=rest_state_volume_factor(
-            PARTICLES_PER_AXIS, WALL_LAYERS
+            particles_per_axis, WALL_LAYERS
         ),
         boundary_method="akinci2012",
         sim2d=True,
@@ -71,10 +81,14 @@ def build_configuration(output_dir: str = "outputs/lid_driven_cavity") -> DamBre
         # Re = U*L/nu = 1000.
         viscosity=1.0e-3,
         boundary_viscosity=1.0e-3,
-        # A vorticity-refinement model injects energy the viscous term is
-        # supposed to remove; the whole point of this benchmark is that the
-        # viscosity alone sets Re.
-        vorticity_method="none",
+        vorticity_method=vorticity_method,
+        # SPlisHSPlasH's 0.01% default is a 3-D figure. Every 2-D scene it
+        # ships overrides it to 0.1 -- AnimationFields_2D (closed, gravity
+        # free, driven) and AnimatedBody_2D (Akinci walls, animated body)
+        # included. At h = 2d a 2-D particle has ~12 neighbours against ~35 in
+        # 3-D, so the density estimate is far noisier and 0.01% sits under the
+        # discretisation's own floor.
+        max_density_error_percent=0.1,
         # SPlisHSPlasH uses its analytic CubicKernel2D for true 2-D scenes;
         # its precomputed cubic table is the three-dimensional kernel.
         kernel_method="cubic",
@@ -83,7 +97,11 @@ def build_configuration(output_dir: str = "outputs/lid_driven_cavity") -> DamBre
 
 
 def create_simulation(
-    output_dir: str = "outputs/lid_driven_cavity", *, precision: str = "f32"
+    output_dir: str = "outputs/lid_driven_cavity",
+    *,
+    precision: str = "f32",
+    particles_per_axis: int = PARTICLES_PER_AXIS,
+    vorticity_method: str = "none",
 ) -> DFSPH:
     def build_boundary_bodies(native, scene):
         def box_surface(closed_faces):
@@ -111,11 +129,20 @@ def create_simulation(
             world_x < scene.domain_maximum[0] - margin
         )
         lid.akinci_boundary_particles = samples[interior].reshape(-1).tolist()
+        # SPlisHSPlasH's isAnimated: prescribed motion rather than solved-for.
+        # It keeps the lid's Akinci volumes out of the static walls' kernel sum
+        # (Simulation::updateBoundaryVolume) and puts the lid speed into the
+        # CFL bound, which is what actually limits the step here.
+        lid.animated = True
         lid.velocity = (LID_SPEED, 0.0, 0.0)
         return [walls, lid]
 
     return DFSPH.create_with_boundary_bodies(
-        build_configuration(output_dir),
+        build_configuration(
+            output_dir,
+            particles_per_axis=particles_per_axis,
+            vorticity_method=vorticity_method,
+        ),
         build_boundary_bodies,
         precision=precision,
     )
@@ -129,11 +156,21 @@ def main() -> None:
     parser.add_argument("--precision", choices=("f32", "f64"), default="f64")
     parser.add_argument("--log-every", type=int, default=1)
     parser.add_argument("--save-every", type=int, default=5)
+    parser.add_argument(
+        "--particles-per-axis", type=int, default=PARTICLES_PER_AXIS
+    )
+    parser.add_argument(
+        "--vorticity", choices=("none", "liu2021"), default="none"
+    )
     arguments = parser.parse_args()
 
     output_directory = Path(arguments.output_dir)
     output_directory.mkdir(parents=True, exist_ok=True)
-    configuration = build_configuration(arguments.output_dir)
+    configuration = build_configuration(
+        arguments.output_dir,
+        particles_per_axis=arguments.particles_per_axis,
+        vorticity_method=arguments.vorticity,
+    )
     (output_directory / "config.json").write_text(
         json.dumps(asdict(configuration), indent=2)
     )
@@ -150,13 +187,17 @@ def main() -> None:
         )
 
     with create_simulation(
-        arguments.output_dir, precision=arguments.precision
+        arguments.output_dir,
+        precision=arguments.precision,
+        particles_per_axis=arguments.particles_per_axis,
+        vorticity_method=arguments.vorticity,
     ) as simulation:
         print(
             f"particles={len(simulation.positions)} Re=1000 "
             f"dt_initial={simulation.dt:.8f} "
             f"dt_max={configuration.cfl_max_time_step_size:.8f} "
-            f"precision={arguments.precision}",
+            f"precision={arguments.precision} "
+            f"vorticity={arguments.vorticity}",
             flush=True,
         )
         while (
