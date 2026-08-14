@@ -82,7 +82,7 @@ def window_start(snapshots: list[Path], target: float) -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot_dir", type=Path)
-    parser.add_argument("--window", type=float, default=100.0,
+    parser.add_argument("--window", type=float, default=20.0,
                         help="trailing time window to average over")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--particle-diameter", type=float)

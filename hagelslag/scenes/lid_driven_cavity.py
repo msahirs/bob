@@ -38,12 +38,21 @@ def build_configuration(
     *,
     particles_per_axis: int = PARTICLES_PER_AXIS,
     vorticity_method: str = "none",
+    vorticity_kinematic_viscosity: float = 0.05,
+    viscosity_method: str = "standard",
+    viscosity: float = 1.0e-3,
+    kernel_method: str = "cubic",
 ) -> DamBreakConfig:
-    """Return the Re=1000 benchmark configuration.
+    """Return the cavity configuration; defaults are the Re=1000 benchmark.
 
-    Cavity length and lid speed are both one, so Re = UL/nu fixes nu = 1e-3.
-    The step size is CFL-limited by the lid rather than by the fluid, which
-    starts at rest: 0.4*d/U.
+    Cavity length and lid speed are both one, so Re = UL/nu and the default
+    nu = 1e-3 gives Re = 1000. The step size is CFL-limited by the lid rather
+    than by the fluid, which starts at rest: 0.4*d/U.
+
+    ``viscosity`` sets both the fluid and the boundary coefficient, so wall
+    friction tracks the bulk value for approximate no-slip. Explicit
+    ``standard`` viscosity is also diffusion-limited to dt < 0.125*h^2/nu, so
+    a large nu wants the implicit ``weiler2018`` solver instead.
 
     ``vorticity_method`` defaults to off. A refinement model returns energy the
     viscous term is there to dissipate, so with it on the effective Reynolds
@@ -75,13 +84,14 @@ def build_configuration(
         cfl_factor=1.0,
         cfl_min_time_step_size=1.0e-5,
         cfl_max_time_step_size=cfl_time_step,
-        viscosity_method="standard",
+        viscosity_method=viscosity_method,
         # Viscosity_Standard's d*nu*(m_j/rho_j)*... discretisation carries
         # d = 2*(dim+2), so its coefficient is the kinematic viscosity itself.
-        # Re = U*L/nu = 1000.
-        viscosity=1.0e-3,
-        boundary_viscosity=1.0e-3,
+        # Re = U*L/nu = 1000 at the default.
+        viscosity=viscosity,
+        boundary_viscosity=viscosity,
         vorticity_method=vorticity_method,
+        vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,
         # SPlisHSPlasH's 0.01% default is a 3-D figure. Every 2-D scene it
         # ships overrides it to 0.1 -- AnimationFields_2D (closed, gravity
         # free, driven) and AnimatedBody_2D (Akinci walls, animated body)
@@ -89,9 +99,11 @@ def build_configuration(
         # 3-D, so the density estimate is far noisier and 0.01% sits under the
         # discretisation's own floor.
         max_density_error_percent=0.1,
-        # SPlisHSPlasH uses its analytic CubicKernel2D for true 2-D scenes;
-        # its precomputed cubic table is the three-dimensional kernel.
-        kernel_method="cubic",
+        # SPlisHSPlasH's own precomputed table is the 3-D kernel only, so its
+        # 2-D scenes must use the analytic CubicKernel2D. This port tabulates
+        # the 2-D kernel as well, so "precomputed_cubic" is valid here; it
+        # trades ~0.01% of W(0) in table error for a cheaper evaluation.
+        kernel_method=kernel_method,
         output_dir=output_dir,
     )
 
@@ -102,6 +114,9 @@ def create_simulation(
     precision: str = "f32",
     particles_per_axis: int = PARTICLES_PER_AXIS,
     vorticity_method: str = "none",
+    vorticity_kinematic_viscosity: float = 0.05,
+    viscosity_method: str = "standard",
+    kernel_method: str = "cubic",
 ) -> DFSPH:
     def build_boundary_bodies(native, scene):
         def box_surface(closed_faces):
@@ -142,6 +157,9 @@ def create_simulation(
             output_dir,
             particles_per_axis=particles_per_axis,
             vorticity_method=vorticity_method,
+            vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,
+            viscosity_method=viscosity_method,
+            kernel_method=kernel_method,
         ),
         build_boundary_bodies,
         precision=precision,
@@ -162,6 +180,15 @@ def main() -> None:
     parser.add_argument(
         "--vorticity", choices=("none", "liu2021"), default="none"
     )
+    parser.add_argument("--vorticity-viscosity", type=float, default=0.05)
+    parser.add_argument(
+        "--viscosity-model",
+        choices=("standard", "weiler2018", "bender2017"),
+        default="standard",
+    )
+    parser.add_argument(
+        "--kernel", choices=("cubic", "precomputed_cubic"), default="cubic"
+    )
     arguments = parser.parse_args()
 
     output_directory = Path(arguments.output_dir)
@@ -170,6 +197,9 @@ def main() -> None:
         arguments.output_dir,
         particles_per_axis=arguments.particles_per_axis,
         vorticity_method=arguments.vorticity,
+        vorticity_kinematic_viscosity=arguments.vorticity_viscosity,
+        viscosity_method=arguments.viscosity_model,
+        kernel_method=arguments.kernel,
     )
     (output_directory / "config.json").write_text(
         json.dumps(asdict(configuration), indent=2)
@@ -191,13 +221,19 @@ def main() -> None:
         precision=arguments.precision,
         particles_per_axis=arguments.particles_per_axis,
         vorticity_method=arguments.vorticity,
+        vorticity_kinematic_viscosity=arguments.vorticity_viscosity,
+        viscosity_method=arguments.viscosity_model,
+        kernel_method=arguments.kernel,
     ) as simulation:
         print(
             f"particles={len(simulation.positions)} Re=1000 "
             f"dt_initial={simulation.dt:.8f} "
             f"dt_max={configuration.cfl_max_time_step_size:.8f} "
             f"precision={arguments.precision} "
-            f"vorticity={arguments.vorticity}",
+            f"kernel={arguments.kernel} "
+            f"viscosity={arguments.viscosity_model} "
+            f"vorticity={arguments.vorticity}"
+            f"(nu_omega={arguments.vorticity_viscosity:g})",
             flush=True,
         )
         while (

@@ -5,6 +5,11 @@
     python play_particles.py <dir> --stride 4 --fps 30      # every 4th particle
     python play_particles.py <dir> --frame-stride 10        # every 10th frame
 
+Record instead of playing (needs ffmpeg on PATH):
+
+    python play_particles.py <dir> --save-video out.mp4
+    python play_particles.py <dir> --save-video out.mp4 --time-range 180 200
+
 Drag the slider to scrub, or:
     space = play/pause,  left/right = step,  r = reset view,  q = quit
     mouse = orbit,  wheel = zoom,  shift+drag = pan
@@ -14,13 +19,15 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import numpy as np
 import vispy
 
 vispy.use("pyside6")
-from PySide6 import QtCore, QtWidgets  # noqa: E402
+from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from vispy import scene  # noqa: E402
 from vispy.color import get_colormap  # noqa: E402
 
@@ -48,6 +55,7 @@ class Player(QtWidgets.QMainWindow):
         self.size_scale = size_scale
         self.index = 0
         self.playing = True
+        self._times: np.ndarray | None = None
         self.setWindowTitle(f"particles — {out.name}")
 
         self.canvas = scene.SceneCanvas(keys=None, bgcolor="#ffffff", show=False)
@@ -55,8 +63,8 @@ class Player(QtWidgets.QMainWindow):
         # up="+y": gravity is -Y in the solver, but vispy's TurntableCamera
         # defaults to up="+z", which lays the container on its side.
         view.camera = scene.cameras.TurntableCamera(
-            fov=45, distance=1.9 * float(np.max(self.hi - self.lo)),
-            elevation=18, azimuth=130, up="+y",
+            fov=38, distance=1.9 * float(np.max(self.hi - self.lo)),
+            elevation=10, azimuth=75, up="+y",
             center=tuple(0.5 * (self.lo + self.hi)),
         )
         self.view = view
@@ -95,7 +103,7 @@ class Player(QtWidgets.QMainWindow):
         lay.addLayout(bar)
         lay.addWidget(self.label)
         self.setCentralWidget(root)
-        self.resize(1280, 860)
+        self.resize(1100, 860)
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self.advance)
@@ -117,6 +125,96 @@ class Player(QtWidgets.QMainWindow):
             f"{'' if self.playing else '   [paused]'}"
         )
         self.canvas.update()
+
+    def frame_times(self) -> np.ndarray:
+        """Simulation time of every loaded frame.
+
+        npz members decompress lazily, so this reads only the time array out of
+        each file rather than the positions.
+        """
+        if self._times is None:
+            self._times = np.array(
+                [float(np.load(p)["time"]) for p in self.paths]
+            )
+        return self._times
+
+    def grab_frame(self) -> np.ndarray:
+        """The widget's own colour buffer as an (h, w, 3) uint8 RGB array."""
+        # repaint() draws synchronously; update() only queues a paint event,
+        # which would let the grab race ahead and capture the previous frame.
+        self.canvas.native.repaint()
+        image = self.canvas.native.grabFramebuffer().convertToFormat(
+            QtGui.QImage.Format_RGB888
+        )
+        buffer = np.frombuffer(image.constBits(), dtype=np.uint8)
+        # Qt pads each row to a 4-byte boundary, so index by bytesPerLine
+        # rather than assuming the rows are contiguous.
+        return buffer.reshape(image.height(), image.bytesPerLine() // 3, 3)[
+            :, : image.width()
+        ]
+
+    def export_video(self, path: Path, span: tuple[float, float] | None,
+                     fps: int) -> None:
+        """Render frames within a simulation-time span to a video file.
+
+        Frames are piped to ffmpeg as raw RGB rather than going through an
+        encoder library, so this needs no extra Python dependency -- but it
+        does need ffmpeg on PATH.
+
+        Frames come from grabFramebuffer() on the live widget, not from
+        canvas.render(). render() re-draws into a fresh FBO of its own, which
+        does not reproduce the on-screen result for spherical markers -- every
+        sphere picks up a bright rim and the field turns into white netting.
+        Grabbing the widget's own buffer records exactly what is displayed.
+        """
+        if shutil.which("ffmpeg") is None:
+            raise SystemExit("ffmpeg not found on PATH; cannot write video")
+
+        times = self.frame_times()
+        if span is None:
+            frames = np.arange(len(self.paths))
+        else:
+            start, stop = span
+            (frames,) = np.nonzero((times >= start) & (times <= stop))
+        if len(frames) == 0:
+            raise SystemExit(
+                f"no frames in t = {span[0]:g}..{span[1]:g}; "
+                f"available range is {times[0]:g}..{times[-1]:g}"
+            )
+
+        # h264 with yuv420p needs even dimensions, so the odd row/column is
+        # cropped rather than letting ffmpeg fail on an odd size.
+        self.index = int(frames[0])
+        self.draw()
+        height, width = self.grab_frame().shape[:2]
+        width -= width % 2
+        height -= height % 2
+
+        print(f"encoding {len(frames)} frames "
+              f"(t = {times[frames[0]]:g}..{times[frames[-1]]:g}) "
+              f"at {width}x{height}, {fps} fps -> {path}")
+        encoder = subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error",
+             "-f", "rawvideo", "-pix_fmt", "rgb24",
+             "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
+             "-an", "-vcodec", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+             str(path)],
+            stdin=subprocess.PIPE,
+        )
+        try:
+            for count, frame in enumerate(frames, start=1):
+                self.index = int(frame)
+                self.draw()
+                image = self.grab_frame()[:height, :width]
+                encoder.stdin.write(np.ascontiguousarray(image).tobytes())
+                if count % 100 == 0:
+                    print(f"  {count}/{len(frames)}", flush=True)
+        finally:
+            encoder.stdin.close()
+            encoder.wait()
+        if encoder.returncode != 0:
+            raise SystemExit(f"ffmpeg exited with {encoder.returncode}")
+        print(f"wrote {path}")
 
     def seek(self, i: int) -> None:
         self.index = int(i)
@@ -158,15 +256,37 @@ def main() -> None:
                     help="temporal: load every Nth snapshot (skips frames)")
     ap.add_argument("--fps", type=int, default=4)
     ap.add_argument("--vmax", type=float, default=None, help="speed for the top colour")
-    ap.add_argument("--size-scale", type=float, default=4,
+    ap.add_argument("--size-scale", type=float, default=3.5,
                     help="sphere diameter as a multiple of the true particle "
                          "diameter (1.0 = physically exact, but leaves visible "
                          "gaps because only the packed core is opaque)")
+    ap.add_argument("--save-video", type=Path, metavar="PATH",
+                    help="render to a video file and exit instead of playing")
+    ap.add_argument("--time-range", type=float, nargs=2,
+                    metavar=("START", "STOP"),
+                    help="simulation-time span to record (default: all frames)")
+    ap.add_argument("--video-fps", type=int, default=30,
+                    help="playback rate of the written video")
+    ap.add_argument("--video-size", type=int, nargs=2, default=(1280, 860),
+                    metavar=("W", "H"), help="window size used while recording")
     a = ap.parse_args()
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     w = Player(Path(a.output_dir), a.stride, a.fps, a.vmax, a.size_scale,
                a.frame_stride)
+
+    if a.save_video:
+        # The canvas needs a realized GL context before render() returns
+        # anything, so the window is shown and the event loop pumped once even
+        # though playback never starts.
+        w.resize(*a.video_size)
+        w.show()
+        app.processEvents()
+        w.timer.stop()
+        w.playing = False
+        w.export_video(a.save_video, a.time_range, a.video_fps)
+        return
+
     w.show()
     print(f"{len(w.paths)} frames — slider to scrub, space=play/pause, arrows=step, r=reset, q=quit")
     app.exec()

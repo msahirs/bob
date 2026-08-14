@@ -7,6 +7,11 @@ wall-adjacent nodes, which see a truncated neighbourhood, are not biased low.
 
     python plot_cavity_streamlines.py outputs/lid_driven_cavity/snapshot_00600.npz
 
+Or record a run directory over a span of simulation time (needs ffmpeg):
+
+    python plot_cavity_streamlines.py outputs/lid_driven_cavity \
+        --save-video out.mp4 --time-range 195 200 --video-fps 24
+
 The particle diameter is read from the run's config.json when one sits beside
 the snapshot; pass --particle-diameter for a snapshot without one.
 """
@@ -14,7 +19,10 @@ the snapshot; pass --particle-diameter for a snapshot without one.
 from __future__ import annotations
 
 import argparse
+import glob
 import json
+import shutil
+import subprocess
 from pathlib import Path
 
 import matplotlib
@@ -122,16 +130,156 @@ def interpolate_velocity(
     return axis, u.reshape(grid, grid), v.reshape(grid, grid)
 
 
+def style_axes(ax) -> None:
+    ax.add_patch(plt.Rectangle((0, 0), 1, 1, fill=False, lw=1.0))
+    ax.set_xlim(-0.01, 1.01)
+    ax.set_ylim(-0.01, 1.01)
+    ax.set_aspect("equal")
+    ax.set_xlabel("x / L", fontsize=9.5)
+    ax.set_ylabel("y / L", fontsize=9.5)
+    ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
+    ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+    ax.tick_params(labelsize=8.5, length=3)
+
+
+def new_figure(norm):
+    """Figure whose colourbar is driven by `norm`, not by any one frame.
+
+    Building it from a standalone ScalarMappable means the bar survives the
+    ax.cla() between video frames, and the scale stays pinned so the colours
+    mean the same thing in every frame.
+    """
+    figure, ax = plt.subplots(figsize=(7.2, 6.4), dpi=200)
+    figure.patch.set_facecolor("white")
+    ax.set_facecolor("white")
+    bar = figure.colorbar(
+        plt.cm.ScalarMappable(norm=norm, cmap=SPEED_RAMP),
+        ax=ax, fraction=0.046, pad=0.03,
+    )
+    bar.set_label("|u| / U", fontsize=9.5)
+    bar.ax.tick_params(labelsize=8.5, length=3)
+    bar.outline.set_edgecolor("#d6dbe0")
+    return figure, ax
+
+
+def draw_streamlines(ax, axis, u, v, norm, density) -> None:
+    ax.streamplot(
+        axis, axis, u, v,
+        color=np.hypot(u, v), cmap=SPEED_RAMP, norm=norm,
+        density=density, linewidth=1.0, arrowsize=0.75,
+    )
+    style_axes(ax)
+
+
+def snapshots_in(target: Path) -> list[Path]:
+    if target.is_dir():
+        found = sorted(
+            (Path(p) for p in glob.glob(str(target / "snapshot_*.npz"))),
+            key=lambda path: int(path.stem.split("_")[-1]),
+        )
+        if not found:
+            raise SystemExit(f"no snapshot_*.npz in {target}")
+        return found
+    return [target]
+
+
+def export_video(target: Path, path: Path, span: tuple[float, float] | None,
+                 fps: int, grid: int, density: float, vmax: float,
+                 diameter: float | None) -> None:
+    """Encode a streamline frame per snapshot within a simulation-time span.
+
+    Frames go to ffmpeg as raw RGB over stdin, so no encoder library is
+    needed -- but ffmpeg has to be on PATH.
+    """
+    if shutil.which("ffmpeg") is None:
+        raise SystemExit("ffmpeg not found on PATH; cannot write video")
+
+    frames = snapshots_in(target)
+    # npz members decompress lazily, so this reads only the time array.
+    times = np.array([float(np.load(p)["time"]) for p in frames])
+    if span is not None:
+        keep = (times >= span[0]) & (times <= span[1])
+        if not keep.any():
+            raise SystemExit(
+                f"no frames in t = {span[0]:g}..{span[1]:g}; "
+                f"available range is {times[0]:g}..{times[-1]:g}"
+            )
+        frames = [p for p, k in zip(frames, keep) if k]
+        times = times[keep]
+
+    support_radius = 2.0 * resolve_particle_diameter(frames[0], diameter)
+    norm = plt.Normalize(0.0, vmax)
+    figure, ax = new_figure(norm)
+
+    figure.canvas.draw()
+    height, width = np.asarray(figure.canvas.buffer_rgba()).shape[:2]
+    width -= width % 2
+    height -= height % 2
+
+    print(f"encoding {len(frames)} frames (t = {times[0]:g}..{times[-1]:g}) "
+          f"at {width}x{height}, {fps} fps, vmax={vmax:g} -> {path}")
+    encoder = subprocess.Popen(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
+         "-an", "-vcodec", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
+         str(path)],
+        stdin=subprocess.PIPE,
+    )
+    try:
+        for count, frame in enumerate(frames, start=1):
+            data = np.load(frame)
+            axis, u, v = interpolate_velocity(
+                np.asarray(data["positions"])[:, :2],
+                np.asarray(data["velocities"])[:, :2],
+                support_radius, grid,
+            )
+            ax.cla()
+            draw_streamlines(ax, axis, u, v, norm, density)
+            figure.canvas.draw()
+            image = np.asarray(figure.canvas.buffer_rgba())[:height, :width, :3]
+            encoder.stdin.write(np.ascontiguousarray(image).tobytes())
+            if count % 25 == 0:
+                print(f"  {count}/{len(frames)}", flush=True)
+    finally:
+        encoder.stdin.close()
+        encoder.wait()
+    plt.close(figure)
+    if encoder.returncode != 0:
+        raise SystemExit(f"ffmpeg exited with {encoder.returncode}")
+    print(f"wrote {path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("snapshot", type=Path)
+    parser.add_argument("snapshot", type=Path,
+                        help="a snapshot .npz, or a run directory when "
+                             "recording video")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--particle-diameter", type=float)
     parser.add_argument("--grid", type=int, default=250)
     parser.add_argument("--density", type=float, default=5)
     parser.add_argument("--reynolds", default="1000")
     parser.add_argument("--lid-speed", type=float, default=1.0)
+    parser.add_argument("--save-video", type=Path, metavar="PATH",
+                        help="encode one frame per snapshot instead of a PNG")
+    parser.add_argument("--time-range", type=float, nargs=2,
+                        metavar=("START", "STOP"),
+                        help="simulation-time span to record")
+    parser.add_argument("--video-fps", type=int, default=30)
+    parser.add_argument("--vmax", type=float,
+                        help="top of the colour scale (video default: lid "
+                             "speed, so colours are comparable across frames)")
     arguments = parser.parse_args()
+
+    if arguments.save_video:
+        export_video(
+            arguments.snapshot, arguments.save_video, arguments.time_range,
+            arguments.video_fps, arguments.grid, arguments.density,
+            arguments.vmax if arguments.vmax else arguments.lid_speed,
+            arguments.particle_diameter,
+        )
+        return
 
     diameter = resolve_particle_diameter(arguments.snapshot, arguments.particle_diameter)
     support_radius = 2.0 * diameter
