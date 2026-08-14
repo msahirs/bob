@@ -22,20 +22,21 @@ import matplotlib
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.spatial import cKDTree
 
 SPEED_RAMP = plt.get_cmap("turbo")
 
 
 def cubic_kernel_2d(radius: np.ndarray, support_radius: float) -> np.ndarray:
-    """SPlisHSPlasH CubicKernel2D, matching the solver's own kernel."""
+    """SPlisHSPlasH CubicKernel2D, matching the solver's own kernel.
+
+    Branch-free: boolean-mask assignment costs a gather and a scatter per
+    branch, which dominates once this is called on millions of pairs at once.
+    """
     q = np.asarray(radius) / support_radius
     normalization = 40.0 / (7.0 * np.pi * support_radius * support_radius)
-    values = np.zeros_like(q)
-    near, far = q <= 0.5, (q > 0.5) & (q <= 1.0)
-    values[near] = normalization * (6.0 * q[near] ** 3 - 6.0 * q[near] ** 2 + 1.0)
-    values[far] = normalization * 2.0 * (1.0 - q[far]) ** 3
-    return values
+    near = 6.0 * q**3 - 6.0 * q**2 + 1.0
+    far = 2.0 * (1.0 - q) ** 3
+    return normalization * np.where(q <= 1.0, np.where(q <= 0.5, near, far), 0.0)
 
 
 def resolve_particle_diameter(snapshot: Path, override: float | None) -> float:
@@ -54,24 +55,70 @@ def interpolate_velocity(
     velocities: np.ndarray,
     support_radius: float,
     grid: int,
+    dtype: np.dtype = np.float64,
+    block: int = 4096,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    axis = np.linspace(0.0, 1.0, grid)
-    grid_x, grid_y = np.meshgrid(axis, axis)
-    nodes = np.column_stack([grid_x.ravel(), grid_y.ravel()])
+    """Shepard-normalised SPH interpolation onto a regular grid.
 
-    tree = cKDTree(positions)
-    u = np.zeros(len(nodes))
-    v = np.zeros(len(nodes))
-    for index, neighbours in enumerate(tree.query_ball_point(nodes, support_radius)):
-        if not neighbours:
-            continue
-        offsets = positions[neighbours] - nodes[index]
-        weights = cubic_kernel_2d(np.linalg.norm(offsets, axis=1), support_radius)
-        total = weights.sum()
-        if total <= 0.0:
-            continue
-        u[index] = weights @ velocities[neighbours, 0] / total
-        v[index] = weights @ velocities[neighbours, 1] / total
+    Scatters from particles rather than searching from nodes. The grid is
+    regular, so the block of nodes a particle can reach is arithmetic -- no
+    spatial index, no per-node Python.
+
+    Two things matter for speed. Weights are summed with bincount, which
+    accumulates in double regardless of `dtype`, so float32 weights halve the
+    memory traffic for a ~1e-7 difference -- far below plotting resolution. And
+    particles are processed in blocks: the whole-array form builds tens of MB
+    of temporaries per call, and the allocation churn, not the arithmetic, then
+    dominates and refuses to parallelise.
+    """
+    axis = np.linspace(0.0, 1.0, grid)
+    spacing = axis[1] - axis[0]
+    # +0.5 covers a particle sitting half a cell away from its nearest node.
+    reach = int(np.ceil(support_radius / spacing + 0.5))
+    offsets = np.arange(-reach, reach + 1)
+
+    size = grid * grid
+    total = np.zeros(size)
+    numerator_u = np.zeros(size)
+    numerator_v = np.zeros(size)
+
+    for start in range(0, len(positions), block):
+        chunk = positions[start : start + block]
+        chunk_velocity = velocities[start : start + block]
+
+        ix = np.rint(chunk[:, 0] / spacing).astype(np.intp)[:, None] + offsets
+        iy = np.rint(chunk[:, 1] / spacing).astype(np.intp)[:, None] + offsets
+        dx = (ix * spacing - chunk[:, 0][:, None]).astype(dtype)
+        dy = (iy * spacing - chunk[:, 1][:, None]).astype(dtype)
+
+        weights = cubic_kernel_2d(
+            np.sqrt(dx[:, :, None] ** 2 + dy[:, None, :] ** 2), support_radius
+        )
+        # Blocks overhanging the domain edge contribute nothing.
+        weights *= ((ix >= 0) & (ix < grid))[:, :, None]
+        weights *= ((iy >= 0) & (iy < grid))[:, None, :]
+
+        flat = (
+            np.clip(iy, 0, grid - 1)[:, None, :] * grid
+            + np.clip(ix, 0, grid - 1)[:, :, None]
+        ).ravel()
+        total += np.bincount(flat, weights.ravel(), minlength=size)
+        numerator_u += np.bincount(
+            flat,
+            (weights * chunk_velocity[:, 0].astype(dtype)[:, None, None]).ravel(),
+            minlength=size,
+        )
+        numerator_v += np.bincount(
+            flat,
+            (weights * chunk_velocity[:, 1].astype(dtype)[:, None, None]).ravel(),
+            minlength=size,
+        )
+
+    covered = total > 0.0
+    u = np.zeros(size)
+    v = np.zeros(size)
+    u[covered] = numerator_u[covered] / total[covered]
+    v[covered] = numerator_v[covered] / total[covered]
     return axis, u.reshape(grid, grid), v.reshape(grid, grid)
 
 
