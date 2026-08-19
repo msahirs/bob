@@ -107,6 +107,7 @@ class DFSPH:
         self.last_step_report: DFSPHStepReport | None = None
         self.last_step_stats: dict[str, float] = {}
         self._time = 0.0
+        self._step_offset = 0
         self._closed = False
 
     @classmethod
@@ -355,7 +356,9 @@ class DFSPH:
 
     @property
     def step_index(self) -> int:
-        return int(self._simulation.step_index)
+        # Setup passes (rest-state relaxation) advance the native counter but
+        # are not part of the simulated run, so they are subtracted out.
+        return int(self._simulation.step_index) - self._step_offset
 
     @property
     def resolved_particle_diameter(self) -> float:

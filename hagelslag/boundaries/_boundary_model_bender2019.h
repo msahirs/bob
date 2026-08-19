@@ -23,14 +23,27 @@ public:
   const Real *pointSetPositions() const override { return nullptr; }
   std::int64_t pointSetSize() const override { return 0; }
   bool usesPointSetNeighborhoodSearch() const override { return false; }
-  const Real *samplePositions() const override { return nullptr; }
-  const Real *sampleVolumes() const override { return nullptr; }
-  std::int64_t sampleCount() const override { return 0; }
+  // A volume map has no sample sheet, but it does resolve one contact point
+  // and volume per (body, fluid particle). Exposing that as the sample view
+  // makes the coupling inspectable the same way Akinci's is, laid out
+  // body-major: slot = body * fluid_particle_count + particle.
+  const Real *samplePositions() const override {
+    return boundary_positions_.data();
+  }
+  const Real *sampleVolumes() const override {
+    return boundary_volumes_.data();
+  }
+  std::int64_t sampleCount() const override {
+    return body_count_ * fluid_particle_count_;
+  }
   std::int64_t bodyCount() const override { return body_count_; }
 
   const Real *bodyPositions() const override { return body_positions_.data(); }
   const Real *bodyRotations() const override { return body_rotations_.data(); }
   const Real *bodyVelocities() const override {
+    return body_velocities_.data();
+  }
+  Real *mutableBodyVelocities() override {
     return body_velocities_.data();
   }
   const Real *bodyAngularVelocities() const override {
@@ -66,6 +79,7 @@ private:
   std::vector<Real> body_velocities_;
   std::vector<Real> body_angular_velocities_;
   std::unique_ptr<bool[]> body_dynamic_;
+  std::unique_ptr<bool[]> body_animated_;
   std::vector<Real> body_inverse_masses_;
   std::vector<Real> body_local_inverse_inertia_;
   std::vector<Real> body_world_inverse_inertia_;

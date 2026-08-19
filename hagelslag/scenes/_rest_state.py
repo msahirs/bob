@@ -1,106 +1,103 @@
-"""Rest-state fluid mass for a closed 2-D cavity.
+"""Bring a closed scene to a genuine rest state before the simulation starts.
 
-A free-surface scene can be sampled at any reasonable mass: gravity compacts
-the fluid until it reaches rest density and the surface absorbs the leftover
-volume. That is why SPlisHSPlasH can hardcode a 0.8 volume factor. A closed,
-gravity-free cavity has neither escape route -- the mass it is sampled with is
-the mass it keeps, so the sampling itself has to be a rest state:
+A free-surface scene tolerates almost any sampling mass: gravity compacts the
+fluid until it reaches rest density and the surface absorbs whatever volume is
+left over. SPlisHSPlasH relies on that, which is why FluidModel::initMasses can
+hardcode ``m_V = 0.8 * diam^d`` -- "mass is slightly reduced to prevent
+pressure at the beginning of the simulation". That mass is never revisited:
+initMasses is called only from initModel and setDensity0.
+
+A closed, gravity-free box has neither escape route, so the sampling itself has
+to be the rest state, and neither the mass nor the particle positions are right
+out of the sampler:
 
   * too little mass and every particle sits below rho0. DFSPH's density
-    constraint is one-sided (it only resists compression), so the pressure
+    constraint is one-sided -- it only resists compression -- so the pressure
     solve never switches on and the fluid drifts apart into voids.
   * too much mass and no arrangement reaches rho0, so the solve runs to its
     iteration cap on every step without ever meeting its error target.
+  * even at the right mass, a lattice sampled up to a wall is over-dense in the
+    first row or two, because every boundary model over-weights the layer it
+    stands in for.
 
-Two conditions fix the mass. In the bulk, a lattice at spacing d is at rest
-density when V = 1 / sum_j W(r_ij). At the wall, Akinci's V_b = 1/sum_b W
-over-weights the fluid-facing layer (it has no fluid in its own kernel sum),
-so the first fluid column has to stand off slightly further than d for its
-density to come out right. Both have to hold while the columns still span the
-box exactly, which pins the volume factor to a single value.
+Both are fixed here without assuming anything about the boundary model. The
+positions are relaxed by stepping the solver with the velocities zeroed after
+each step, which turns the pressure solve into a pure position relaxation; the
+mass is then rescaled to whatever density that relaxed arrangement actually
+settles at. Iterating the two converges to rho = rho0 at every particle.
 
-This solves that condition on a column-reduced model: every column is an
-infinite line of particles at y-spacing d, which collapses the 2-D rest state
-to the column positions plus the volume factor. It ignores the corners, which
-are four particles out of N^2.
+Because it measures the assembled simulation rather than modelling the wall, it
+calibrates Akinci sample sheets, Bender volume maps and anything added later
+alike -- each converges to its own mass, which is the point.
 """
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 import numpy as np
-from scipy.optimize import least_squares
 
 
-def _cubic_kernel_2d(radius: np.ndarray, support_radius: float) -> np.ndarray:
-    """SPlisHSPlasH CubicKernel2D."""
-    q = np.asarray(radius, dtype=float) / support_radius
-    normalization = 40.0 / (7.0 * np.pi * support_radius * support_radius)
-    values = np.zeros_like(q)
-    near = q <= 0.5
-    far = (q > 0.5) & (q <= 1.0)
-    values[near] = normalization * (6.0 * q[near] ** 3 - 6.0 * q[near] ** 2 + 1.0)
-    values[far] = normalization * 2.0 * (1.0 - q[far]) ** 3
-    return values
+def relax_to_rest_state(
+    simulation,
+    *,
+    settle_steps: int = 200,
+    passes: int = 4,
+    tolerance: float = 1.0e-4,
+    verbose: bool = False,
+) -> dict:
+    """Relax positions and calibrate mass until the scene is at rest density.
 
-
-@lru_cache(maxsize=32)
-def rest_state_volume_factor(
-    particles_per_axis: int, wall_layers: int = 1
-) -> float:
-    """Volume factor giving an exact rho0 rest state in a closed unit cavity.
-
-    Mirrors the scene's own geometry: particle diameter d = 1/(N+1), support
-    radius 2d, fluid columns starting one diameter off each wall, and Akinci
-    wall volumes computed from boundary samples alone.
+    Returns a summary of the converged state. The simulation is left at t=0
+    with zero velocity, ready to run.
     """
-    count = int(particles_per_axis)
-    diameter = 1.0 / (count + 1)
-    support_radius = 2.0 * diameter
-    # Offsets along a column that stay inside the support radius.
-    offsets = np.arange(-2, 3) * diameter
+    velocities = np.asarray(simulation.velocities)
+    volumes = np.asarray(simulation.volumes)
+    density0 = float(simulation.config.density0)
+    if not (velocities.flags.writeable and volumes.flags.writeable):
+        raise RuntimeError("simulation state buffers are not writable")
 
-    def line(separation: np.ndarray) -> np.ndarray:
-        """Kernel contribution of a whole line of particles at y-spacing d."""
-        separation = np.asarray(separation, dtype=float)
-        distance = np.sqrt(separation[..., None] ** 2 + offsets**2)
-        return _cubic_kernel_2d(distance, support_radius).sum(-1)
+    # A prescribed-motion wall would drive a flow instead of letting the
+    # scene settle, so every boundary velocity is held at zero for the
+    # relaxation and restored afterwards.
+    body_velocity = np.asarray(simulation.rigid_body_velocities)
+    saved_velocity = body_velocity.copy()
+    body_velocity[:] = 0.0
 
-    wall = np.concatenate(
-        [
-            -np.arange(wall_layers) * diameter,
-            1.0 + np.arange(wall_layers) * diameter,
-        ]
-    )
-    # Akinci 2012: V_b = 1 / sum over boundary samples only.
-    wall_volume = 1.0 / line(wall[:, None] - wall[None, :]).sum(1)
+    def settle() -> None:
+        for _ in range(settle_steps):
+            simulation.run(1, save_every=0)
+            # Discarding the velocity each step leaves only the displacement the
+            # pressure solve asked for, so this relaxes positions instead of
+            # simulating a flow that would have to be damped out afterwards.
+            velocities[:] = 0.0
 
-    def density(positions: np.ndarray, volume: float) -> np.ndarray:
-        fluid = volume * line(positions[:, None] - positions[None, :]).sum(1)
-        boundary = (wall_volume * line(positions[:, None] - wall[None, :])).sum(1)
-        return fluid + boundary
+    scale = float("inf")
+    used = 0
+    for used in range(1, passes + 1):
+        settle()
+        scale = density0 / float(np.asarray(simulation.densities).mean())
+        volumes *= scale
+        if abs(scale - 1.0) < tolerance:
+            break
+    settle()
 
-    lattice = (np.arange(count) + 1) * diameter
-
-    def residual(unknowns: np.ndarray) -> np.ndarray:
-        return density(unknowns[:-1], unknowns[-1] * diameter * diameter) - 1.0
-
-    # A support radius of 2d reaches two columns either side, so the position
-    # block is banded; only the volume-factor column is dense. The band is
-    # widened by one to stay valid while the columns shift during the solve.
-    index = np.arange(count)
-    sparsity = np.zeros((count, count + 1))
-    sparsity[:, :count] = np.abs(index[:, None] - index[None, :]) <= 3
-    sparsity[:, -1] = 1.0
-
-    solution = least_squares(
-        residual,
-        np.concatenate([lattice, [1.0]]),
-        jac_sparsity=sparsity,
-        xtol=1.0e-14,
-        ftol=1.0e-14,
-    )
-    if not solution.success:
-        raise RuntimeError("cavity rest-state solve did not converge")
-    return float(solution.x[-1])
+    body_velocity[:] = saved_velocity
+    velocities[:] = 0.0
+    simulation._time = 0.0
+    simulation._step_offset = int(simulation._simulation.step_index)
+    density = np.asarray(simulation.densities)
+    summary = {
+        "passes": used,
+        "volume_factor": float(volumes.mean() / simulation.config.particle_diameter ** 2),
+        "density_mean": float(density.mean()),
+        "density_max": float(density.max()),
+        "mean_error": float(np.abs(density / density0 - 1.0).mean()),
+    }
+    if verbose:
+        print(
+            f"rest state: {summary['passes']} passes  "
+            f"rho={summary['density_mean']:.2f} (max {summary['density_max']:.2f})  "
+            f"mean|err|={summary['mean_error']:.2e}  "
+            f"V/d^2={summary['volume_factor']:.5f}",
+            flush=True,
+        )
+    return summary

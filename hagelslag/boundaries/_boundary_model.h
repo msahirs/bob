@@ -58,6 +58,10 @@ public:
   virtual const Real *bodyPositions() const = 0;
   virtual const Real *bodyRotations() const = 0;
   virtual const Real *bodyVelocities() const = 0;
+  // Prescribed wall motion is set from outside the solver (an animated lid,
+  // a scripted body), and the rest-state relaxation has to hold it at zero
+  // while it settles, so the velocities are writable.
+  virtual Real *mutableBodyVelocities() = 0;
   virtual const Real *bodyAngularVelocities() const = 0;
   virtual const bool *dynamicBodies() const = 0;
   virtual const Real *bodyMaximumDistances() const = 0;

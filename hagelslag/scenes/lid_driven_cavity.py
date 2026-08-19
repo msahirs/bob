@@ -21,7 +21,7 @@ import numpy as np
 
 from ..config import DamBreakConfig
 from ..simulation import DFSPH
-from ._rest_state import rest_state_volume_factor
+from ._rest_state import relax_to_rest_state
 
 PARTICLES_PER_AXIS = 122
 LID_SPEED = 1.0
@@ -41,7 +41,9 @@ def build_configuration(
     vorticity_kinematic_viscosity: float = 0.05,
     viscosity_method: str = "standard",
     viscosity: float = 1.0e-3,
+    boundary_viscosity: float | None = None,
     kernel_method: str = "cubic",
+    boundary_method: str = "akinci2012",
 ) -> DamBreakConfig:
     """Return the cavity configuration; defaults are the Re=1000 benchmark.
 
@@ -68,15 +70,11 @@ def build_configuration(
         fluid_max=(1.0, 1.0, 0.5 * particle_diameter),
         fluid_counts=(particles_per_axis, particles_per_axis, 1),
         particle_diameter=particle_diameter,
-        # The cavity is closed and gravity-free, so it cannot compact itself to
-        # rest density the way a free-surface scene does. SPlisHSPlasH's 0.8
-        # would leave every particle at 0.8*rho0, where DFSPH's one-sided
-        # density constraint produces no pressure at all and the fluid opens
-        # voids. Solve for the mass that makes the sampling a rest state.
-        fluid_volume_factor=rest_state_volume_factor(
-            particles_per_axis, WALL_LAYERS
-        ),
-        boundary_method="akinci2012",
+        # Sampled at the nominal mass; relax_to_rest_state calibrates it
+        # against the assembled scene once the boundary bodies exist, since the
+        # right mass depends on which boundary model is coupling to the fluid.
+        fluid_volume_factor=1.0,
+        boundary_method=boundary_method,
         sim2d=True,
         density0=1000.0,
         gravity=(0.0, 0.0, 0.0),
@@ -89,7 +87,12 @@ def build_configuration(
         # d = 2*(dim+2), so its coefficient is the kinematic viscosity itself.
         # Re = U*L/nu = 1000 at the default.
         viscosity=viscosity,
-        boundary_viscosity=viscosity,
+        # SPH under-predicts wall shear: the boundary term integrates a
+        # kernel-weighted stress over a truncated neighbourhood, so a wall
+        # driven at nu_b = nu leaves the fluid slipping. Raising it is the
+        # standard remedy and the only knob that sets wall stress.
+        boundary_viscosity=viscosity if boundary_viscosity is None
+        else boundary_viscosity,
         vorticity_method=vorticity_method,
         vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,
         # SPlisHSPlasH's 0.01% default is a 3-D figure. Every 2-D scene it
@@ -116,10 +119,22 @@ def create_simulation(
     vorticity_method: str = "none",
     vorticity_kinematic_viscosity: float = 0.05,
     viscosity_method: str = "standard",
+    boundary_viscosity: float | None = None,
     kernel_method: str = "cubic",
+    boundary_method: str = "akinci2012",
+    relax: bool = True,
 ) -> DFSPH:
     def build_boundary_bodies(native, scene):
         def box_surface(closed_faces):
+            # A volume map represents the solid analytically, so it takes no
+            # sample sheets; Akinci needs its walls sampled.
+            if boundary_method == "bender2019":
+                return native.create_bender_box_boundary_surface(
+                    scene.domain_minimum,
+                    scene.domain_maximum,
+                    scene.boundary_map_parameters,
+                    closed_faces,
+                )
             return native.create_akinci_box_boundary_surface(
                 scene.domain_minimum,
                 scene.domain_maximum,
@@ -137,13 +152,16 @@ def create_simulation(
         walls = box_surface([1, 1, 1, 0, 0, 0])
         lid = box_surface([0, 0, 0, 1, 0, 0])
 
-        samples = np.asarray(lid.akinci_boundary_particles, dtype=float).reshape(-1, 3)
-        world_x = samples[:, 0] + lid.position[0]
-        margin = 0.5 * scene.boundary_particle_spacing
-        interior = (world_x > scene.domain_minimum[0] + margin) & (
-            world_x < scene.domain_maximum[0] - margin
-        )
-        lid.akinci_boundary_particles = samples[interior].reshape(-1).tolist()
+        if boundary_method != "bender2019":
+            samples = np.asarray(
+                lid.akinci_boundary_particles, dtype=float
+            ).reshape(-1, 3)
+            world_x = samples[:, 0] + lid.position[0]
+            margin = 0.5 * scene.boundary_particle_spacing
+            interior = (world_x > scene.domain_minimum[0] + margin) & (
+                world_x < scene.domain_maximum[0] - margin
+            )
+            lid.akinci_boundary_particles = samples[interior].reshape(-1).tolist()
         # SPlisHSPlasH's isAnimated: prescribed motion rather than solved-for.
         # It keeps the lid's Akinci volumes out of the static walls' kernel sum
         # (Simulation::updateBoundaryVolume) and puts the lid speed into the
@@ -152,18 +170,27 @@ def create_simulation(
         lid.velocity = (LID_SPEED, 0.0, 0.0)
         return [walls, lid]
 
-    return DFSPH.create_with_boundary_bodies(
+    simulation = DFSPH.create_with_boundary_bodies(
         build_configuration(
             output_dir,
             particles_per_axis=particles_per_axis,
             vorticity_method=vorticity_method,
             vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,
             viscosity_method=viscosity_method,
+            boundary_viscosity=boundary_viscosity,
             kernel_method=kernel_method,
+            boundary_method=boundary_method,
         ),
         build_boundary_bodies,
         precision=precision,
     )
+    # A closed gravity-free box cannot compact itself to rest density the way a
+    # free-surface scene does, so the sampling has to be the rest state. This
+    # measures the assembled simulation rather than modelling the wall, so it
+    # calibrates whichever boundary model the scene built.
+    if relax:
+        relax_to_rest_state(simulation, verbose=True)
+    return simulation
 
 
 def main() -> None:
@@ -189,6 +216,12 @@ def main() -> None:
     parser.add_argument(
         "--kernel", choices=("cubic", "precomputed_cubic"), default="cubic"
     )
+    parser.add_argument(
+        "--boundary", choices=("akinci2012", "bender2019"), default="akinci2012"
+    )
+    parser.add_argument("--boundary-viscosity", type=float, default=None)
+    parser.add_argument("--no-relax", action="store_true",
+                        help="skip the rest-state relaxation at setup")
     arguments = parser.parse_args()
 
     output_directory = Path(arguments.output_dir)
@@ -199,7 +232,9 @@ def main() -> None:
         vorticity_method=arguments.vorticity,
         vorticity_kinematic_viscosity=arguments.vorticity_viscosity,
         viscosity_method=arguments.viscosity_model,
+        boundary_viscosity=arguments.boundary_viscosity,
         kernel_method=arguments.kernel,
+        boundary_method=arguments.boundary,
     )
     (output_directory / "config.json").write_text(
         json.dumps(asdict(configuration), indent=2)
@@ -223,7 +258,10 @@ def main() -> None:
         vorticity_method=arguments.vorticity,
         vorticity_kinematic_viscosity=arguments.vorticity_viscosity,
         viscosity_method=arguments.viscosity_model,
+        boundary_viscosity=arguments.boundary_viscosity,
         kernel_method=arguments.kernel,
+        boundary_method=arguments.boundary,
+        relax=not arguments.no_relax,
     ) as simulation:
         print(
             f"particles={len(simulation.positions)} Re=1000 "
@@ -232,6 +270,7 @@ def main() -> None:
             f"precision={arguments.precision} "
             f"kernel={arguments.kernel} "
             f"viscosity={arguments.viscosity_model} "
+            f"boundary={arguments.boundary} "
             f"vorticity={arguments.vorticity}"
             f"(nu_omega={arguments.vorticity_viscosity:g})",
             flush=True,

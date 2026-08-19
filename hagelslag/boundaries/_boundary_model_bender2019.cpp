@@ -59,6 +59,7 @@ BoundaryModelBender2019::BoundaryModelBender2019(
       body_velocities_(3 * bodies.size(), Real{0}),
       body_angular_velocities_(3 * bodies.size(), Real{0}),
       body_dynamic_(std::make_unique<bool[]>(bodies.size())),
+      body_animated_(std::make_unique<bool[]>(bodies.size())),
       body_inverse_masses_(bodies.size(), Real{0}),
       body_local_inverse_inertia_(9 * bodies.size(), Real{0}),
       body_world_inverse_inertia_(9 * bodies.size(), Real{0}),
@@ -92,6 +93,7 @@ BoundaryModelBender2019::BoundaryModelBender2019(
                                  body_angular_velocities_.data() + 3 * body);
     }
     body_dynamic_[body] = descriptor.dynamic;
+    body_animated_[body] = descriptor.animated;
     has_dynamic_body_ = has_dynamic_body_ || descriptor.dynamic;
     body_inverse_masses_[body] =
         descriptor.dynamic ? descriptor.inverse_mass : Real{0};
@@ -285,7 +287,11 @@ void BoundaryModelBender2019::applyAccumulatedReactionForces(
 Real BoundaryModelBender2019::maximumPointVelocitySquared() const {
   Real maximum = Real{0};
   for (std::int64_t body = 0; body < body_count_; ++body) {
-    if (!body_dynamic_[body])
+    // SPlisHSPlasH Simulation::updateTimeStepSizeCFL scans every body that
+    // isDynamic() OR isAnimated(). Filtering on `dynamic` alone drops a
+    // prescribed-velocity wall, so a moving lid never bounds the step and dt
+    // stays pinned at cflMaxTimeStepSize while the wall outruns the search.
+    if (!body_dynamic_[body] && !body_animated_[body])
       continue;
     const Real radius = body_maximum_distances_[body];
     const Real vx = body_velocities_[3 * body];

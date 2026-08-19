@@ -57,6 +57,9 @@ public:
   const Real *bodyVelocities() const override {
     return body_velocities_.data();
   }
+  Real *mutableBodyVelocities() override {
+    return body_velocities_.data();
+  }
   const Real *bodyAngularVelocities() const override {
     return body_angular_velocities_.data();
   }

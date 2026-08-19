@@ -52,6 +52,13 @@ nb::object arrayView(Simulation &simulation, Real *values, std::size_t size) {
   return nb::cast(MutableArray(values, {size}, owner));
 }
 
+nb::object rigidMutableVectorFieldView(Simulation &simulation, Real *values) {
+  const std::size_t body_count =
+      static_cast<std::size_t>(simulation.boundaryModel().bodyCount());
+  nb::object owner = nb::cast(&simulation, nb::rv_policy::reference);
+  return nb::cast(MutableArray(values, {body_count, std::size_t{3}}, owner));
+}
+
 nb::object rigidVectorFieldView(Simulation &simulation, const Real *values) {
   const std::size_t body_count =
       static_cast<std::size_t>(simulation.boundaryModel().bodyCount());
@@ -435,9 +442,9 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
                    })
       .def_prop_ro("body_velocities",
                    [](Simulation &simulation) {
-                     return rigidVectorFieldView(
+                     return rigidMutableVectorFieldView(
                          simulation,
-                         simulation.boundaryModel().bodyVelocities());
+                         simulation.boundaryModel().mutableBodyVelocities());
                    })
       .def_prop_ro("body_angular_velocities",
                    [](Simulation &simulation) {
