@@ -30,6 +30,11 @@ struct FluidModelView {
   // sample-to-body index.
   const Real *boundary_positions = nullptr;
   const Real *boundary_velocities = nullptr;
+  // Adami et al. (2012) mirrored wall velocities, used by the viscous stencil
+  // only so that no-slip is held exactly; see boundaries/_boundary_no_slip.h.
+  // Null when the boundary model does not provide them, in which case a
+  // viscous term falls back to boundary_velocities.
+  const Real *boundary_noslip_velocities = nullptr;
   const Real *boundary_volumes = nullptr;
   int64_t capacity = 0;
   int64_t active_count = 0;

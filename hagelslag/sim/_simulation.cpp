@@ -37,6 +37,8 @@ void Simulation::setTimeStep(std::unique_ptr<TimeStep> time_step) {
   time_step_->initialize();
 }
 
+void Simulation::refreshDensities() { time_step_->initialize(); }
+
 void Simulation::step() {
   time_step_->step();
   ++step_index_;

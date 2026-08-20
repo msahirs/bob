@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/boundaries/_boundary_no_slip.h"
 #include "hagelslag/boundaries/_rigid_boundary_body.h"
 
 namespace hagelslag {
@@ -44,6 +45,7 @@ public:
 
   void update(FluidModel &fluid_model, Real *diagnostics) override;
   void addToFluidModelView(FluidModelView &view) override;
+  void updateNoSlipVelocities(const FluidModelView &fluid) override;
 
   const Real *pointSetPositions() const override { return positions_.data(); }
   std::int64_t pointSetSize() const override { return particle_count_; }
@@ -96,6 +98,7 @@ private:
   std::vector<Real> local_positions_;
   std::vector<Real> positions_;
   std::vector<Real> velocities_;
+  BoundaryNoSlipVelocities no_slip_velocities_;
   std::vector<Real> volumes_;
   std::vector<std::int32_t> particle_body_indices_;
   std::vector<Real> body_positions_;

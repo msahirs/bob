@@ -250,7 +250,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &DFSPHParameters::maximum_divergence_error_percent)
       .def_rw("relaxation", &DFSPHParameters::relaxation)
       .def_rw("pressure_warmstart", &DFSPHParameters::pressure_warmstart)
-      .def_rw("divergence_warmstart", &DFSPHParameters::divergence_warmstart);
+      .def_rw("divergence_warmstart", &DFSPHParameters::divergence_warmstart)
+      .def_rw("free_surface", &DFSPHParameters::free_surface);
 
   nb::class_<RigidBodyParameters>(module, "RigidBodyParameters")
       .def(nb::init<>())
@@ -374,6 +375,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
 
   nb::class_<Simulation>(module, "Simulation")
       .def("step", &Simulation::step, nb::call_guard<nb::gil_scoped_release>())
+      .def("refresh_densities", &Simulation::refreshDensities,
+           nb::call_guard<nb::gil_scoped_release>())
       .def("record_step", &Simulation::recordStep,
            nb::call_guard<nb::gil_scoped_release>())
       .def_prop_ro("positions",

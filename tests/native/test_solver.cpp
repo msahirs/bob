@@ -13,6 +13,7 @@
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 #include "hagelslag/boundaries/_boundary_model_akinci2012.h"
+#include "hagelslag/boundaries/_boundary_no_slip.h"
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
@@ -256,6 +257,79 @@ void testStandardViscosityAkinciBoundaryTerm() {
   requireNear(acceleration[0], expected,
               std::max(Real{1.0e-5}, std::abs(expected) * Real{2.0e-5}),
               "Akinci standard boundary viscosity coefficient");
+}
+
+// Adami, Hu & Adams (2012): a wall sample carries v_b = 2 v_wall - vtilde_b
+// for the viscous stencil, with vtilde_b the Shepard average of the fluid
+// velocities around it.  Two fluid particles at equal distance from one wall
+// sample must therefore mirror to exactly twice the wall velocity minus their
+// mean, and a sample no fluid can see must keep the wall's own velocity.
+void testAdamiNoSlipWallVelocities() {
+  const Real support_radius = Real{0.1};
+  // Two fluid particles straddling sample 0 at equal range; sample 1 sits far
+  // enough away that no fluid reaches it.
+  const Real positions[6] = {Real{-0.03}, Real{0.02}, Real{0},
+                             Real{0.03},  Real{0.02}, Real{0}};
+  const Real velocities[6] = {Real{0.4}, Real{0}, Real{0},
+                              Real{1.0}, Real{0}, Real{0}};
+  const Real densities[2] = {Real{1000}, Real{1000}};
+  const Real volumes[2] = {Real{0.001}, Real{0.001}};
+  const bool active[2] = {true, true};
+  const Real boundary_positions[6] = {Real{0}, Real{0},   Real{0},
+                                      Real{0}, Real{5.0}, Real{0}};
+  const Real wall_velocities[6] = {Real{2}, Real{0}, Real{0},
+                                   Real{7}, Real{0}, Real{0}};
+  const Real boundary_volumes[2] = {Real{0.0015}, Real{0.0015}};
+  const std::int64_t fluid_offsets[3] = {0, 0, 0};
+  // Both fluid particles neighbour sample 0 only.
+  const std::int64_t boundary_offsets[3] = {0, 1, 2};
+  const unsigned int boundary_indices[2] = {0, 0};
+
+  hagelslag::FluidModelView fluid;
+  fluid.positions = positions;
+  fluid.velocities = velocities;
+  fluid.densities = densities;
+  fluid.volumes = volumes;
+  fluid.active = active;
+  fluid.boundary_positions = boundary_positions;
+  fluid.boundary_velocities = wall_velocities;
+  fluid.boundary_volumes = boundary_volumes;
+  fluid.capacity = 2;
+  fluid.active_count = 2;
+  fluid.boundary_count = 2;
+  fluid.boundary_body_count = 1;
+  fluid.boundary_representation =
+      hagelslag::BoundaryRepresentation::ParticleSamples;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = support_radius;
+  fluid.kernel_method = hagelslag::KernelMethod::Cubic;
+  fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
+                        boundary_offsets, boundary_indices, 2};
+
+  hagelslag::BoundaryNoSlipVelocities no_slip;
+  no_slip.update(fluid, wall_velocities, 2);
+  const Real *mirrored = no_slip.velocities();
+  require(mirrored != nullptr, "Adami mirror produced no velocities");
+
+  // Equal kernel weights, so vtilde = (0.4 + 1.0)/2 = 0.7 and v_b = 4 - 0.7.
+  requireNear(mirrored[0], Real{2} * Real{2} - Real{0.7}, Real{1.0e-5},
+              "Adami mirrored wall velocity");
+  requireNear(mirrored[1], Real{0}, Real{1.0e-6},
+              "Adami mirror leaves the tangent-free component alone");
+  // Unreached sample keeps the wall velocity rather than mirroring noise.
+  requireNear(mirrored[3], Real{7}, Real{1.0e-6},
+              "unreached wall sample keeps its own velocity");
+
+  // And the viscous term must consume the mirror, at the fluid viscosity
+  // rather than the boundary coefficient, once it is available.
+  fluid.boundary_noslip_velocities = mirrored;
+  hagelslag::SimulationParameters parameters;
+  parameters.viscosity = Real{0.02};
+  parameters.boundary_viscosity = Real{0};
+  Real acceleration[6] = {};
+  hagelslag::applyViscosityStandardReplay(fluid, parameters, acceleration);
+  require(std::abs(acceleration[0]) > Real{1.0e-9},
+          "no-slip wall must act even with boundary_viscosity = 0");
 }
 
 std::array<Real, 4> queryBoxBoundary(bool solid_inside, Real x) {
@@ -699,6 +773,7 @@ int main() {
     testStandardViscosityFluidTerm(false);
     testStandardViscosityFluidTerm(true);
     testStandardViscosityAkinciBoundaryTerm();
+    testAdamiNoSlipWallVelocities();
     testBenderBoundaryOrientation();
     testInitializationAndFactors(false);
     testInitializationAndFactors(true);

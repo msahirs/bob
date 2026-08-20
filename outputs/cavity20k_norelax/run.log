@@ -1,0 +1,18 @@
+# cavity Re=1000  n=141 (19881 particles)  T=100.0  d=0.007042  h=2d=0.014085  vorticity=liu2021  viscosity=weiler2018
+# lid stations y=[0.9766 0.9688 0.9609 0.9531]  Ghia u=[0.6593 0.5749 0.5112 0.466 ]  (depth below lid in d: [3.3 4.4 5.6 6.7])
+particles=19881 dt0=0.00281690
+t=   5.634 step=   2000 dt=0.002817 p_iter= 11.5(max 100) |v|max=0.9382 rho: comp=0.1011% mean|e|=0.1017% p99.9=0.528% max=5.08% | u@lid err=[-0.113 -0.127 -0.150 -0.174] | 0min eta 8min
+t=  11.268 step=   4000 dt=0.002817 p_iter= 14.7(max  34) |v|max=0.9204 rho: comp=0.1011% mean|e|=0.1017% p99.9=0.482% max=6.68% | u@lid err=[-0.109 -0.116 -0.130 -0.145] | 1min eta 7min
+t=  16.901 step=   6000 dt=0.002817 p_iter= 15.6(max  36) |v|max=0.9467 rho: comp=0.1010% mean|e|=0.1017% p99.9=0.558% max=1.39% | u@lid err=[-0.083 -0.103 -0.112 -0.127] | 1min eta 7min
+t=  22.535 step=   8000 dt=0.002817 p_iter= 16.2(max  41) |v|max=0.9388 rho: comp=0.1009% mean|e|=0.1014% p99.9=0.492% max=1.77% | u@lid err=[-0.097 -0.096 -0.103 -0.114] | 2min eta 6min
+t=  28.169 step=  10000 dt=0.002817 p_iter= 15.5(max  40) |v|max=0.9408 rho: comp=0.1012% mean|e|=0.1017% p99.9=0.508% max=2.90% | u@lid err=[-0.081 -0.090 -0.101 -0.108] | 2min eta 6min
+    GHIA t=  28.169 rms=0.0842 (u=0.0756 v=0.0920) u_min=-0.2697@y=0.185 v_min=-0.3942 v_max=+0.2435 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  33.803 step=  12000 dt=0.002817 p_iter= 15.8(max  38) |v|max=0.9556 rho: comp=0.1011% mean|e|=0.1016% p99.9=0.486% max=2.67% | u@lid err=[-0.087 -0.094 -0.100 -0.105] | 3min eta 6min
+t=  39.436 step=  14000 dt=0.002817 p_iter= 15.5(max  37) |v|max=0.9547 rho: comp=0.1007% mean|e|=0.1012% p99.9=0.463% max=1.50% | u@lid err=[-0.089 -0.094 -0.100 -0.103] | 3min eta 5min
+t=  45.070 step=  16000 dt=0.002817 p_iter= 15.4(max  33) |v|max=0.9665 rho: comp=0.1010% mean|e|=0.1015% p99.9=0.514% max=2.95% | u@lid err=[-0.087 -0.084 -0.097 -0.102] | 4min eta 5min
+t=  50.704 step=  18000 dt=0.002817 p_iter= 15.4(max  34) |v|max=0.9564 rho: comp=0.1008% mean|e|=0.1014% p99.9=0.504% max=4.99% | u@lid err=[-0.085 -0.090 -0.093 -0.098] | 5min eta 5min
+t=  56.338 step=  20000 dt=0.002817 p_iter= 15.4(max  34) |v|max=0.9735 rho: comp=0.1009% mean|e|=0.1015% p99.9=0.507% max=2.97% | u@lid err=[-0.087 -0.086 -0.099 -0.109] | 5min eta 4min
+    GHIA t=  56.338 rms=0.0788 (u=0.0721 v=0.0850) u_min=-0.2630@y=0.160 v_min=-0.3987 v_max=+0.2484 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  61.972 step=  22000 dt=0.002817 p_iter= 15.6(max  41) |v|max=0.9602 rho: comp=0.1009% mean|e|=0.1015% p99.9=0.525% max=1.05% | u@lid err=[-0.082 -0.082 -0.089 -0.100] | 6min eta 4min
+t=  67.605 step=  24000 dt=0.002817 p_iter= 15.4(max  35) |v|max=0.9737 rho: comp=0.1005% mean|e|=0.1011% p99.9=0.510% max=0.93% | u@lid err=[-0.083 -0.085 -0.096 -0.103] | 7min eta 3min
+t=  73.239 step=  26000 dt=0.002817 p_iter= 15.6(max  41) |v|max=0.9640 rho: comp=0.1012% mean|e|=0.1017% p99.9=0.496% max=2.55% | u@lid err=[-0.075 -0.073 -0.084 -0.094] | 8min eta 3min

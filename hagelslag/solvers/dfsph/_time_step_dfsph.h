@@ -15,6 +15,21 @@ struct DFSPHProjectionParameters {
   Real maximum_error_percent = Real{0.1};
   Real relaxation = Real{0.5};
   bool warmstart = true;
+  // A free surface makes incompressibility a unilateral (Signorini) condition:
+  // the fluid resists compression but nothing holds it together in tension, so
+  // the multiplier is clamped to p >= 0 and only compression counts toward the
+  // solve's error. That is what SPlisHSPlasH does (TimeStepDFSPH.cpp:606, 692)
+  // and it is right for every scene it ships, all of which have a free surface.
+  //
+  // A closed, fully submerged domain has no free surface and the constraint is
+  // two-sided: rho = rho0 everywhere, with the pressure determined up to a
+  // constant by a pure-Neumann problem and free to go negative. Clamping there
+  // does not merely lose accuracy, it forbids the solution -- the lid-driven
+  // cavity's Stokes corner flow is singular with negative pressure at the
+  // upstream top corner, so under the clamp that corner has nothing holding it
+  // and voids out. Only the gradient of p enters the dynamics, so the
+  // undetermined constant is harmless.
+  bool free_surface = true;
 };
 
 struct DFSPHParameters {
@@ -27,6 +42,8 @@ struct DFSPHParameters {
   Real relaxation = Real{0.5};
   bool pressure_warmstart = true;
   bool divergence_warmstart = true;
+  // See DFSPHProjectionParameters::free_surface.
+  bool free_surface = true;
 };
 
 void computeDFSPHFactor(const FluidModelView &fluid, Real *factors);

@@ -49,7 +49,7 @@ void TimeStepDFSPH::step() {
       parameters_.maximum_divergence_iterations,
       parameters_.minimum_divergence_iterations,
       parameters_.maximum_divergence_error_percent, parameters_.relaxation,
-      parameters_.divergence_warmstart};
+      parameters_.divergence_warmstart, parameters_.free_surface};
   const double divergence_start = omp_get_wtime();
   divergenceSolve(
       fluid, simulation_data_.view(), time_step_size, divergence_parameters,
@@ -57,6 +57,11 @@ void TimeStepDFSPH::step() {
       simulation_data_.divergenceMultipliers().data(), diagnostics.data());
   diagnostics[14] = static_cast<Real>(omp_get_wtime() - divergence_start);
   boundary_model.accumulateFluidReaction();
+
+  // The mirrored wall velocities that hold no-slip depend on the current
+  // fluid velocities, so they are refreshed here, after the divergence solve
+  // has updated them and immediately before the viscous term consumes them.
+  boundary_model.updateNoSlipVelocities(simulation_.fluidModelView());
 
   fluid = simulation_.fluidModelView();
   const double non_pressure_start = omp_get_wtime();
@@ -88,7 +93,7 @@ void TimeStepDFSPH::step() {
       parameters_.maximum_pressure_iterations,
       parameters_.minimum_pressure_iterations,
       parameters_.maximum_density_error_percent, parameters_.relaxation,
-      parameters_.pressure_warmstart};
+      parameters_.pressure_warmstart, parameters_.free_surface};
   fluid = simulation_.fluidModelView();
   const double pressure_start = omp_get_wtime();
   pressureSolve(fluid, simulation_data_.view(), time_step_size,

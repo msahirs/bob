@@ -1,6 +1,7 @@
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include <omp.h>
@@ -11,24 +12,38 @@
 namespace hagelslag {
 namespace {
 
+// A particle with too few neighbours sits on a free surface, where the density
+// estimate is truncated and meaningless; SPlisHSPlasH drops it from the
+// divergence constraint (TimeStepDFSPH.cpp:428/434 and 683/688). A closed
+// domain has no free surface to detect, and the test would misfire on
+// near-wall particles, whose missing fluid neighbours are made up by the
+// boundary rather than by empty space.
+inline bool surfaceDeficient(const FluidModelView &fluid, bool free_surface,
+                             const Real *neighbor_counts,
+                             std::int64_t particle) {
+  return free_surface &&
+         neighbor_counts[particle] < (fluid.sim2d ? Real{7} : Real{20});
+}
+
 Real updateDivergenceMultiplier(
     const FluidModelView &fluid, const SimulationDataDFSPHView &data,
-    Real time_step_size, Real relaxation, const Real *neighbor_counts,
-    const Real *density_change, const Real *pressure_acceleration,
-    std::int64_t particle, Real *pressure) {
+    Real time_step_size, Real relaxation, bool free_surface,
+    const Real *neighbor_counts, const Real *density_change,
+    const Real *pressure_acceleration, std::int64_t particle, Real *pressure) {
   const Real pressure_operator = dfsph_detail::computePressureOperator(
       fluid, pressure_acceleration, particle);
   const Real difference =
       -density_change[particle] - time_step_size * pressure_operator;
-  pressure[particle] =
-      std::max(pressure[particle] - relaxation * difference *
-                                        data.factors[particle] / time_step_size,
-               Real{0});
+  const Real updated =
+      pressure[particle] -
+      relaxation * difference * data.factors[particle] / time_step_size;
+  pressure[particle] = free_surface ? std::max(updated, Real{0}) : updated;
   if (!fluid.active[particle] ||
-      neighbor_counts[particle] < (fluid.sim2d ? Real{7} : Real{20})) {
+      surfaceDeficient(fluid, free_surface, neighbor_counts, particle)) {
     return Real{0};
   }
-  return -fluid.density0 * std::min(difference, Real{0});
+  return free_surface ? -fluid.density0 * std::min(difference, Real{0})
+                      : fluid.density0 * std::fabs(difference);
 }
 
 void initializeDivergenceMultiplier(const FluidModelView &fluid,
@@ -37,11 +52,13 @@ void initializeDivergenceMultiplier(const FluidModelView &fluid,
                                     const DFSPHProjectionParameters &parameters,
                                     const Real *neighbor_counts,
                                     std::int64_t particle, Real *pressure) {
-  const Real minimum_neighbors = fluid.sim2d ? Real{7} : Real{20};
-  const bool valid =
-      fluid.active[particle] && neighbor_counts[particle] >= minimum_neighbors;
+  const bool valid = fluid.active[particle] &&
+                     !surfaceDeficient(fluid, parameters.free_surface,
+                                       neighbor_counts, particle);
+  const Real raw = data.predicted_density[particle];
   const Real density_change =
-      valid ? std::max(data.predicted_density[particle], Real{0}) : Real{0};
+      !valid ? Real{0}
+             : (parameters.free_surface ? std::max(raw, Real{0}) : raw);
   data.predicted_density[particle] = density_change;
   pressure[particle] =
       parameters.warmstart && density_change > Real{0}
@@ -122,7 +139,7 @@ void TimeStepDFSPH::divergenceSolve(
            ++particle) {
         const Real particle_error = updateDivergenceMultiplier(
             fluid, data, time_step_size, parameters.relaxation,
-            neighbor_counts, data.predicted_density,
+            parameters.free_surface, neighbor_counts, data.predicted_density,
             data.pressure_acceleration, particle, divergence_multipliers);
         if (fluid.active[particle]) {
           local_error_sum += static_cast<double>(particle_error);
@@ -162,9 +179,9 @@ void divergenceSolveReplayImpl(
         fluid, divergence_multipliers, data.pressure_acceleration);
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       updateDivergenceMultiplier(
-          fluid, data, time_step_size, parameters.relaxation, neighbor_counts,
-          data.predicted_density, data.pressure_acceleration, particle,
-          divergence_multipliers);
+          fluid, data, time_step_size, parameters.relaxation,
+          parameters.free_surface, neighbor_counts, data.predicted_density,
+          data.pressure_acceleration, particle, divergence_multipliers);
     }
   }
   dfsph_detail::finishProjectionSolveReplay(

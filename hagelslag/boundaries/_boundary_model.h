@@ -47,6 +47,13 @@ public:
   virtual void update(FluidModel &fluid_model, Real *diagnostics) = 0;
   virtual void addToFluidModelView(FluidModelView &view) = 0;
 
+  // Refreshes the mirrored wall velocities that hold no-slip in the viscous
+  // stencil (Adami et al. 2012). Called once per step after the neighbour
+  // search and before the non-pressure forces, since the mirror depends on
+  // the current fluid velocities. A representation with no wall samples to
+  // mirror -- a volume map -- has nothing to do here.
+  virtual void updateNoSlipVelocities(const FluidModelView & /*fluid*/) {}
+
   virtual const Real *pointSetPositions() const = 0;
   virtual std::int64_t pointSetSize() const = 0;
   virtual bool usesPointSetNeighborhoodSearch() const = 0;

@@ -59,6 +59,7 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/geometry/_particle_sampling.cpp
   hagelslag/geometry/_signed_distance_geometry.cpp
   hagelslag/boundaries/_boundary_model_akinci2012.cpp
+  hagelslag/boundaries/_boundary_no_slip.cpp
   hagelslag/boundaries/_boundary_model_bender2019.cpp
   hagelslag/boundaries/_bender_boundary_map.cpp
   hagelslag/boundaries/_bender_boundary.cpp

@@ -97,6 +97,24 @@ inline std::int64_t viscosityBoundarySampleCount(const FluidModelView &fluid,
   return hasVolumeMapBoundary(fluid) ? 4 * contacts : contacts;
 }
 
+// Dynamic viscosity the wall couples with. When the boundary model supplies
+// mirrored wall velocities the wall is the Adami, Hu & Adams (2012) no-slip
+// wall: it couples at the fluid viscosity, exactly as a fluid neighbour does,
+// and the mirror carries the wall shear -- no free parameter. A volume map has
+// no samples to mirror and keeps SPlisHSPlasH's explicit boundary
+// coefficient, which is zero (free-slip) unless the scene sets it.
+inline bool usesNoSlipWall(const FluidModelView &fluid) {
+  return hasParticleSampleBoundary(fluid) &&
+         fluid.boundary_noslip_velocities != nullptr;
+}
+
+inline Real wallDynamicViscosity(const FluidModelView &fluid,
+                                 const SimulationParameters &parameters) {
+  return (usesNoSlipWall(fluid) ? parameters.viscosity
+                                : parameters.boundary_viscosity) *
+         fluid.density0;
+}
+
 inline bool viscosityBoundarySample(const FluidModelView &fluid,
                                     Real tangential_distance_factor,
                                     std::int64_t particle,
@@ -112,9 +130,11 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
   boundaryDisplacement(fluid, particle, slot, sample_displacement);
   if (!aligned) {
     volume = fluid.boundary_volumes[slot];
-    sample_velocity[0] = fluid.boundary_velocities[3 * slot];
-    sample_velocity[1] = fluid.boundary_velocities[3 * slot + 1];
-    sample_velocity[2] = fluid.boundary_velocities[3 * slot + 2];
+    const Real *wall = usesNoSlipWall(fluid) ? fluid.boundary_noslip_velocities
+                                             : fluid.boundary_velocities;
+    sample_velocity[0] = wall[3 * slot];
+    sample_velocity[1] = wall[3 * slot + 1];
+    sample_velocity[2] = wall[3 * slot + 2];
     return true;
   }
   Real normal[3] = {-sample_displacement[0], -sample_displacement[1],
@@ -160,7 +180,7 @@ void matrixVectorProduct(const FluidModelView &fluid,
   const Real dimension_factor = fluid.sim2d ? Real{8} : Real{10};
   const Real fluid_dynamic_viscosity = parameters.viscosity * fluid.density0;
   const Real boundary_dynamic_viscosity =
-      parameters.boundary_viscosity * fluid.density0;
+      wallDynamicViscosity(fluid, parameters);
   loop.particles(fluid.active_count, [&](std::int64_t i, int) {
     Real action[3] = {};
     const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
@@ -218,7 +238,7 @@ void computeInverseDiagonal(const FluidModelView &fluid,
   const Real dimension_factor = fluid.sim2d ? Real{8} : Real{10};
   const Real fluid_dynamic_viscosity = parameters.viscosity * fluid.density0;
   const Real boundary_dynamic_viscosity =
-      parameters.boundary_viscosity * fluid.density0;
+      wallDynamicViscosity(fluid, parameters);
   loop.particles(fluid.active_count, [&](std::int64_t i, int) {
     Real block[9] = {};
     const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
@@ -276,7 +296,7 @@ void computeRightHandSide(const FluidModelView &fluid,
                           Real *guess, Loop loop) {
   const Real h2 = fluid.support_radius * fluid.support_radius;
   const Real boundary_dynamic_viscosity =
-      parameters.boundary_viscosity * fluid.density0;
+      wallDynamicViscosity(fluid, parameters);
   loop.particles(fluid.active_count, [&](std::int64_t i, int) {
     Real boundary_action[3] = {};
     if (boundary_dynamic_viscosity != Real{0}) {
@@ -421,7 +441,7 @@ applyWith(const FluidModelView &fluid, const SimulationParameters &parameters,
 
   const Real h2 = fluid.support_radius * fluid.support_radius;
   const Real boundary_dynamic_viscosity =
-      parameters.boundary_viscosity * fluid.density0;
+      wallDynamicViscosity(fluid, parameters);
   loop.particles(particle_count, [&](std::int64_t i, int thread) {
     for (int component = 0; component < 3; ++component) {
       velocity_difference[3 * i + component] =

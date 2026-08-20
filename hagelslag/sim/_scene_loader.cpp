@@ -295,10 +295,13 @@ SceneLoader::resolveDamBreakScene(const DamBreakSceneParameters &parameters) {
   result.boundary_particle_spacing = parameters.has_boundary_particle_spacing
                                          ? parameters.boundary_particle_spacing
                                          : particle_diameter;
-  if (std::abs(result.boundary_particle_spacing - particle_diameter) >
-      Real{1.0e-6} * particle_diameter) {
-    throw std::invalid_argument(
-        "boundary particle spacing must equal the particle diameter");
+  // SPlisHSPlasH does not tie the boundary sampling to the fluid spacing: the
+  // 2-D path samples the surface at 1.75*particleRadius (= 0.875*diameter) and
+  // the 3-D regular-triangle path at 1.5*particleRadius, i.e. the wall is
+  // deliberately sampled denser than the fluid. Requiring equality here gave a
+  // sparser wall than the reference and a correspondingly wrong Akinci volume.
+  if (!(result.boundary_particle_spacing > Real{0})) {
+    throw std::invalid_argument("boundary particle spacing must be > 0");
   }
   result.boundary_map_parameters.support_radius =
       result.simulation_parameters.support_radius;

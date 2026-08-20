@@ -1,6 +1,7 @@
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 #include <omp.h>
@@ -14,20 +15,25 @@ namespace {
 Real updatePressureMultiplier(const FluidModelView &fluid,
                               const SimulationDataDFSPHView &data,
                               Real time_step_size, Real relaxation,
-                              const Real *predicted_density,
+                              bool free_surface, const Real *predicted_density,
                               const Real *pressure_acceleration,
                               std::int64_t particle, Real *pressure) {
   const Real pressure_operator = dfsph_detail::computePressureOperator(
       fluid, pressure_acceleration, particle);
   const Real difference = Real{1} - predicted_density[particle] -
                           time_step_size * time_step_size * pressure_operator;
-  pressure[particle] = std::max(
+  const Real updated =
       pressure[particle] - relaxation * difference * data.factors[particle] /
-                               (time_step_size * time_step_size),
-      Real{0});
-  return fluid.active[particle]
-             ? -fluid.density0 * std::min(difference, Real{0})
-             : Real{0};
+                               (time_step_size * time_step_size);
+  // With a free surface the constraint is one-sided, so the multiplier is
+  // clamped and only compression is an error. In a closed domain both signs
+  // are real: tension is what fills a rarefying corner, and it has to be
+  // counted or the solve exits believing it has converged.
+  pressure[particle] = free_surface ? std::max(updated, Real{0}) : updated;
+  if (!fluid.active[particle])
+    return Real{0};
+  return free_surface ? -fluid.density0 * std::min(difference, Real{0})
+                      : fluid.density0 * std::fabs(difference);
 }
 
 void initializePressureMultiplier(const FluidModelView &fluid,
@@ -38,12 +44,15 @@ void initializePressureMultiplier(const FluidModelView &fluid,
   data.predicted_density[particle] =
       fluid.densities[particle] / fluid.density0 +
       time_step_size * data.predicted_density[particle];
+  const Real deviation = data.predicted_density[particle] - Real{1};
+  const Real source = parameters.free_surface ? std::max(deviation, Real{0})
+                                              : deviation;
   pressure[particle] =
-      parameters.warmstart && data.predicted_density[particle] > Real{1}
+      parameters.warmstart && deviation > Real{0}
           ? Real{0.5} * std::min(data.pressure_rho2[particle], Real{0.00025}) /
                 (time_step_size * time_step_size)
-          : std::max(data.predicted_density[particle] - Real{1}, Real{0}) *
-                data.factors[particle] / (time_step_size * time_step_size);
+          : source * data.factors[particle] /
+                (time_step_size * time_step_size);
 }
 
 void initializePressureSolve(const FluidModelView &fluid,
@@ -119,8 +128,8 @@ void TimeStepDFSPH::pressureSolve(const FluidModelView &fluid,
            ++particle) {
         const Real particle_error = updatePressureMultiplier(
             fluid, data, time_step_size, parameters.relaxation,
-            data.predicted_density, data.pressure_acceleration, particle,
-            pressure_multipliers);
+            parameters.free_surface, data.predicted_density,
+            data.pressure_acceleration, particle, pressure_multipliers);
         if (fluid.active[particle]) {
           local_error_sum += static_cast<double>(particle_error);
           ++local_error_count;
@@ -160,8 +169,8 @@ void pressureSolveReplayImpl(
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       updatePressureMultiplier(
           fluid, data, time_step_size, parameters.relaxation,
-          data.predicted_density, data.pressure_acceleration, particle,
-          pressure_multipliers);
+          parameters.free_surface, data.predicted_density,
+          data.pressure_acceleration, particle, pressure_multipliers);
     }
   }
   dfsph_detail::finishProjectionSolveReplay(

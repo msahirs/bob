@@ -31,6 +31,11 @@ public:
 
   void setTimeStep(std::unique_ptr<TimeStep> time_step);
   void step();
+  // Re-runs the neighbour search and rebuilds densities and DFSPH factors
+  // without advancing the simulation. Needed to evaluate the density estimator
+  // after changing particle volumes, which is how the rest-density calibration
+  // avoids borrowing step() and polluting the solver's warm-start state.
+  void refreshDensities();
   std::unique_ptr<StepRecord> recordStep();
   TimeStep &timeStep() { return *time_step_; }
   const TimeStep &timeStep() const { return *time_step_; }

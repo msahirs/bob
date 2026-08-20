@@ -224,9 +224,15 @@ void BoundaryModelAkinci2012::update(FluidModel &, Real *) {
   updateBoundaryParticles();
 }
 
+void BoundaryModelAkinci2012::updateNoSlipVelocities(
+    const FluidModelView &fluid) {
+  no_slip_velocities_.update(fluid, velocities_.data(), particle_count_);
+}
+
 void BoundaryModelAkinci2012::addToFluidModelView(FluidModelView &view) {
   view.boundary_positions = positions_.data();
   view.boundary_velocities = velocities_.data();
+  view.boundary_noslip_velocities = no_slip_velocities_.velocities();
   view.boundary_volumes = volumes_.data();
   view.boundary_count = particle_count_;
   view.boundary_body_count = body_count_;

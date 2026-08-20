@@ -1,5 +1,7 @@
 #include "hagelslag/solvers/dfsph/_step_record_dfsph.h"
 
+#include "hagelslag/boundaries/_boundary_no_slip.h"
+
 #include <algorithm>
 #include <cstring>
 #include <memory>
@@ -167,6 +169,10 @@ struct DFSPHTransitionState {
   Real *boundary_positions = nullptr;
   Real *boundary_volumes = nullptr;
   Real *boundary_velocities = nullptr;
+  Real *boundary_noslip_velocities = nullptr;
+  std::int64_t *boundary_noslip_rows = nullptr;
+  std::int64_t *boundary_noslip_cursors = nullptr;
+  std::int32_t *boundary_noslip_fluid_indices = nullptr;
 };
 
 std::size_t reactionBufferSize(const DFSPHTransitionContext &context) {
@@ -221,7 +227,12 @@ public:
         diagnostics(32, Real{0}),
         boundary_positions(3 * boundarySlotCount(context), Real{0}),
         boundary_volumes(boundarySlotCount(context), Real{0}),
-        boundary_velocities(boundary_positions.size(), Real{0}) {
+        boundary_velocities(boundary_positions.size(), Real{0}),
+        boundary_noslip_velocities(boundary_positions.size(), Real{0}),
+        boundary_noslip_rows(boundarySlotCount(context) + 1, 0),
+        boundary_noslip_cursors(boundarySlotCount(context) + 1, 0),
+        boundary_noslip_fluid_indices(
+            context.boundary_neighbor_indices.size(), 0) {
     std::fill(integrated_active.get(),
               integrated_active.get() + context.particle_count, false);
   }
@@ -257,7 +268,11 @@ public:
             diagnostics.data(),
             boundary_positions.data(),
             boundary_volumes.data(),
-            boundary_velocities.data()};
+            boundary_velocities.data(),
+            boundary_noslip_velocities.data(),
+            boundary_noslip_rows.data(),
+            boundary_noslip_cursors.data(),
+            boundary_noslip_fluid_indices.data()};
   }
 
   std::vector<Real> positions;
@@ -291,6 +306,10 @@ public:
   std::vector<Real> boundary_positions;
   std::vector<Real> boundary_volumes;
   std::vector<Real> boundary_velocities;
+  std::vector<Real> boundary_noslip_velocities;
+  std::vector<std::int64_t> boundary_noslip_rows;
+  std::vector<std::int64_t> boundary_noslip_cursors;
+  std::vector<std::int32_t> boundary_noslip_fluid_indices;
 };
 
 DFSPHTransitionContextView contextView(const DFSPHTransitionContext &context) {
@@ -482,6 +501,14 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       state->divergence_multipliers);
 
   fluid.velocities = state->divergence_velocities;
+  // Same point in the step as TimeStepDFSPH::step: after the divergence solve
+  // has updated the velocities, before the viscous term reads the wall.
+  computeNoSlipBoundaryVelocitiesReplay(
+      fluid, fluid.boundary_velocities, context->boundary_count,
+      state->boundary_noslip_rows, state->boundary_noslip_cursors,
+      state->boundary_noslip_fluid_indices,
+      state->boundary_noslip_velocities);
+  fluid.boundary_noslip_velocities = state->boundary_noslip_velocities;
   computeNonPressureForcesReplay(
       fluid, simulation_parameters, context->time_step_size,
       state->divergence_velocities, state->vorticity_state,
@@ -599,12 +626,14 @@ public:
         solver_parameters.maximum_divergence_iterations,
         solver_parameters.minimum_divergence_iterations,
         solver_parameters.maximum_divergence_error_percent,
-        solver_parameters.relaxation, solver_parameters.divergence_warmstart};
+        solver_parameters.relaxation, solver_parameters.divergence_warmstart,
+        solver_parameters.free_surface};
     context.pressure_parameters = {
         solver_parameters.maximum_pressure_iterations,
         solver_parameters.minimum_pressure_iterations,
         solver_parameters.maximum_density_error_percent,
-        solver_parameters.relaxation, solver_parameters.pressure_warmstart};
+        solver_parameters.relaxation, solver_parameters.pressure_warmstart,
+        solver_parameters.free_surface};
   }
 
   DFSPHTransitionContext context;

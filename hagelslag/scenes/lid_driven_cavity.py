@@ -21,16 +21,18 @@ import numpy as np
 
 from ..config import DamBreakConfig
 from ..simulation import DFSPH
-from ._rest_state import relax_to_rest_state
+from ._rest_density import calibrate_rest_density
 
 PARTICLES_PER_AXIS = 122
 LID_SPEED = 1.0
-# Sample sheets per wall. One sheet leaves Akinci's V = 1/sum_b W standing in
-# for the entire solid, which over-weights it and leaves the first fluid layer
-# permanently ~7.5% over-dense -- an error no particle arrangement can remove,
-# so the pressure solve never meets its target. A second sheet enters that sum
-# and roughly halves the artefact.
+# Two sheets at the fluid spacing. SPlisHSPlasH surface-samples the container
+# mesh once, at 1.75*particleRadius in 2-D, which is enough for a wall the
+# fluid only ever splashes against. A cavity packs fluid right up to the wall,
+# so the near-wall kernel support has to be filled out to h = 2d or the density
+# estimate is truncated there; measured, one 0.875d sheet costs 36 pressure
+# iterations per step against 11 for two sheets at d.
 WALL_LAYERS = 2
+BOUNDARY_SPACING_FACTOR = 1.0
 
 
 def build_configuration(
@@ -41,7 +43,6 @@ def build_configuration(
     vorticity_kinematic_viscosity: float = 0.05,
     viscosity_method: str = "standard",
     viscosity: float = 1.0e-3,
-    boundary_viscosity: float | None = None,
     kernel_method: str = "cubic",
     boundary_method: str = "akinci2012",
 ) -> DamBreakConfig:
@@ -51,8 +52,9 @@ def build_configuration(
     nu = 1e-3 gives Re = 1000. The step size is CFL-limited by the lid rather
     than by the fluid, which starts at rest: 0.4*d/U.
 
-    ``viscosity`` sets both the fluid and the boundary coefficient, so wall
-    friction tracks the bulk value for approximate no-slip. Explicit
+    ``viscosity`` is the fluid coefficient. An Akinci wall enforces no-slip
+    through the Adami et al. (2012) mirrored wall velocity and couples at that
+    same nu, so there is nothing to tune at the wall. Explicit
     ``standard`` viscosity is also diffusion-limited to dt < 0.125*h^2/nu, so
     a large nu wants the implicit ``weiler2018`` solver instead.
 
@@ -70,10 +72,19 @@ def build_configuration(
         fluid_max=(1.0, 1.0, 0.5 * particle_diameter),
         fluid_counts=(particles_per_axis, particles_per_axis, 1),
         particle_diameter=particle_diameter,
-        # Sampled at the nominal mass; relax_to_rest_state calibrates it
-        # against the assembled scene once the boundary bodies exist, since the
-        # right mass depends on which boundary model is coupling to the fluid.
+        # m = rho0 * d^2, which is exact here rather than a fudge: particles
+        # sit at d, 2d, ... nd owning a d^2 cell each, so the fluid occupies
+        # (1-d)^2 and mass conservation gives m = rho0*(1-d)^2/n^2 = rho0*d^2.
+        #
+        # SPlisHSPlasH uses 0.8*rho0*d^2 (FluidModel::initMasses, "mass is
+        # slightly reduced to prevent pressure at the beginning of the
+        # simulation"). That works for its scenes, which settle under gravity
+        # onto a free surface and compact themselves to rho0. A closed
+        # gravity-free cavity has nothing to compact it, so 0.8 would leave the
+        # interior permanently at 800 kg/m^3 -- and DFSPH's constraint only
+        # resists compression, so it would never correct it.
         fluid_volume_factor=1.0,
+        boundary_sample_distance=BOUNDARY_SPACING_FACTOR * particle_diameter,
         boundary_method=boundary_method,
         sim2d=True,
         density0=1000.0,
@@ -87,12 +98,13 @@ def build_configuration(
         # d = 2*(dim+2), so its coefficient is the kinematic viscosity itself.
         # Re = U*L/nu = 1000 at the default.
         viscosity=viscosity,
-        # SPH under-predicts wall shear: the boundary term integrates a
-        # kernel-weighted stress over a truncated neighbourhood, so a wall
-        # driven at nu_b = nu leaves the fluid slipping. Raising it is the
-        # standard remedy and the only knob that sets wall stress.
-        boundary_viscosity=viscosity if boundary_viscosity is None
-        else boundary_viscosity,
+        # Unused by an Akinci wall: that is the Adami et al. (2012) no-slip
+        # wall, which couples at the fluid nu with no free parameter. A
+        # volume-map wall has no samples to mirror and this coefficient is its
+        # only tangential coupling, so nu is forwarded for that path. It is
+        # not a knob -- there is nothing to tune in a defined benchmark -- so
+        # the scene does not expose it.
+        boundary_viscosity=viscosity,
         vorticity_method=vorticity_method,
         vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,
         # SPlisHSPlasH's 0.01% default is a 3-D figure. Every 2-D scene it
@@ -102,6 +114,12 @@ def build_configuration(
         # 3-D, so the density estimate is far noisier and 0.01% sits under the
         # discretisation's own floor.
         max_density_error_percent=0.1,
+        # A lid-driven cavity is closed and fully submerged: no free surface,
+        # so incompressibility is two-sided and the pressure may go negative.
+        # Under DFSPH's default one-sided clamp the lid sweeps the upstream
+        # (top-left) corner and nothing pulls fluid back in, so that corner
+        # voids out -- measured rho = 722 there within 50 steps.
+        free_surface=False,
         # SPlisHSPlasH's own precomputed table is the 3-D kernel only, so its
         # 2-D scenes must use the analytic CubicKernel2D. This port tabulates
         # the 2-D kernel as well, so "precomputed_cubic" is valid here; it
@@ -119,10 +137,8 @@ def create_simulation(
     vorticity_method: str = "none",
     vorticity_kinematic_viscosity: float = 0.05,
     viscosity_method: str = "standard",
-    boundary_viscosity: float | None = None,
     kernel_method: str = "cubic",
     boundary_method: str = "akinci2012",
-    relax: bool = True,
 ) -> DFSPH:
     def build_boundary_bodies(native, scene):
         def box_surface(closed_faces):
@@ -177,7 +193,6 @@ def create_simulation(
             vorticity_method=vorticity_method,
             vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,
             viscosity_method=viscosity_method,
-            boundary_viscosity=boundary_viscosity,
             kernel_method=kernel_method,
             boundary_method=boundary_method,
         ),
@@ -188,8 +203,10 @@ def create_simulation(
     # free-surface scene does, so the sampling has to be the rest state. This
     # measures the assembled simulation rather than modelling the wall, so it
     # calibrates whichever boundary model the scene built.
-    if relax:
-        relax_to_rest_state(simulation, verbose=True)
+    # The density estimator does not return rho0 on the sampled lattice; left
+    # uncorrected that constant offset eats most of DFSPH's error budget and
+    # doubles the pressure iterations. No particle is moved by this.
+    calibrate_rest_density(simulation, verbose=True)
     return simulation
 
 
@@ -219,9 +236,6 @@ def main() -> None:
     parser.add_argument(
         "--boundary", choices=("akinci2012", "bender2019"), default="akinci2012"
     )
-    parser.add_argument("--boundary-viscosity", type=float, default=None)
-    parser.add_argument("--no-relax", action="store_true",
-                        help="skip the rest-state relaxation at setup")
     arguments = parser.parse_args()
 
     output_directory = Path(arguments.output_dir)
@@ -232,7 +246,6 @@ def main() -> None:
         vorticity_method=arguments.vorticity,
         vorticity_kinematic_viscosity=arguments.vorticity_viscosity,
         viscosity_method=arguments.viscosity_model,
-        boundary_viscosity=arguments.boundary_viscosity,
         kernel_method=arguments.kernel,
         boundary_method=arguments.boundary,
     )
@@ -258,10 +271,8 @@ def main() -> None:
         vorticity_method=arguments.vorticity,
         vorticity_kinematic_viscosity=arguments.vorticity_viscosity,
         viscosity_method=arguments.viscosity_model,
-        boundary_viscosity=arguments.boundary_viscosity,
         kernel_method=arguments.kernel,
         boundary_method=arguments.boundary,
-        relax=not arguments.no_relax,
     ) as simulation:
         print(
             f"particles={len(simulation.positions)} Re=1000 "
@@ -280,6 +291,12 @@ def main() -> None:
             and simulation._time < arguments.end_time
         ):
             remaining_time = arguments.end_time - simulation._time
+            # A trailing step shorter than the CFL floor is not worth taking,
+            # and a zero-length one is destructive: DFSPH divides by dt^2, so
+            # dt = 0 turns the pressure multipliers into infinities and
+            # corrupts the final state. Stop instead of stepping.
+            if remaining_time <= configuration.cfl_min_time_step_size:
+                break
             final_time_step = remaining_time <= simulation.dt
             if final_time_step:
                 simulation.dt = remaining_time

@@ -99,7 +99,20 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
       ay += coeff * vg[1];
       az += coeff * vg[2];
     }
-    if (parameters.boundary_viscosity != Real{0}) {
+    // Wall coupling. When the boundary model supplies mirrored wall
+    // velocities the wall is the Adami, Hu & Adams (2012) no-slip wall: its
+    // samples couple with the *fluid* viscosity, exactly as fluid neighbours
+    // do, and the mirror v_b = 2 v_wall - vtilde_b supplies the wall shear.
+    // That is parameter-free and is what actually holds no-slip.
+    //
+    // A volume map has no samples to mirror, so it keeps SPlisHSPlasH's
+    // behaviour: coupling only through the explicit boundary-viscosity
+    // coefficient, which is zero (free-slip) unless the scene sets it.
+    const bool no_slip_wall = hasParticleSampleBoundary(fluid) &&
+                              fluid.boundary_noslip_velocities != nullptr;
+    const Real wall_viscosity =
+        no_slip_wall ? parameters.viscosity : parameters.boundary_viscosity;
+    if (wall_viscosity != Real{0}) {
       const std::int64_t boundary_count = boundaryNeighborCount(fluid, i);
       for (std::int64_t boundary_index = 0; boundary_index < boundary_count;
            ++boundary_index) {
@@ -113,7 +126,10 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
           boundaryDisplacement(fluid, i, j, displacement);
           SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
                                   fluid.sim2d, fluid.kernel_method);
-          const Real *boundary_velocity = fluid.boundary_velocities + 3 * j;
+          const Real *boundary_velocity =
+              (no_slip_wall ? fluid.boundary_noslip_velocities
+                            : fluid.boundary_velocities) +
+              3 * j;
           const Real velocity_difference[3] = {
               fluid.velocities[3 * i] - boundary_velocity[0],
               fluid.velocities[3 * i + 1] - boundary_velocity[1],
@@ -126,7 +142,7 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
               velocity_difference[1] * displacement[1] +
               velocity_difference[2] * displacement[2];
           const Real coefficient =
-              dimension_factor * parameters.boundary_viscosity *
+              dimension_factor * wall_viscosity *
               (fluid.density0 * fluid.boundary_volumes[j] /
                fluid.densities[i]) *
               projected_velocity / (distance_squared + Real{0.01} * h2);
@@ -221,8 +237,8 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
               (fluid.velocities[3 * i + 0] - bv[0]) * xixk[0] +
               (fluid.velocities[3 * i + 1] - bv[1]) * xixk[1] +
               (fluid.velocities[3 * i + 2] - bv[2]) * xixk[2];
-          const Real coeff = (dimension_factor * parameters.boundary_viscosity *
-                              vol * projected) /
+          const Real coeff =
+              (dimension_factor * wall_viscosity * vol * projected) /
                              (r2 + Real{0.01} * h2);
           const Real sample_accel[3] = {coeff * grad[0], coeff * grad[1],
                                         coeff * grad[2]};

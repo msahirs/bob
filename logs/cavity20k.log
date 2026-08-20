@@ -1,0 +1,66 @@
+# cavity20k: n=141 end_time=100.0 vorticity=liu2021 viscosity=weiler2018
+particles=19881 dt0=0.00281690
+step=  2000 t=   5.625 dt=0.002751 |v|max=1.0456 rho=[987.7,1012.7] compress=0.0997% signed=0.1009% p_iter=  7 (30s)
+          err: mean=0.1009% p99.9=0.635% max=1.271%  wall flux: lid=-0.0078 floor=-0.0001 left=+0.0014 right=+0.0000
+          ghia: rms=0.1937 (u=0.1608 v=0.2218) u_min=-0.1604 v_min=-0.2823 v_max=+0.1499
+step=  4000 t=  11.251 dt=0.002817 |v|max=1.0168 rho=[990.0,1017.1] compress=0.1007% signed=0.1015% p_iter= 10 (62s)
+          err: mean=0.1015% p99.9=0.692% max=1.709%  wall flux: lid=+0.0003 floor=+0.0000 left=-0.0010 right=+0.0036
+          ghia: rms=0.1253 (u=0.1123 v=0.1372) u_min=-0.2742 v_min=-0.4098 v_max=+0.2438
+step=  6000 t=  16.875 dt=0.002817 |v|max=1.0188 rho=[973.1,1038.9] compress=0.1007% signed=0.1015% p_iter= 13 (104s)
+          err: mean=0.1015% p99.9=0.614% max=3.890%  wall flux: lid=+0.0015 floor=-0.0000 left=+0.0020 right=+0.0027
+          ghia: rms=0.0715 (u=0.0642 v=0.0782) u_min=-0.3088 v_min=-0.4419 v_max=+0.2827
+step=  8000 t=  22.499 dt=0.002817 |v|max=0.9984 rho=[989.1,1025.7] compress=0.1005% signed=0.1012% p_iter=  8 (136s)
+          err: mean=0.1012% p99.9=0.780% max=2.569%  wall flux: lid=-0.0064 floor=-0.0001 left=-0.0029 right=+0.0062
+          ghia: rms=0.0487 (u=0.0445 v=0.0525) u_min=-0.3273 v_min=-0.4518 v_max=+0.3020
+step= 10000 t=  28.124 dt=0.002817 |v|max=0.9991 rho=[994.6,1019.6] compress=0.1006% signed=0.1013% p_iter=  5 (55677s)
+          err: mean=0.1013% p99.9=0.579% max=1.955%  wall flux: lid=+0.0128 floor=-0.0002 left=-0.0006 right=-0.0042
+          ghia: rms=0.0411 (u=0.0360 v=0.0456) u_min=-0.3290 v_min=-0.4492 v_max=+0.3208
+step= 12000 t=  33.748 dt=0.002817 |v|max=0.9959 rho=[988.1,1012.0] compress=0.1004% signed=0.1011% p_iter=  9 (55704s)
+          err: mean=0.1011% p99.9=0.754% max=1.200%  wall flux: lid=-0.0028 floor=+0.0001 left=+0.0002 right=+0.0004
+          ghia: rms=0.0385 (u=0.0343 v=0.0422) u_min=-0.3332 v_min=-0.4670 v_max=+0.3149
+step= 14000 t=  39.373 dt=0.002817 |v|max=0.9875 rho=[990.3,1014.3] compress=0.1004% signed=0.1013% p_iter= 10 (55768s)
+          err: mean=0.1013% p99.9=0.761% max=1.434%  wall flux: lid=-0.0059 floor=+0.0000 left=-0.0009 right=-0.0014
+          ghia: rms=0.0373 (u=0.0300 v=0.0434) u_min=-0.3323 v_min=-0.4592 v_max=+0.3161
+step= 16000 t=  44.998 dt=0.002817 |v|max=0.9953 rho=[993.4,1013.8] compress=0.1004% signed=0.1011% p_iter=  7 (55807s)
+          err: mean=0.1011% p99.9=0.592% max=1.380%  wall flux: lid=+0.0143 floor=-0.0003 left=-0.0007 right=+0.0088
+          ghia: rms=0.0353 (u=0.0305 v=0.0395) u_min=-0.3279 v_min=-0.4680 v_max=+0.3176
+step= 18000 t=  50.623 dt=0.002817 |v|max=1.0011 rho=[983.7,1016.2] compress=0.1002% signed=0.1012% p_iter= 11 (55836s)
+          err: mean=0.1012% p99.9=0.646% max=1.631%  wall flux: lid=+0.0069 floor=+0.0002 left=-0.0005 right=+0.0002
+          ghia: rms=0.0368 (u=0.0310 v=0.0418) u_min=-0.3303 v_min=-0.4694 v_max=+0.3125
+step= 20000 t=  56.247 dt=0.002817 |v|max=0.9998 rho=[989.0,1039.2] compress=0.1004% signed=0.1013% p_iter=  9 (55862s)
+          err: mean=0.1013% p99.9=0.797% max=3.917%  wall flux: lid=+0.0010 floor=-0.0004 left=-0.0011 right=-0.0013
+          ghia: rms=0.0357 (u=0.0310 v=0.0398) u_min=-0.3298 v_min=-0.4571 v_max=+0.3149
+step= 22000 t=  61.872 dt=0.002817 |v|max=0.9905 rho=[988.5,1013.9] compress=0.1002% signed=0.1009% p_iter=  6 (55886s)
+          err: mean=0.1009% p99.9=0.830% max=1.393%  wall flux: lid=-0.0007 floor=-0.0002 left=-0.0002 right=-0.0016
+          ghia: rms=0.0368 (u=0.0337 v=0.0398) u_min=-0.3278 v_min=-0.4541 v_max=+0.3221
+step= 24000 t=  67.496 dt=0.002817 |v|max=0.9963 rho=[985.9,1013.4] compress=0.1008% signed=0.1015% p_iter= 10 (55911s)
+          err: mean=0.1015% p99.9=0.589% max=1.405%  wall flux: lid=-0.0086 floor=+0.0003 left=-0.0012 right=+0.0000
+          ghia: rms=0.0378 (u=0.0312 v=0.0435) u_min=-0.3299 v_min=-0.4590 v_max=+0.3245
+step= 26000 t=  73.122 dt=0.002817 |v|max=0.9976 rho=[990.6,1021.3] compress=0.1003% signed=0.1011% p_iter=  6 (55936s)
+          err: mean=0.1011% p99.9=0.715% max=2.131%  wall flux: lid=+0.0007 floor=+0.0002 left=-0.0010 right=+0.0016
+          ghia: rms=0.0382 (u=0.0346 v=0.0414) u_min=-0.3285 v_min=-0.4722 v_max=+0.3160
+step= 28000 t=  78.745 dt=0.002817 |v|max=0.9893 rho=[988.1,1015.8] compress=0.1004% signed=0.1013% p_iter=  8 (55962s)
+          err: mean=0.1013% p99.9=0.667% max=1.577%  wall flux: lid=+0.0033 floor=+0.0001 left=-0.0009 right=-0.0001
+          ghia: rms=0.0367 (u=0.0340 v=0.0392) u_min=-0.3230 v_min=-0.4747 v_max=+0.3186
+step= 30000 t=  84.369 dt=0.002817 |v|max=1.0051 rho=[985.3,1014.8] compress=0.1001% signed=0.1010% p_iter=  8 (55990s)
+          err: mean=0.1010% p99.9=0.843% max=1.484%  wall flux: lid=-0.0031 floor=+0.0001 left=-0.0013 right=+0.0032
+          ghia: rms=0.0371 (u=0.0271 v=0.0449) u_min=-0.3305 v_min=-0.4637 v_max=+0.3160
+step= 32000 t=  89.993 dt=0.002817 |v|max=0.9990 rho=[992.6,1015.8] compress=0.1006% signed=0.1014% p_iter=  5 (56018s)
+          err: mean=0.1014% p99.9=0.822% max=1.575%  wall flux: lid=-0.0011 floor=-0.0002 left=+0.0013 right=-0.0017
+          ghia: rms=0.0367 (u=0.0322 v=0.0408) u_min=-0.3326 v_min=-0.4618 v_max=+0.3142
+step= 34000 t=  95.616 dt=0.002729 |v|max=1.0577 rho=[994.9,1020.3] compress=0.1003% signed=0.1009% p_iter=  7 (56062s)
+          err: mean=0.1009% p99.9=0.685% max=2.031%  wall flux: lid=-0.0006 floor=-0.0000 left=-0.0000 right=+0.0039
+          ghia: rms=0.0366 (u=0.0316 v=0.0410) u_min=-0.3245 v_min=-0.4582 v_max=+0.3178
+[cavity20k] p_iter mean=8.16 median=8 max=71  d_iter mean=1.00
+[cavity20k] rho 0-1d     n=  427 mean= 1001.29 min=  994.12 max= 1011.16 max|err|=1.12%
+[cavity20k] rho 1-2d     n=  371 mean= 1001.12 min=  994.65 max= 1021.14 max|err|=2.11%
+[cavity20k] rho interior n=19083 mean= 1000.99 min=  995.55 max= 1009.64 max|err|=0.96%
+[cavity20k] lowest rho at (0.202,0.994)=994 (0.173,0.989)=995 (0.294,0.986)=996 (0.921,0.994)=996 (0.133,0.985)=996
+[cavity20k] highest rho at (0.989,0.994)=1011 (0.048,0.991)=1012 (0.993,0.969)=1014 (0.982,0.989)=1015 (0.986,0.979)=1021
+[cavity20k] rho all mean=1001.000 max|err|=2.11% rms|err|=0.112%
+[cavity20k] u near lid (fluid-only probe at y=1, centred ~1.3d in) mean=0.9112
+[cavity20k] floor slip |u(y=0)|  mean=0.0041 max=0.0088
+[cavity20k] left wall |v(x=0)|   mean=0.0094 max=0.0182
+[cavity20k] Ghia RMS u=0.0343 v=0.0403 all=0.0374
+[cavity20k] u_min=-0.3336 at y=0.170 (Ghia -0.3829 at 0.172)
+[cavity20k] v_min=-0.4506 v_max=0.3134 (Ghia -0.5150 / 0.3710)

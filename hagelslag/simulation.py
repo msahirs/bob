@@ -4,6 +4,7 @@ from dataclasses import replace
 from importlib import import_module
 from time import perf_counter
 
+from . import _openmp_defaults
 from .config import (
     BooleanFluidGeometry,
     BoxFluidGeometry,
@@ -30,6 +31,9 @@ def _matrix_entries(matrix) -> tuple[float, ...]:
 
 
 def _load_native_solver(precision: str):
+    # Must run before the extension module is imported: the OpenMP runtime
+    # reads its environment once, when it first initialises.
+    _openmp_defaults.apply()
     return import_module(f".sim._native_{precision}", package=__package__)
 
 
@@ -139,6 +143,11 @@ class DFSPH:
         instance.last_step_report = None
         instance.last_step_stats = {}
         instance._time = 0.0
+        # __new__ bypasses __init__, so every field __init__ establishes has to
+        # be set here too. step_index subtracts this, so leaving it unset makes
+        # the property raise for any scene built this way that skips the
+        # rest-state relaxation (which is what otherwise assigns it).
+        instance._step_offset = 0
         instance._closed = False
         return instance
 
@@ -300,6 +309,7 @@ class DFSPH:
         parameters.relaxation = self.config.jacobi_omega
         parameters.pressure_warmstart = self.config.enable_pressure_warmstart
         parameters.divergence_warmstart = self.config.enable_divergence_warmstart
+        parameters.free_surface = self.config.free_surface
         return parameters
 
     @property

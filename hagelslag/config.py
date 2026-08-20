@@ -160,6 +160,16 @@ class DamBreakConfig:
     jacobi_omega: float = 0.5
     enable_pressure_warmstart: bool = True
     enable_divergence_warmstart: bool = True
+    # Whether the fluid has a free surface. With one, incompressibility is a
+    # unilateral condition -- the fluid resists compression but nothing holds
+    # it in tension -- so DFSPH clamps the pressure to p >= 0 and counts only
+    # compression as error, which is what SPlisHSPlasH does and what every
+    # scene it ships needs. A closed, fully submerged domain has no free
+    # surface: the constraint is two-sided, the pressure is fixed only up to a
+    # constant, and clamping it forbids solutions that genuinely need tension
+    # (a lid-driven cavity's upstream top corner, for one, which otherwise
+    # voids out).
+    free_surface: bool = True
     cfl_factor: float = 0.5
     cfl_min_time_step_size: float = 0.0001
     cfl_max_time_step_size: float = 0.005
