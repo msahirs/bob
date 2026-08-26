@@ -33,6 +33,7 @@ def main() -> None:
     ap.add_argument("--particles-per-axis", type=int, default=447)
     ap.add_argument("--end-time", type=float, default=150.0)
     ap.add_argument("--vorticity", default="liu2021")
+    ap.add_argument("--boundary", default="akinci2012")
     ap.add_argument("--viscosity-model", default="weiler2018")
     ap.add_argument("--log-every", type=int, default=500)
     ap.add_argument("--save-every", type=int, default=10000)
@@ -91,6 +92,7 @@ def main() -> None:
         particles_per_axis=args.particles_per_axis,
         vorticity_method=args.vorticity,
         viscosity_method=args.viscosity_model,
+        boundary_method=args.boundary,
     ) as simulation:
         say(f"particles={len(simulation.positions)} dt0={simulation.dt:.8f}")
         start = time.time()

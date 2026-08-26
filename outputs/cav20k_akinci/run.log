@@ -1,0 +1,12 @@
+# cavity Re=1000  n=141 (19881 particles)  T=100.0  d=0.007042  h=2d=0.014085  vorticity=none  viscosity=weiler2018
+# lid stations y=[0.9766 0.9688 0.9609 0.9531]  Ghia u=[0.6593 0.5749 0.5112 0.466 ]  (depth below lid in d: [3.3 4.4 5.6 6.7])
+particles=19881 dt0=0.00281690
+t=  14.062 step=   5000 dt=0.002817 p_iter=  6.4(max 100) |v|max=0.9747 rho: comp=0.0993% mean|e|=0.1006% p99.9=0.748% max=1.72% | u@lid err=[-0.035 -0.050 -0.075 -0.099] | 11min eta 69min
+t=  28.123 step=  10000 dt=0.002817 p_iter=  5.9(max  13) |v|max=1.0070 rho: comp=0.0998% mean|e|=0.1010% p99.9=0.889% max=2.23% | u@lid err=[-0.023 -0.027 -0.038 -0.054] | 17min eta 43min
+t=  42.180 step=  15000 dt=0.002817 p_iter=  5.7(max  11) |v|max=0.9906 rho: comp=0.0995% mean|e|=0.1010% p99.9=1.018% max=3.13% | u@lid err=[-0.013 -0.019 -0.040 -0.049] | 21min eta 29min
+t=  56.242 step=  20000 dt=0.002817 p_iter=  5.6(max  13) |v|max=0.9975 rho: comp=0.0998% mean|e|=0.1009% p99.9=0.835% max=2.89% | u@lid err=[-0.008 -0.018 -0.036 -0.048] | 29min eta 22min
+t=  70.306 step=  25000 dt=0.002817 p_iter=  5.7(max  12) |v|max=0.9946 rho: comp=0.0991% mean|e|=0.1008% p99.9=0.906% max=4.63% | u@lid err=[-0.015 -0.027 -0.033 -0.049] | 33min eta 14min
+t=  84.366 step=  30000 dt=0.002799 p_iter=  5.6(max  12) |v|max=1.0510 rho: comp=0.1003% mean|e|=0.1012% p99.9=0.768% max=1.96% | u@lid err=[-0.018 -0.021 -0.039 -0.049] | 36min eta 7min
+t=  98.426 step=  35000 dt=0.002817 p_iter=  5.6(max  12) |v|max=0.9847 rho: comp=0.0991% mean|e|=0.1006% p99.9=0.761% max=4.18% | u@lid err=[-0.015 -0.024 -0.033 -0.045] | 42min eta 1min
+    GHIA t=  98.426 rms=0.0340 (u=0.0339 v=0.0342) u_min=-0.3467@y=0.185 v_min=-0.4808 v_max=+0.3322 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+DONE steps=35560 p_iter mean=5.77 median=6 max=100  wall=42.8min
