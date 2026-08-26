@@ -23,6 +23,16 @@ deviation, where this is a tenth of a percent.
 This needs only the density estimator, so it introduces no motion: particles
 are never advanced, and the solver starts from exactly the lattice the scene
 sampled. It converges in two rounds and costs a handful of neighbour searches.
+
+Assumes a fully submerged reference state, which is what its only caller (the
+lid-driven cavity) has. On a scene with a free surface the mean would be
+dragged down by particles whose kernel support is truncated, and the mass
+would be inflated to compensate. Restricting the mean to particles with full
+support looks like the fix but is not: the neighbour count DFSPH exposes omits
+boundary neighbours for a volume map by design, so that test silently drops
+every near-wall particle there and calibrates against a biased population --
+measured, it takes the cavity from 3.1 pressure iterations to 14.2. A
+free-surface variant needs a support test that is representation-agnostic.
 """
 
 from __future__ import annotations

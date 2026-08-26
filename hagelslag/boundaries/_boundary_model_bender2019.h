@@ -117,6 +117,10 @@ private:
   std::vector<Real> boundary_positions_;
   std::vector<Real> boundary_volumes_;
   std::vector<Real> boundary_velocities_;
+  // Distance from each fluid particle to the body's surface. The contact
+  // point is pushed deeper than this for pressure stability; the viscous
+  // tangential samples belong on the surface (Bender et al. 2020 Fig. 5).
+  std::vector<Real> boundary_surface_distances_;
   std::vector<Real> updated_fluid_positions_;
   std::vector<Real> updated_fluid_velocities_;
 };

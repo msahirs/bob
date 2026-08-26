@@ -35,6 +35,16 @@ struct FluidModelView {
   // Null when the boundary model does not provide them, in which case a
   // viscous term falls back to boundary_velocities.
   const Real *boundary_noslip_velocities = nullptr;
+  // Whether the boundary model enforces no-slip in the viscous stencil.
+  // A particle-sample wall does it through boundary_noslip_velocities above;
+  // a volume map has no fixed sample set to mirror onto, so its viscous
+  // branch mirrors each contact against the fluid particle that generated it.
+  bool boundary_no_slip = false;
+  // Distance from each fluid particle to the boundary surface, for a
+  // volume map. boundary_positions holds the contact point, which sits
+  // deeper than the surface on purpose; the viscous samples need the
+  // surface itself. Null for a particle-sample boundary.
+  const Real *boundary_surface_distance = nullptr;
   const Real *boundary_volumes = nullptr;
   int64_t capacity = 0;
   int64_t active_count = 0;

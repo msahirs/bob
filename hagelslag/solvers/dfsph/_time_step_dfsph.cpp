@@ -75,14 +75,22 @@ void computePressureAccelerationForParticle(
       std::int64_t body;
       if (!boundaryNeighbor(fluid, particle, boundary_index, slot, body))
         continue;
-      Real dx[3], grad[3];
-      boundaryDisplacement(fluid, particle, slot, dx);
-      SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d,
-                              fluid.kernel_method);
-      const Real coeff = -pressure[particle] * fluid.boundary_volumes[slot];
-      const Real abx = coeff * grad[0];
-      const Real aby = coeff * grad[1];
-      const Real abz = coeff * grad[2];
+      Real grad_storage[3];
+      const Real *volume_gradient =
+          boundaryVolumeGradient(fluid, particle, boundary_index, slot);
+      if (volume_gradient == nullptr) {
+        Real dx[3];
+        boundaryDisplacement(fluid, particle, slot, dx);
+        SimulationKernel::gradW(dx, fluid.support_radius, grad_storage,
+                                fluid.sim2d, fluid.kernel_method);
+        for (int c = 0; c < 3; ++c)
+          grad_storage[c] *= fluid.boundary_volumes[slot];
+        volume_gradient = grad_storage;
+      }
+      const Real coeff = -pressure[particle];
+      const Real abx = coeff * volume_gradient[0];
+      const Real aby = coeff * volume_gradient[1];
+      const Real abz = coeff * volume_gradient[2];
       ax += abx;
       ay += aby;
       az += abz;
@@ -263,15 +271,18 @@ Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
       std::int64_t body;
       if (!boundaryNeighbor(fluid, i, boundary_index, j, body))
         continue;
-      Real dx[3], grad[3];
-      boundaryDisplacement(fluid, i, j, dx);
-      SimulationKernel::gradW(dx, fluid.support_radius, grad, fluid.sim2d,
-                              fluid.kernel_method);
-      const Real vg[3] = {
-          fluid.boundary_volumes[j] * grad[0],
-          fluid.boundary_volumes[j] * grad[1],
-          fluid.boundary_volumes[j] * grad[2],
-      };
+      Real grad_storage[3];
+      const Real *cached = boundaryVolumeGradient(fluid, i, boundary_index, j);
+      if (cached == nullptr) {
+        Real dx[3];
+        boundaryDisplacement(fluid, i, j, dx);
+        SimulationKernel::gradW(dx, fluid.support_radius, grad_storage,
+                                fluid.sim2d, fluid.kernel_method);
+        for (int c = 0; c < 3; ++c)
+          grad_storage[c] *= fluid.boundary_volumes[j];
+        cached = grad_storage;
+      }
+      const Real vg[3] = {cached[0], cached[1], cached[2]};
       value += accel[3 * i + 0] * vg[0] + accel[3 * i + 1] * vg[1] +
                accel[3 * i + 2] * vg[2];
     }

@@ -424,6 +424,17 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
                          dfsphTimeStep(simulation).simulationData().factors();
                      return arrayView(simulation, values.data(), values.size());
                    })
+      // Neighbour count per fluid particle. DFSPH uses it to spot free-surface
+      // particles, whose truncated kernel support makes their density estimate
+      // meaningless; anything calibrating against that estimate has to make
+      // the same distinction.
+      .def_prop_ro("neighbor_counts",
+                   [](Simulation &simulation) {
+                     auto &values = dfsphTimeStep(simulation)
+                                        .simulationData()
+                                        .neighborCounts();
+                     return arrayView(simulation, values.data(), values.size());
+                   })
       .def_prop_ro(
           "diagnostics",
           [](Simulation &simulation) {

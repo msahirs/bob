@@ -65,7 +65,8 @@ template <KernelMethod Method, bool Simulation2D> struct SelectedKernel {
 template <KernelMethod Method, bool Simulation2D, typename ParticleLoop>
 void computeDensitiesAndNeighborhoodDataWith(
     const FluidModelView &fluid, Real *densities, Real *neighbor_counts,
-    Real *fluid_volume_gradient, const ParticleLoop &for_particles) {
+    Real *fluid_volume_gradient, Real *boundary_volume_gradient,
+    const ParticleLoop &for_particles) {
   const int64_t n = fluid.active_count;
   const Real w0 =
       SelectedKernel<Method, Simulation2D>::W(Real{0.0}, fluid.support_radius);
@@ -116,14 +117,25 @@ void computeDensitiesAndNeighborhoodDataWith(
         std::int64_t body = 0;
         if (!boundaryNeighbor(fluid, i, ordinal, j, body))
           continue;
-        Real dx[3];
+        Real dx[3], grad[3];
         boundaryDisplacement(fluid, i, j, dx);
-        const Real weighted_kernel =
-            fluid.boundary_volumes[j] *
-            SelectedKernel<Method, Simulation2D>::W(
-                std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]),
-                fluid.support_radius);
-        rho_sum += weighted_kernel;
+        const Real kernel_value =
+            SelectedKernel<Method, Simulation2D>::WAndGrad(
+                dx, fluid.support_radius, grad);
+        rho_sum += fluid.boundary_volumes[j] * kernel_value;
+        // Cache V_b * grad W for the solver iterations, exactly as the fluid
+        // loop above does. The slot index is the contact's own, so this works
+        // for a neighbour list and a volume map alike.
+        if (boundary_volume_gradient != nullptr) {
+          const std::int64_t slot =
+              hasVolumeMapBoundary(fluid)
+                  ? j
+                  : fluid.neighborhood.boundary_neighbor_offsets[i] + ordinal;
+          Real *out = boundary_volume_gradient + 3 * slot;
+          out[0] = fluid.boundary_volumes[j] * grad[0];
+          out[1] = fluid.boundary_volumes[j] * grad[1];
+          out[2] = fluid.boundary_volumes[j] * grad[2];
+        }
         if (boundaryNeighborsCountForDeficiency(fluid))
           count += Real{1.0};
       }
@@ -143,27 +155,28 @@ void computeDensitiesAndNeighborhoodDataWith(
 template <typename ParticleLoop>
 void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
                            Real *neighbor_counts, Real *fluid_volume_gradient,
+                           Real *boundary_volume_gradient,
                            const ParticleLoop &particle_loop) {
   if (fluid.sim2d) {
     if (fluid.kernel_method == KernelMethod::PrecomputedCubic) {
       computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
                                               true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
-          particle_loop);
+          boundary_volume_gradient, particle_loop);
     } else {
       computeDensitiesAndNeighborhoodDataWith<KernelMethod::Cubic, true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
-          particle_loop);
+          boundary_volume_gradient, particle_loop);
     }
   } else if (fluid.kernel_method == KernelMethod::PrecomputedCubic) {
     computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
                                             false>(
         fluid, densities, neighbor_counts, fluid_volume_gradient,
-        particle_loop);
+        boundary_volume_gradient, particle_loop);
   } else {
     computeDensitiesAndNeighborhoodDataWith<KernelMethod::Cubic, false>(
         fluid, densities, neighbor_counts, fluid_volume_gradient,
-        particle_loop);
+        boundary_volume_gradient, particle_loop);
   }
 }
 
@@ -171,17 +184,21 @@ void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
 
 void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
                                          Real *densities, Real *neighbor_counts,
-                                         Real *fluid_volume_gradient) {
+                                         Real *fluid_volume_gradient,
+                                         Real *boundary_volume_gradient) {
   dispatchDensityKernel(fluid, densities, neighbor_counts,
-                        fluid_volume_gradient, ParallelParticleLoop{});
+                        fluid_volume_gradient, boundary_volume_gradient,
+                        ParallelParticleLoop{});
 }
 
 void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *densities,
                                                Real *neighbor_counts,
-                                               Real *fluid_volume_gradient) {
+                                               Real *fluid_volume_gradient,
+                                               Real *boundary_volume_gradient) {
   dispatchDensityKernel(fluid, densities, neighbor_counts,
-                        fluid_volume_gradient, DifferentiableParticleLoop{});
+                        fluid_volume_gradient, boundary_volume_gradient,
+                        DifferentiableParticleLoop{});
 }
 
 namespace {

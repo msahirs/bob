@@ -66,12 +66,14 @@ void computeBenderBoundaryStateBatched(
     int64_t capacity, int64_t active_count,
     const BenderBoundaryBatchView &batch, Real *positions_out,
     Real *velocities_out, Real *boundary_positions, Real *boundary_volumes,
-    Real *boundary_velocities, Real *diagnostics);
+    Real *boundary_velocities, Real *boundary_surface_distances,
+    Real *diagnostics);
 
 void computeBenderBoundaryStateBatchedReplay(
     Real *positions, Real *velocities, const bool *active, int64_t capacity,
     int64_t active_count, const BenderBoundaryBatchView &batch,
     Real *boundary_positions, Real *boundary_volumes,
-    Real *boundary_velocities, Real *diagnostics);
+    Real *boundary_velocities, Real *boundary_surface_distances,
+    Real *diagnostics);
 
 } // namespace hagelslag

@@ -75,6 +75,23 @@ inline bool boundaryNeighbor(const FluidModelView &fluid, int64_t particle,
   return hasValidBoundaryVolume(fluid, slot);
 }
 
+// V_b * grad W for one boundary contact, cached by the density pass. `ordinal`
+// is the contact's position in particle i's list. Returns null when the cache
+// is absent (the differentiable replay before it is filled), so callers fall
+// back to evaluating the kernel.
+inline const Real *boundaryVolumeGradient(const FluidModelView &fluid,
+                                          int64_t i, int64_t ordinal,
+                                          int64_t slot) {
+  const Real *cache = fluid.neighborhood.boundary_volume_gradient;
+  if (cache == nullptr)
+    return nullptr;
+  const int64_t index =
+      hasVolumeMapBoundary(fluid)
+          ? slot
+          : fluid.neighborhood.boundary_neighbor_offsets[i] + ordinal;
+  return cache + 3 * index;
+}
+
 // Invokes fn(slot, body) for every active boundary contact of fluid particle i.
 // Aligned boundaries store one contact per (body, particle); iterate all
 // bodies. Static boundaries use the neighbor search over boundary particles

@@ -73,6 +73,8 @@ BoundaryModelBender2019::BoundaryModelBender2019(
       boundary_positions_(3 * bodies.size() * fluid_particle_count, Real{0}),
       boundary_volumes_(bodies.size() * fluid_particle_count, Real{0}),
       boundary_velocities_(3 * bodies.size() * fluid_particle_count, Real{0}),
+      boundary_surface_distances_(bodies.size() * fluid_particle_count,
+                                  Real{0}),
       updated_fluid_positions_(3 * fluid_particle_count, Real{0}),
       updated_fluid_velocities_(3 * fluid_particle_count, Real{0}) {
   for (std::size_t body = 0; body < bodies.size(); ++body) {
@@ -190,7 +192,8 @@ void BoundaryModelBender2019::update(FluidModel &fluid_model,
       fluid_particle_count_, fluid_model.activeParticleCount(),
       boundaryBatchView(), updated_fluid_positions_.data(),
       updated_fluid_velocities_.data(), boundary_positions_.data(),
-      boundary_volumes_.data(), boundary_velocities_.data(), diagnostics);
+      boundary_volumes_.data(), boundary_velocities_.data(),
+      boundary_surface_distances_.data(), diagnostics);
   copyVectorField(updated_fluid_positions_.data(), fluid_model.positions(),
                   fluid_particle_count_);
   copyVectorField(updated_fluid_velocities_.data(), fluid_model.velocities(),
@@ -200,6 +203,12 @@ void BoundaryModelBender2019::update(FluidModel &fluid_model,
 void BoundaryModelBender2019::addToFluidModelView(FluidModelView &view) {
   view.boundary_positions = boundary_positions_.data();
   view.boundary_velocities = boundary_velocities_.data();
+  view.boundary_surface_distance = boundary_surface_distances_.data();
+  // A volume map has no persistent sample set, so its no-slip wall is
+  // built per contact in the viscous term: the four tangential surface
+  // points of Bender et al. 2020 Sec. 4.4, each carrying the Adami et al.
+  // (2012) mirrored velocity rather than Eq. 17's raw body velocity.
+  view.boundary_no_slip = true;
   view.boundary_volumes = boundary_volumes_.data();
   view.boundary_count = fluid_particle_count_;
   view.boundary_body_count = body_count_;

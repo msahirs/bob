@@ -184,7 +184,7 @@ void testStandardViscosityFluidTerm(bool simulation_2d) {
   fluid.support_radius = support_radius;
   fluid.sim2d = simulation_2d;
   fluid.neighborhood = {offsets,          indices, gradients,
-                        boundary_offsets, nullptr, 2};
+                        boundary_offsets, nullptr, nullptr, 2};
   hagelslag::SimulationParameters parameters;
   parameters.viscosity = Real{0.01};
   parameters.boundary_viscosity = Real{0};
@@ -238,7 +238,7 @@ void testStandardViscosityAkinciBoundaryTerm() {
   fluid.density0 = Real{1000};
   fluid.support_radius = support_radius;
   fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
-                        boundary_offsets, boundary_indices, 1};
+                        boundary_offsets, boundary_indices, nullptr, 1};
   hagelslag::SimulationParameters parameters;
   parameters.viscosity = Real{0};
   parameters.boundary_viscosity = Real{0.02};
@@ -304,7 +304,7 @@ void testAdamiNoSlipWallVelocities() {
   fluid.support_radius = support_radius;
   fluid.kernel_method = hagelslag::KernelMethod::Cubic;
   fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
-                        boundary_offsets, boundary_indices, 2};
+                        boundary_offsets, boundary_indices, nullptr, 2};
 
   hagelslag::BoundaryNoSlipVelocities no_slip;
   no_slip.update(fluid, wall_velocities, 2);
@@ -323,6 +323,8 @@ void testAdamiNoSlipWallVelocities() {
   // And the viscous term must consume the mirror, at the fluid viscosity
   // rather than the boundary coefficient, once it is available.
   fluid.boundary_noslip_velocities = mirrored;
+  // Set by the boundary model in a real scene; this view is built by hand.
+  fluid.boundary_no_slip = true;
   hagelslag::SimulationParameters parameters;
   parameters.viscosity = Real{0.02};
   parameters.boundary_viscosity = Real{0};
@@ -377,9 +379,11 @@ std::array<Real, 4> queryBoxBoundary(bool solid_inside, Real x) {
   Real boundary_volume[1] = {};
   Real boundary_velocity[3] = {};
   Real diagnostics[32] = {};
+  Real boundary_surface_distance[1] = {};
   hagelslag::computeBenderBoundaryStateBatchedReplay(
       position, velocity, active, 1, 1, batch, boundary_position,
-      boundary_volume, boundary_velocity, diagnostics);
+      boundary_volume, boundary_velocity, boundary_surface_distance,
+      diagnostics);
   return {boundary_position[0], boundary_position[1], boundary_position[2],
           boundary_volume[0]};
 }
@@ -516,6 +520,7 @@ void testBenderContactsDoNotSatisfyDFSPHDeficiencyCount() {
   Real density[1] = {};
   Real neighbor_count[1] = {};
   Real gradient_storage[3] = {};
+  Real boundary_gradient_storage[3] = {};
   hagelslag::FluidModelView fluid{};
   fluid.positions = position;
   fluid.volumes = volume;
@@ -531,14 +536,16 @@ void testBenderContactsDoNotSatisfyDFSPHDeficiencyCount() {
 
   fluid.boundary_representation = hagelslag::BoundaryRepresentation::VolumeMap;
   hagelslag::computeDensitiesAndNeighborhoodDataReplay(
-      fluid, density, neighbor_count, gradient_storage);
+      fluid, density, neighbor_count, gradient_storage,
+      boundary_gradient_storage);
   requireNear(neighbor_count[0], Real{0}, Real{0},
               "Bender volume contacts are not point-set neighbors");
 
   fluid.boundary_representation =
       hagelslag::BoundaryRepresentation::ParticleSamples;
   hagelslag::computeDensitiesAndNeighborhoodDataReplay(
-      fluid, density, neighbor_count, gradient_storage);
+      fluid, density, neighbor_count, gradient_storage,
+      boundary_gradient_storage);
   requireNear(neighbor_count[0], Real{1}, Real{0},
               "Akinci samples must count as point-set neighbors");
 }
@@ -612,7 +619,7 @@ void testVorticityRefinementLiu2021() {
   fluid.support_radius = Real{0.3};
   fluid.sim2d = true;
   fluid.neighborhood = {offsets, indices, volume_gradients,
-                        nullptr, nullptr, particle_count};
+                        nullptr, nullptr, nullptr, particle_count};
   hagelslag::VorticityParameters parameters;
   parameters.method = hagelslag::VorticityMethod::Liu2021;
   hagelslag::VorticityState parallel_state(parameters.method, particle_count);
@@ -697,7 +704,7 @@ void testVorticityRefinementLiu2021TwoDimensionalScaling() {
     fluid.support_radius = Real{0.3} * scale;
     fluid.sim2d = true;
     fluid.neighborhood = {offsets, indices, volume_gradients,
-                          nullptr, nullptr, particle_count};
+                          nullptr, nullptr, nullptr, particle_count};
     hagelslag::VorticityParameters parameters;
     parameters.method = hagelslag::VorticityMethod::Liu2021;
     hagelslag::VorticityState state(parameters.method, particle_count);

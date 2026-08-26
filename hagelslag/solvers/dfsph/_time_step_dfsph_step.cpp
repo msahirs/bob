@@ -79,6 +79,10 @@ void TimeStepDFSPH::step() {
                         time_step_size, simulation_parameters,
                         &next_time_step_size, diagnostics.data());
   diagnostics[16] = static_cast<Real>(omp_get_wtime() - cfl_start);
+  // Distance the fastest particle can have covered since the last sort. Once
+  // it reaches a support radius the spatial ordering no longer matches the
+  // geometry and the neighbour gathers start missing cache.
+  motion_since_sort_ += diagnostics[7] * time_step_size;
   boundary_model.accumulateFluidReaction();
 
 #pragma omp parallel for schedule(static)
@@ -157,10 +161,14 @@ bool TimeStepDFSPH::sortParticles() {
     vector_fields[vector_field_count++] = vorticity_history;
   if (Real *viscosity_history = simulation_.viscosityState().historyValues())
     vector_fields[vector_field_count++] = viscosity_history;
-  return neighborhood_search.sort(
+  const bool sorted = neighborhood_search.sort(
       model.activeParticleCount(), simulation_.stepIndex(),
-      simulation_.parameters().sort_interval, model.positions(), scalar_fields,
+      simulation_.parameters().sort_interval, motion_since_sort_,
+      simulation_.parameters().support_radius, model.positions(), scalar_fields,
       std::span<Real *const>(vector_fields.data(), vector_field_count));
+  if (sorted)
+    motion_since_sort_ = Real{0};
+  return sorted;
 }
 
 void TimeStepDFSPH::updateDensityAndFactor() {
@@ -179,13 +187,21 @@ void TimeStepDFSPH::updateDensityAndFactor() {
   diagnostics[12] =
       static_cast<Real>(search_statistics.boundary_particle_count);
 
+  // A volume map keeps one contact per (body, particle) rather than a
+  // neighbour list, so its gradient buffer has to be sized from the body count.
+  const std::int64_t boundary_slot_count =
+      boundary_model.usesPointSetNeighborhoodSearch()
+          ? 0
+          : boundary_model.bodyCount() * active_particle_count;
   MutableNeighborhoodData mutable_neighborhood =
       neighborhood_search.prepareNeighborhoodData(
-          active_particle_count, simulation_.kernelGradients());
+          active_particle_count, simulation_.kernelGradients(),
+          boundary_slot_count);
   FluidModelView fluid = simulation_.fluidModelView();
   computeDensitiesAndNeighborhoodData(
       fluid, model.densities(), simulation_data_.neighborCounts().data(),
-      mutable_neighborhood.fluid_volume_gradient);
+      mutable_neighborhood.fluid_volume_gradient,
+      mutable_neighborhood.boundary_volume_gradient);
   computeDFSPHFactor(simulation_.fluidModelView(),
                      simulation_data_.factors().data());
 }

@@ -37,12 +37,31 @@ public:
                 bool search_boundary_particles);
 
   MutableNeighborhoodData
+  // `boundary_slot_count` sizes the per-contact boundary gradient buffer.
+  // Particle-sample boundaries have one slot per neighbour-list edge, which
+  // this class knows; a volume map has one per (body, particle), which it does
+  // not, so a positive value overrides.
   prepareNeighborhoodData(std::int64_t active_particle_count,
-                          std::vector<Real> &kernel_gradients);
+                          std::vector<Real> &kernel_gradients,
+                          std::int64_t boundary_slot_count = 0);
   NeighborhoodData neighborhoodData() const;
 
+  // Re-sorts particles into spatial order so the neighbour gathers stay
+  // cache-friendly. `motion_since_sort` is how far the fastest particle can
+  // have travelled since the last sort; when it reaches a support radius the
+  // ordering no longer reflects the geometry and the gathers start missing.
+  // That is the criterion that matters -- a fixed step interval is only a
+  // proxy for it, and a bad one, since the same interval spans very different
+  // distances at different speeds and resolutions.
+  //
+  // Measured on a 3-D dam break (64k particles): sorting every 500 steps costs
+  // 241 ms/step against 148 ms every 10, for identical solver iteration
+  // counts. Purely locality. In 2-D the same sweep showed nothing, because
+  // 20k particles with a dozen neighbours each stay cache-resident whatever
+  // the order.
   bool sort(std::int64_t active_particle_count, std::int64_t step_index,
-            std::int64_t sort_interval, Real *positions,
+            std::int64_t sort_interval, Real motion_since_sort,
+            Real support_radius, Real *positions,
             std::span<Real *const> scalar_fields,
             std::span<Real *const> vector_fields);
 

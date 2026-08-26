@@ -94,7 +94,18 @@ inline Real boundaryViscosityCoefficient(const FluidModelView &fluid,
 inline std::int64_t viscosityBoundarySampleCount(const FluidModelView &fluid,
                                                  std::int64_t particle) {
   const std::int64_t contacts = boundaryNeighborCount(fluid, particle);
-  return hasVolumeMapBoundary(fluid) ? 4 * contacts : contacts;
+  if (!hasVolumeMapBoundary(fluid))
+    return contacts;
+  // Bender et al. 2020 Sec. 4.4 places four tangential samples, two along each
+  // of the two tangents spanning the plane perpendicular to the normal. In two
+  // dimensions that plane is a line: one of those tangents is the out-of-plane
+  // axis, and samples displaced along it land outside the simulation slab,
+  // where they contribute a spurious separation and gradient. Two samples then
+  // carry the whole tangential coupling instead of four, halving the wall
+  // shear. Use the in-plane tangent only, and give each of its two samples
+  // half of V_B rather than a quarter, so the volume the four points were
+  // meant to represent is preserved.
+  return 2 * contacts;
 }
 
 // Dynamic viscosity the wall couples with. When the boundary model supplies
@@ -104,15 +115,62 @@ inline std::int64_t viscosityBoundarySampleCount(const FluidModelView &fluid,
 // no samples to mirror and keeps SPlisHSPlasH's explicit boundary
 // coefficient, which is zero (free-slip) unless the scene sets it.
 inline bool usesNoSlipWall(const FluidModelView &fluid) {
-  return hasParticleSampleBoundary(fluid) &&
-         fluid.boundary_noslip_velocities != nullptr;
+  return fluid.boundary_no_slip;
 }
 
+// A volume map couples tangentially through the boundary viscosity mu_B, using
+// the four tangential surface points of Bender et al. 2020 (TVCG),
+// "Implicit Frictional Boundary Handling for SPH", Sec. 4.4: the samples sit
+// at x* +/- 0.5 r along two tangents, each carries 0.25 V_B, and each takes the
+// rigid body's own velocity (their Eq. 17) -- not a mirrored one. mu_B is a
+// material coefficient of the fluid-solid pair there, not a derived quantity.
 inline Real wallDynamicViscosity(const FluidModelView &fluid,
                                  const SimulationParameters &parameters) {
-  return (usesNoSlipWall(fluid) ? parameters.viscosity
-                                : parameters.boundary_viscosity) *
-         fluid.density0;
+  if (!usesNoSlipWall(fluid))
+    return parameters.boundary_viscosity * fluid.density0;
+  return parameters.viscosity * fluid.density0;
+}
+
+// Shepard interpolation of the fluid velocity at an arbitrary point, over the
+// fluid neighbours of `particle` (and the particle itself). This is the
+// vtilde of Adami, Hu & Adams (2012); mirroring it about the wall is what
+// turns a friction force into a boundary condition, because it makes the
+// interpolated velocity *at the wall surface* equal the wall velocity to
+// first order. Falls back to the particle's own velocity where no neighbour
+// carries weight, which mirrors to exactly the wall velocity.
+inline void shepardFluidVelocity(const FluidModelView &fluid,
+                                 std::int64_t particle, const Real *point,
+                                 Real *result) {
+  Real weight_sum = Real{0};
+  Real weighted[3] = {Real{0}, Real{0}, Real{0}};
+  const auto accumulate = [&](std::int64_t j) {
+    const Real dx[3] = {point[0] - fluid.positions[3 * j + 0],
+                        point[1] - fluid.positions[3 * j + 1],
+                        point[2] - fluid.positions[3 * j + 2]};
+    const Real distance =
+        std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
+    const Real weight = SimulationKernel::W(distance, fluid.support_radius,
+                                            fluid.sim2d, fluid.kernel_method);
+    if (weight <= Real{0})
+      return;
+    weight_sum += weight;
+    for (int c = 0; c < 3; ++c)
+      weighted[c] += weight * fluid.velocities[3 * j + c];
+  };
+  accumulate(particle);
+  const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[particle];
+  const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
+  for (std::int64_t edge = begin; edge < end; ++edge)
+    accumulate(static_cast<std::int64_t>(
+        fluid.neighborhood.fluid_neighbor_indices[edge]));
+  if (!(weight_sum > Real{0})) {
+    for (int c = 0; c < 3; ++c)
+      result[c] = fluid.velocities[3 * particle + c];
+    return;
+  }
+  const Real inverse = Real{1} / weight_sum;
+  for (int c = 0; c < 3; ++c)
+    result[c] = weighted[c] * inverse;
 }
 
 inline bool viscosityBoundarySample(const FluidModelView &fluid,
@@ -123,8 +181,11 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
                                     Real *sample_displacement, Real &volume,
                                     Real *sample_velocity) {
   const bool aligned = hasVolumeMapBoundary(fluid);
-  const std::int64_t ordinal = aligned ? sample_index / 4 : sample_index;
-  const int tangent_sample = aligned ? static_cast<int>(sample_index % 4) : 0;
+  const int samples_per_contact = fluid.sim2d ? 2 : 4;
+  const std::int64_t ordinal =
+      aligned ? sample_index / samples_per_contact : sample_index;
+  const int tangent_sample =
+      aligned ? static_cast<int>(sample_index % samples_per_contact) : 0;
   if (!boundaryNeighbor(fluid, particle, ordinal, slot, body))
     return false;
   boundaryDisplacement(fluid, particle, slot, sample_displacement);
@@ -148,10 +209,32 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
   Real tangent_first[3], tangent_second[3];
   orthogonalVectors(normal, tangent_first, tangent_second);
   const Real distance = tangential_distance_factor * fluid.support_radius;
+  // Bender et al. 2020 Eq. 14 and Fig. 5 put the tangential samples around
+  // x* = xi - dist*n, the closest point on the surface. boundary_positions
+  // holds the contact point instead, which is pushed at least a diameter from
+  // the particle to keep the pressure forces tame -- so building the samples
+  // there would place them further from the fluid than the method intends and
+  // weaken the tangential coupling, which falls off as gradW/|x_ik|^2.
+  Real surface_point[3];
   const Real *contact = fluid.boundary_positions + 3 * slot;
+  if (fluid.boundary_surface_distance != nullptr) {
+    const Real surface_distance = fluid.boundary_surface_distance[slot];
+    for (int component = 0; component < 3; ++component) {
+      surface_point[component] = fluid.positions[3 * particle + component] -
+                                 surface_distance * normal[component];
+    }
+    contact = surface_point;
+  }
   const Real *omega = fluid.body_angular_velocity + 3 * body;
   const Real sign = tangent_sample % 2 == 0 ? Real{-1} : Real{1};
-  const Real *tangent = tangent_sample < 2 ? tangent_first : tangent_second;
+  // orthogonalVectors returns the out-of-plane axis as one of the two tangents
+  // in 2-D; keep only the one that lies in the simulation plane.
+  const Real *tangent =
+      fluid.sim2d
+          ? (std::abs(tangent_first[2]) < std::abs(tangent_second[2])
+                 ? tangent_first
+                 : tangent_second)
+          : (tangent_sample < 2 ? tangent_first : tangent_second);
   Real sample_position[3];
   for (int component = 0; component < 3; ++component) {
     sample_position[component] =
@@ -159,16 +242,41 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
     sample_displacement[component] =
         fluid.positions[3 * particle + component] - sample_position[component];
   }
-  const Real offset[3] = {sample_position[0] - contact[0],
-                          sample_position[1] - contact[1],
-                          sample_position[2] - contact[2]};
-  sample_velocity[0] = fluid.boundary_velocities[3 * slot] +
-                       omega[1] * offset[2] - omega[2] * offset[1];
-  sample_velocity[1] = fluid.boundary_velocities[3 * slot + 1] +
-                       omega[2] * offset[0] - omega[0] * offset[2];
-  sample_velocity[2] = fluid.boundary_velocities[3 * slot + 2] +
-                       omega[0] * offset[1] - omega[1] * offset[0];
-  volume = Real{0.25} * fluid.boundary_volumes[slot];
+  const Real offset[3] = {
+      sample_position[0] - fluid.boundary_positions[3 * slot + 0],
+      sample_position[1] - fluid.boundary_positions[3 * slot + 1],
+      sample_position[2] - fluid.boundary_positions[3 * slot + 2]};
+  // Bender et al. 2020 (TVCG) Sec. 4.4, Eq. 17: the sample takes the rigid
+  // body's velocity at its own position.
+  const Real wall_velocity[3] = {
+      fluid.boundary_velocities[3 * slot] + omega[1] * offset[2] -
+          omega[2] * offset[1],
+      fluid.boundary_velocities[3 * slot + 1] + omega[2] * offset[0] -
+          omega[0] * offset[2],
+      fluid.boundary_velocities[3 * slot + 2] + omega[0] * offset[1] -
+          omega[1] * offset[0]};
+  if (!usesNoSlipWall(fluid)) {
+    // Friction model: the wall velocity itself, coupled at mu_B. Approaches
+    // no-slip only as mu_B grows without bound, so it is a Navier-slip
+    // condition, not a Dirichlet one.
+    sample_velocity[0] = wall_velocity[0];
+    sample_velocity[1] = wall_velocity[1];
+    sample_velocity[2] = wall_velocity[2];
+    return true;
+  }
+  // No-slip: mirror the interpolated fluid velocity about the wall, so the
+  // velocity interpolated at the surface is the wall's to first order
+  // regardless of the coupling strength. The four-point geometry, the
+  // 0.25 V_B split and the 0.5 r offset are unchanged from Sec. 4.4; only the
+  // sample velocity differs, and there is no free coefficient left.
+  Real interpolated[3];
+  shepardFluidVelocity(fluid, particle, sample_position, interpolated);
+  for (int component = 0; component < 3; ++component) {
+    sample_velocity[component] =
+        Real{2} * wall_velocity[component] - interpolated[component];
+  }
+  volume = (fluid.sim2d ? Real{0.5} : Real{0.25}) *
+           fluid.boundary_volumes[slot];
   return true;
 }
 

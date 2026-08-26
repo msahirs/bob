@@ -170,6 +170,8 @@ struct DFSPHTransitionState {
   Real *boundary_volumes = nullptr;
   Real *boundary_velocities = nullptr;
   Real *boundary_noslip_velocities = nullptr;
+  Real *boundary_volume_gradients = nullptr;
+  Real *boundary_surface_distances = nullptr;
   std::int64_t *boundary_noslip_rows = nullptr;
   std::int64_t *boundary_noslip_cursors = nullptr;
   std::int32_t *boundary_noslip_fluid_indices = nullptr;
@@ -229,6 +231,16 @@ public:
         boundary_volumes(boundarySlotCount(context), Real{0}),
         boundary_velocities(boundary_positions.size(), Real{0}),
         boundary_noslip_velocities(boundary_positions.size(), Real{0}),
+        boundary_surface_distances(boundarySlotCount(context), Real{0}),
+        // One slot per boundary contact: an edge for a neighbour list,
+        // a (body, particle) pair for a volume map.
+        boundary_volume_gradients(
+            3 * (context.boundary_representation ==
+                         BoundaryRepresentation::VolumeMap
+                     ? static_cast<std::size_t>(context.boundary_body_count) *
+                           static_cast<std::size_t>(context.particle_count)
+                     : context.boundary_neighbor_indices.size()),
+            Real{0}),
         boundary_noslip_rows(boundarySlotCount(context) + 1, 0),
         boundary_noslip_cursors(boundarySlotCount(context) + 1, 0),
         boundary_noslip_fluid_indices(
@@ -270,6 +282,8 @@ public:
             boundary_volumes.data(),
             boundary_velocities.data(),
             boundary_noslip_velocities.data(),
+            boundary_volume_gradients.data(),
+            boundary_surface_distances.data(),
             boundary_noslip_rows.data(),
             boundary_noslip_cursors.data(),
             boundary_noslip_fluid_indices.data()};
@@ -307,6 +321,8 @@ public:
   std::vector<Real> boundary_volumes;
   std::vector<Real> boundary_velocities;
   std::vector<Real> boundary_noslip_velocities;
+  std::vector<Real> boundary_surface_distances;
+  std::vector<Real> boundary_volume_gradients;
   std::vector<std::int64_t> boundary_noslip_rows;
   std::vector<std::int64_t> boundary_noslip_cursors;
   std::vector<std::int32_t> boundary_noslip_fluid_indices;
@@ -412,7 +428,7 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
         state->positions, state->velocities, context->active, particle_count,
         particle_count, boundary_batch, state->boundary_positions,
         state->boundary_volumes, state->boundary_velocities,
-        state->diagnostics);
+        state->boundary_surface_distances, state->diagnostics);
   } else if (context->recompute_akinci_boundary) {
     for (std::int64_t sample = 0; sample < context->boundary_count; ++sample) {
       const std::int64_t body = context->boundary_body_indices[sample];
@@ -474,7 +490,8 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.neighborhood = {
       context->fluid_neighbor_offsets,    context->fluid_neighbor_indices,
       state->fluid_volume_gradients,      context->boundary_neighbor_offsets,
-      context->boundary_neighbor_indices, particle_count};
+      context->boundary_neighbor_indices, state->boundary_volume_gradients,
+      particle_count};
   fluid.body_force = state->body_forces;
   fluid.body_torque = state->body_torques;
   fluid.body_position = context->body_positions;
@@ -485,9 +502,9 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.force_thread_stride = context->force_thread_stride;
   fluid.force_slot_reals = context->force_slot_reals;
 
-  computeDensitiesAndNeighborhoodDataReplay(fluid, state->densities,
-                                            state->neighbor_counts,
-                                            state->fluid_volume_gradients);
+  computeDensitiesAndNeighborhoodDataReplay(
+      fluid, state->densities, state->neighbor_counts,
+      state->fluid_volume_gradients, state->boundary_volume_gradients);
   computeDFSPHFactorReplay(fluid, state->factors);
 
   SimulationDataDFSPHView simulation_data{
@@ -509,6 +526,13 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       state->boundary_noslip_fluid_indices,
       state->boundary_noslip_velocities);
   fluid.boundary_noslip_velocities = state->boundary_noslip_velocities;
+  fluid.boundary_surface_distance = state->boundary_surface_distances;
+  // The forward step takes this from the boundary model; replay rebuilds
+  // the view by hand and has to match it, or the recorded gradient is the
+  // gradient of a different simulation.
+  fluid.boundary_no_slip =
+      fluid.boundary_representation == BoundaryRepresentation::VolumeMap ||
+      fluid.boundary_noslip_velocities != nullptr;
   computeNonPressureForcesReplay(
       fluid, simulation_parameters, context->time_step_size,
       state->divergence_velocities, state->vorticity_state,

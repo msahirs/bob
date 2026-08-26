@@ -325,6 +325,15 @@ class DFSPH:
         return self._simulation.densities
 
     @property
+    def neighbor_counts(self):
+        """Fluid neighbours per particle, as DFSPH counts them.
+
+        A particle with too few is on a free surface, where the kernel support
+        is truncated and the density estimate carries no information.
+        """
+        return self._simulation.neighbor_counts
+
+    @property
     def volumes(self):
         return self._simulation.volumes
 

@@ -57,6 +57,11 @@ public:
   std::unique_ptr<StepRecord> recordStep() override;
 
   SimulationDataDFSPH &simulationData() { return simulation_data_; }
+
+  // Accumulated worst-case particle displacement since the last spatial
+  // sort; see NeighborhoodSearch::sort.
+  Real motion_since_sort_ = Real{0};
+
   const SimulationDataDFSPH &simulationData() const { return simulation_data_; }
 
   static void divergenceSolve(const FluidModelView &fluid,

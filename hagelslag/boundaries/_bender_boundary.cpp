@@ -250,7 +250,9 @@ inline void BoundaryPointVelocity(const BenderBoundaryView &b, const Real *x,
 inline void ProcessBoundaryParticle(const BenderBoundaryView &boundary,
                                     const Real *xi, Real *boundary_position,
                                     Real *boundary_volume,
-                                    Real *boundary_velocity, Real *position_out,
+                                    Real *boundary_velocity,
+                                    Real *boundary_surface_distance,
+                                    Real *position_out,
                                     Real *velocity_out,
                                     int64_t &active_boundary_count,
                                     int64_t &tunneled_count) {
@@ -291,6 +293,13 @@ inline void ProcessBoundaryParticle(const BenderBoundaryView &boundary,
       boundary_position[1] = xi[1] - d * normal[1];
       boundary_position[2] = xi[2] - d * normal[2];
       BoundaryPointVelocity(boundary, boundary_position, boundary_velocity);
+      // Distance from the particle to the surface. boundary_position is
+      // deliberately pushed deeper than that (SPlisHSPlasH keeps it at least a
+      // diameter away "to avoid strong pressure forces"), but Bender et al.
+      // 2020 Eq. 14 and Fig. 5 define the closest surface point x* = xi -
+      // dist*n, and that is where the viscous tangential samples belong.
+      if (boundary_surface_distance != nullptr)
+        *boundary_surface_distance = dist;
       *boundary_volume = volume;
       active_boundary_count += 1;
     }
@@ -329,8 +338,11 @@ inline void ProcessBoundaryParticle(const BenderBoundaryView &boundary,
 // Writes the copy-through / zeroed defaults for one particle's boundary slot.
 inline void DefaultBoundarySlot(const Real *xi, Real *boundary_position,
                                 Real *boundary_volume,
-                                Real *boundary_velocity) {
+                                Real *boundary_velocity,
+                                Real *boundary_surface_distance) {
   *boundary_volume = Real{0};
+  if (boundary_surface_distance != nullptr)
+    *boundary_surface_distance = Real{0};
   boundary_position[0] = xi[0];
   boundary_position[1] = xi[1];
   boundary_position[2] = xi[2];
@@ -371,7 +383,8 @@ void computeBenderBoundaryStateBatched(
     int64_t capacity, int64_t active_count,
     const BenderBoundaryBatchView &batch, Real *positions_out,
     Real *velocities_out, Real *boundary_positions, Real *boundary_volumes,
-    Real *boundary_velocities, Real *diagnostics) {
+    Real *boundary_velocities, Real *boundary_surface_distances,
+    Real *diagnostics) {
   const int64_t body_count = batch.body_count;
   const int64_t n = std::min<int64_t>(capacity, active_count);
   int64_t active_boundary_count = 0;
@@ -397,16 +410,20 @@ void computeBenderBoundaryStateBatched(
     for (int64_t b = 0; b < body_count; ++b) {
       const int64_t slot = b * capacity + i;
       const Real *xi = positions_out + 3 * i;
+      Real *surface_distance = boundary_surface_distances == nullptr
+                                   ? nullptr
+                                   : boundary_surface_distances + slot;
       DefaultBoundarySlot(xi, boundary_positions + 3 * slot,
                           boundary_volumes + slot,
-                          boundary_velocities + 3 * slot);
+                          boundary_velocities + 3 * slot, surface_distance);
       if (!active[i])
         continue;
       const BenderBoundaryView view = ViewForBody(batch, b);
       ProcessBoundaryParticle(
           view, xi, boundary_positions + 3 * slot, boundary_volumes + slot,
-          boundary_velocities + 3 * slot, positions_out + 3 * i,
-          velocities_out + 3 * i, active_boundary_count, tunneled_count);
+          boundary_velocities + 3 * slot, surface_distance,
+          positions_out + 3 * i, velocities_out + 3 * i, active_boundary_count,
+          tunneled_count);
     }
   }
   // Inactive tail (i in [n, capacity)) for every body: zeroed boundary slot,
@@ -420,7 +437,10 @@ void computeBenderBoundaryStateBatched(
       const int64_t slot = b * capacity + i;
       DefaultBoundarySlot(positions + 3 * i, boundary_positions + 3 * slot,
                           boundary_volumes + slot,
-                          boundary_velocities + 3 * slot);
+                          boundary_velocities + 3 * slot,
+                          boundary_surface_distances == nullptr
+                              ? nullptr
+                              : boundary_surface_distances + slot);
       if (b == 0) {
         positions_out[3 * i + 0] = positions[3 * i + 0];
         positions_out[3 * i + 1] = positions[3 * i + 1];
@@ -440,7 +460,8 @@ void computeBenderBoundaryStateBatchedReplay(
     Real *positions, Real *velocities, const bool *active, int64_t capacity,
     int64_t active_count, const BenderBoundaryBatchView &batch,
     Real *boundary_positions, Real *boundary_volumes,
-    Real *boundary_velocities, Real *diagnostics) {
+    Real *boundary_velocities, Real *boundary_surface_distances,
+    Real *diagnostics) {
   const int64_t particle_count = std::min(capacity, active_count);
   int64_t active_boundary_count = 0;
   int64_t tunneled_count = 0;
@@ -448,16 +469,19 @@ void computeBenderBoundaryStateBatchedReplay(
     for (int64_t body = 0; body < batch.body_count; ++body) {
       const int64_t slot = body * capacity + particle;
       const Real *position = positions + 3 * particle;
+      Real *surface_distance = boundary_surface_distances == nullptr
+                                   ? nullptr
+                                   : boundary_surface_distances + slot;
       DefaultBoundarySlot(position, boundary_positions + 3 * slot,
                           boundary_volumes + slot,
-                          boundary_velocities + 3 * slot);
+                          boundary_velocities + 3 * slot, surface_distance);
       if (particle < particle_count && active[particle]) {
         const BenderBoundaryView boundary = ViewForBody(batch, body);
         ProcessBoundaryParticle(
             boundary, position, boundary_positions + 3 * slot,
             boundary_volumes + slot, boundary_velocities + 3 * slot,
-            positions + 3 * particle, velocities + 3 * particle,
-            active_boundary_count, tunneled_count);
+            surface_distance, positions + 3 * particle,
+            velocities + 3 * particle, active_boundary_count, tunneled_count);
       }
     }
   }

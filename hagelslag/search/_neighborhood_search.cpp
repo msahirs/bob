@@ -24,6 +24,7 @@ public:
   CompactNSearch::NeighborhoodSearch search;
   bool initialized = false;
   Real *fluid_volume_gradient = nullptr;
+  std::vector<Real> boundary_volume_gradient;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
@@ -79,7 +80,8 @@ NeighborhoodSearchStatistics NeighborhoodSearch::findNeighbors(
 }
 
 MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
-    std::int64_t active_particle_count, std::vector<Real> &kernel_gradients) {
+    std::int64_t active_particle_count, std::vector<Real> &kernel_gradients,
+    std::int64_t boundary_slot_count) {
   Implementation &state = *implementation_;
   const auto &fluid_particles = state.search.point_set(0);
   const int scan_block_count = static_cast<int>(
@@ -149,8 +151,18 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
       std::copy(source.begin(), source.end(), destination);
     }
   }
+  // Sized per boundary contact. A volume map has no neighbour list -- every
+  // particle carries one contact per body -- so the caller sizes that case,
+  // which it can only do once the boundary model is known.
+  const std::int64_t boundary_slots =
+      boundary_slot_count > 0
+          ? boundary_slot_count
+          : state.boundary_neighbor_offsets[active_particle_count];
+  state.boundary_volume_gradient.assign(
+      static_cast<std::size_t>(3 * boundary_slots), Real{0});
   state.neighborhood_ready = true;
-  return {state.fluid_volume_gradient};
+  return {state.fluid_volume_gradient,
+          state.boundary_volume_gradient.data()};
 }
 
 NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
@@ -162,17 +174,29 @@ NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
           state.fluid_volume_gradient,
           state.boundary_neighbor_offsets.data(),
           state.boundary_neighbor_indices.data(),
+          state.boundary_volume_gradient.empty()
+              ? nullptr
+              : state.boundary_volume_gradient.data(),
           state.active_particle_count};
 }
 
 bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
                               std::int64_t step_index,
-                              std::int64_t sort_interval, Real *positions,
+                              std::int64_t sort_interval,
+                              Real motion_since_sort, Real support_radius,
+                              Real *positions,
                               std::span<Real *const> scalar_fields,
                               std::span<Real *const> vector_fields) {
   Implementation &state = *implementation_;
-  if (sort_interval <= 0 || (step_index % sort_interval) != 0 ||
-      step_index == state.last_sort_step || active_particle_count <= 1) {
+  // Either criterion may fire: the displacement one adapts to how fast the
+  // flow actually is, while the step interval remains a ceiling so a nearly
+  // static scene still gets re-ordered eventually.
+  const bool moved_far =
+      support_radius > Real{0} && motion_since_sort >= Real{0.5} * support_radius;
+  const bool interval_due =
+      sort_interval > 0 && (step_index % sort_interval) == 0;
+  if ((!moved_far && !interval_due) || step_index == state.last_sort_step ||
+      active_particle_count <= 1) {
     return false;
   }
   if (!state.initialized) {

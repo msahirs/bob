@@ -2,18 +2,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include <omp.h>
 
 namespace hagelslag {
+
 namespace {
 
 std::vector<Real> rectilinearAxisPositions(Real minimum, Real maximum,
                                            Real spacing,
                                            std::int32_t requested_count) {
   const Real extent = maximum - minimum;
-  const Real epsilon = Real{1.0e-9};
+  // Scale the tolerance to the magnitudes being compared. A fixed absolute
+  // epsilon does not survive a change of precision: at float, representing an
+  // extent of order one already costs ~1e-7, a hundred times a literal 1e-9,
+  // so a scene that samples cleanly in double throws here in float.
+  const Real epsilon =
+      std::max(Real{1.0e-9}, std::numeric_limits<Real>::epsilon() * Real{8} *
+                                 std::max(std::abs(extent), std::abs(spacing)));
   const bool has_requested_count = requested_count > 0;
   const std::int32_t count =
       has_requested_count

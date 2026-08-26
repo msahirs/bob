@@ -58,6 +58,45 @@ inline void orthogonalVectors(const Real *n, Real *x, Real *y) {
   y[2] *= yi;
 }
 
+// Shepard interpolation of the fluid velocity at a point, over the fluid
+// neighbours of `particle` and the particle itself. Mirroring this about the
+// wall (Adami, Hu & Adams 2012) is what makes no-slip a boundary condition
+// rather than a friction force with a tunable strength.
+inline void shepardFluidVelocity(const FluidModelView &fluid,
+                                 std::int64_t particle, const Real *point,
+                                 Real *result) {
+  Real weight_sum = Real{0};
+  Real weighted[3] = {Real{0}, Real{0}, Real{0}};
+  const auto accumulate = [&](std::int64_t j) {
+    const Real dx[3] = {point[0] - fluid.positions[3 * j + 0],
+                        point[1] - fluid.positions[3 * j + 1],
+                        point[2] - fluid.positions[3 * j + 2]};
+    const Real distance =
+        std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
+    const Real weight = SimulationKernel::W(distance, fluid.support_radius,
+                                            fluid.sim2d, fluid.kernel_method);
+    if (weight <= Real{0})
+      return;
+    weight_sum += weight;
+    for (int c = 0; c < 3; ++c)
+      weighted[c] += weight * fluid.velocities[3 * j + c];
+  };
+  accumulate(particle);
+  const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[particle];
+  const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
+  for (std::int64_t edge = begin; edge < end; ++edge)
+    accumulate(static_cast<std::int64_t>(
+        fluid.neighborhood.fluid_neighbor_indices[edge]));
+  if (!(weight_sum > Real{0})) {
+    for (int c = 0; c < 3; ++c)
+      result[c] = fluid.velocities[3 * particle + c];
+    return;
+  }
+  const Real inverse = Real{1} / weight_sum;
+  for (int c = 0; c < 3; ++c)
+    result[c] = weighted[c] * inverse;
+}
+
 // Standard viscosity from Ihmsen et al. [IOS+14], using the same stabilized
 // kernel-Laplacian approximation as SPlisHSPlasH Viscosity_Standard.
 template <typename ParticleLoop>
@@ -108,8 +147,7 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
     // A volume map has no samples to mirror, so it keeps SPlisHSPlasH's
     // behaviour: coupling only through the explicit boundary-viscosity
     // coefficient, which is zero (free-slip) unless the scene sets it.
-    const bool no_slip_wall = hasParticleSampleBoundary(fluid) &&
-                              fluid.boundary_noslip_velocities != nullptr;
+    const bool no_slip_wall = fluid.boundary_no_slip;
     const Real wall_viscosity =
         no_slip_wall ? parameters.viscosity : parameters.boundary_viscosity;
     if (wall_viscosity != Real{0}) {
@@ -127,8 +165,9 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
           SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
                                   fluid.sim2d, fluid.kernel_method);
           const Real *boundary_velocity =
-              (no_slip_wall ? fluid.boundary_noslip_velocities
-                            : fluid.boundary_velocities) +
+              ((no_slip_wall && fluid.boundary_noslip_velocities != nullptr)
+                   ? fluid.boundary_noslip_velocities
+                   : fluid.boundary_velocities) +
               3 * j;
           const Real velocity_difference[3] = {
               fluid.velocities[3 * i] - boundary_velocity[0],
@@ -227,6 +266,16 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
                 omega[0] * offset[1] - omega[1] * offset[0]};
             for (int c = 0; c < 3; ++c)
               bv[c] += angular_velocity[c];
+          }
+          if (no_slip_wall) {
+            // Adami et al. (2012): mirror the interpolated fluid velocity
+            // about the wall so the surface value is the wall's by
+            // construction. Without this the coupling is Navier slip, which
+            // only reaches no-slip as the coefficient grows without bound.
+            Real interpolated[3];
+            shepardFluidVelocity(fluid, i, xk, interpolated);
+            for (int c = 0; c < 3; ++c)
+              bv[c] = Real{2} * bv[c] - interpolated[c];
           }
           Real grad[3];
           SimulationKernel::gradW(xixk, fluid.support_radius, grad, fluid.sim2d,
