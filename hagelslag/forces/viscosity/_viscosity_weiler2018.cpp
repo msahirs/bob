@@ -47,6 +47,18 @@ inline void orthogonalVectors(const Real *normal, Real *first, Real *second) {
   second[2] = normal[0] * first[1] - normal[1] * first[0];
 }
 
+// The RKPM gradient correction is deliberately NOT applied in this model.
+// Weiler's stencil is Laplacian-form and contracts (v_i - v_j) . x_ij, which
+// vanishes identically for a rigid rotation -- so the rotating-cube experiment
+// that validates the correction in Takahashi2015 (62.3 -> 0) and Bender2017
+// (1e39 -> 4e-13) cannot exercise it here at all: there is no ghost force to
+// remove. Wiring it up was tried and measured: it changes a non-rigid result
+// by ~12% and costs ~2 extra CG iterations, but nothing establishes that the
+// change is an improvement. It also cannot cancel exactly, because the stencil
+// carries an extra 1/(|x_ij|^2 + 0.01 h^2) weight, so linear exactness would
+// need J_i to invert that same weighted matrix, which is neither matrix Eq. 30
+// defines. Validating it needs a case with a known analytic answer for a
+// Laplacian operator, which the rigid rotation cannot provide.
 inline void addDyadicAction(const Real *gradient, const Real *displacement,
                             Real coefficient, const Real *vector,
                             Real *result) {
