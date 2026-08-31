@@ -4,8 +4,52 @@
 #include <utility>
 #include <vector>
 
+#include "hagelslag/solvers/sph/_gradient_correction.h"
+
 namespace hagelslag {
 namespace {
+
+// The curl stencils below all contract a per-pair difference with
+//   weighted_gradient = (rho0/rho_j) * V_j * gradW_ij = (m_j/rho_j) * gradW_ij,
+// which is gradPhi_j(x_i) in the paper's notation (Eq. 14): the shape function
+// of neighbour j evaluated at x_i. Correcting a discretisation means replacing
+// that same object by its linear-consistent counterpart (Eq. 31), so the
+// matrix is J_i -- the one belonging to the evaluation point -- the
+// displacement is x_ij, and the weight stays m_j/rho_j.
+//
+// Eq. 47 as printed writes the mirrored gradPhi_i(x_j). Taking that literally
+// here pairs the neighbour's matrix with this particle's volume while still
+// carrying the (rho0/rho_j) factor of the object being replaced, and passes
+// x_ji, which flips the gradient's direction: gradW_ij points along -x_ij,
+// while -J*x_ji points along +x_ij. That reverses the sign of the computed
+// curl (measured: -2*omega instead of +2*omega for a rigid rotation).
+inline void weightedGradient(const FluidModelView &fluid, std::int64_t i,
+                             std::int64_t j, std::int64_t edge,
+                             Real *out) {
+  const Real density_volume = fluid.density0 / fluid.densities[j];
+  if (!fluid.gradient_correction_enabled ||
+      fluid.gradient_correction_matrices == nullptr) {
+    const Real *volume_gradient =
+        fluid.neighborhood.fluid_volume_gradient + 3 * edge;
+    out[0] = density_volume * volume_gradient[0];
+    out[1] = density_volume * volume_gradient[1];
+    out[2] = density_volume * volume_gradient[2];
+    return;
+  }
+  Real disp_ij[3];
+  displacement(fluid.positions, i, j, disp_ij);
+  const Real kernel_value = SimulationKernel::W(
+      std::sqrt(disp_ij[0] * disp_ij[0] + disp_ij[1] * disp_ij[1] +
+                disp_ij[2] * disp_ij[2]),
+      fluid.support_radius, fluid.sim2d, fluid.kernel_method);
+  Real corrected[3];
+  correctedVolumeGradientAtI(
+      correctionMatrix(fluid.gradient_correction_matrices, i, kCorrectionSph),
+      disp_ij, kernel_value, fluid.volumes[j], corrected);
+  out[0] = density_volume * corrected[0];
+  out[1] = density_volume * corrected[1];
+  out[2] = density_volume * corrected[2];
+}
 
 class VorticityRefinementLiu2021State final {
 public:
@@ -60,12 +104,8 @@ void computeDissipatedVorticity(const FluidModelView &fluid,
     const Real *omega_j = vorticity + 3 * neighbor;
     const Real xij[3] = {xi[0] - xj[0], xi[1] - xj[1], xi[2] - xj[2]};
     const Real vij[3] = {vi[0] - vj[0], vi[1] - vj[1], vi[2] - vj[2]};
-    const Real *volume_gradient =
-        fluid.neighborhood.fluid_volume_gradient + 3 * edge;
-    const Real density_volume = fluid.density0 / fluid.densities[neighbor];
-    const Real weighted_gradient[3] = {density_volume * volume_gradient[0],
-                                       density_volume * volume_gradient[1],
-                                       density_volume * volume_gradient[2]};
+    Real weighted_gradient[3];
+    weightedGradient(fluid, particle, neighbor, edge, weighted_gradient);
     Real curl[3];
     cross(vij, weighted_gradient, curl);
     for (int component = 0; component < 3; ++component)
@@ -165,12 +205,8 @@ void computeVelocityRefinement(const FluidModelView &fluid,
         psi_i[0] - stream_function[3 * neighbor],
         psi_i[1] - stream_function[3 * neighbor + 1],
         psi_i[2] - stream_function[3 * neighbor + 2]};
-    const Real *volume_gradient =
-        fluid.neighborhood.fluid_volume_gradient + 3 * edge;
-    const Real density_volume = fluid.density0 / fluid.densities[neighbor];
-    const Real weighted_gradient[3] = {density_volume * volume_gradient[0],
-                                       density_volume * volume_gradient[1],
-                                       density_volume * volume_gradient[2]};
+    Real weighted_gradient[3];
+    weightedGradient(fluid, particle, neighbor, edge, weighted_gradient);
     Real curl[3];
     cross(psi_difference, weighted_gradient, curl);
     for (int component = 0; component < 3; ++component)
@@ -212,12 +248,8 @@ void updateVorticity(const FluidModelView &fluid, const Real *velocities,
       continue;
     const Real *vj = velocities + 3 * neighbor;
     const Real difference[3] = {vi[0] - vj[0], vi[1] - vj[1], vi[2] - vj[2]};
-    const Real *volume_gradient =
-        fluid.neighborhood.fluid_volume_gradient + 3 * edge;
-    const Real density_volume = fluid.density0 / fluid.densities[neighbor];
-    const Real weighted_gradient[3] = {density_volume * volume_gradient[0],
-                                       density_volume * volume_gradient[1],
-                                       density_volume * volume_gradient[2]};
+    Real weighted_gradient[3];
+    weightedGradient(fluid, particle, neighbor, edge, weighted_gradient);
     Real curl[3];
     cross(difference, weighted_gradient, curl);
     for (int component = 0; component < 3; ++component)

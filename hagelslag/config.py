@@ -145,6 +145,13 @@ class DamBreakConfig:
     vorticity_refinement_coefficient: float = 1.0
     vorticity_kinematic_viscosity: float = 0.05
     kernel_method: str = "precomputed_cubic"
+    # Linearized RKPM gradient correction (Westhofen, Jeske & Bender, SCA
+    # 2023, "A comparison of linear consistent correction methods for
+    # first-order SPH derivatives", Eq. 29-31). Opt-in and off by default.
+    # Corrects the neighborhood-deficiency error in the SPH gradient used by
+    # viscosity and vorticity (and the boundary contacts they read); the
+    # DFSPH pressure/divergence solve is unaffected regardless of this flag.
+    gradient_correction: bool = False
     max_viscosity_iterations: int = 100
     max_viscosity_error: float = 1.0e-2
     weiler_tangential_distance_factor: float = 0.5
@@ -206,6 +213,7 @@ class DamBreakConfig:
             "standard",
             "bender2017",
             "weiler2018",
+            "takahashi2015",
         }:
             raise ValueError(f"Unsupported viscosity_method: {self.viscosity_method}")
         self.vorticity_method = self.vorticity_method.lower()

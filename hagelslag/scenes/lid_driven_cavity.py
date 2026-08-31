@@ -45,6 +45,7 @@ def build_configuration(
     viscosity: float = 1.0e-3,
     kernel_method: str = "cubic",
     boundary_method: str = "akinci2012",
+    gradient_correction: bool = False,
 ) -> DamBreakConfig:
     """Return the cavity configuration; defaults are the Re=1000 benchmark.
 
@@ -125,6 +126,7 @@ def build_configuration(
         # the 2-D kernel as well, so "precomputed_cubic" is valid here; it
         # trades ~0.01% of W(0) in table error for a cheaper evaluation.
         kernel_method=kernel_method,
+        gradient_correction=gradient_correction,
         output_dir=output_dir,
     )
 
@@ -139,6 +141,7 @@ def create_simulation(
     viscosity_method: str = "standard",
     kernel_method: str = "cubic",
     boundary_method: str = "akinci2012",
+    gradient_correction: bool = False,
 ) -> DFSPH:
     def build_boundary_bodies(native, scene):
         def box_surface(closed_faces):
@@ -195,6 +198,7 @@ def create_simulation(
             viscosity_method=viscosity_method,
             kernel_method=kernel_method,
             boundary_method=boundary_method,
+            gradient_correction=gradient_correction,
         ),
         build_boundary_bodies,
         precision=precision,
@@ -236,6 +240,14 @@ def main() -> None:
     parser.add_argument(
         "--boundary", choices=("akinci2012", "bender2019"), default="akinci2012"
     )
+    parser.add_argument(
+        "--gradient-correction",
+        action="store_true",
+        help=(
+            "Enable the opt-in linearized RKPM gradient correction "
+            "(Westhofen, Jeske & Bender, SCA 2023) for viscosity/vorticity."
+        ),
+    )
     arguments = parser.parse_args()
 
     output_directory = Path(arguments.output_dir)
@@ -248,6 +260,7 @@ def main() -> None:
         viscosity_method=arguments.viscosity_model,
         kernel_method=arguments.kernel,
         boundary_method=arguments.boundary,
+        gradient_correction=arguments.gradient_correction,
     )
     (output_directory / "config.json").write_text(
         json.dumps(asdict(configuration), indent=2)
@@ -273,6 +286,7 @@ def main() -> None:
         viscosity_method=arguments.viscosity_model,
         kernel_method=arguments.kernel,
         boundary_method=arguments.boundary,
+        gradient_correction=arguments.gradient_correction,
     ) as simulation:
         print(
             f"particles={len(simulation.positions)} Re=1000 "
@@ -283,7 +297,8 @@ def main() -> None:
             f"viscosity={arguments.viscosity_model} "
             f"boundary={arguments.boundary} "
             f"vorticity={arguments.vorticity}"
-            f"(nu_omega={arguments.vorticity_viscosity:g})",
+            f"(nu_omega={arguments.vorticity_viscosity:g}) "
+            f"gradient_correction={arguments.gradient_correction}",
             flush=True,
         )
         while (

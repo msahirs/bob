@@ -4,11 +4,35 @@
 
 #include <omp.h>
 
+#include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
 namespace hagelslag {
 namespace {
+
+// One-sided corrected gradient (Eq. 31), evaluated with the fluid particle's
+// own matrix J_i -- the role every gradW_ij/boundary gradW use in this file
+// already plays. `disp` is x_i minus the neighbour (fluid particle j, or a
+// boundary sample). Falls back to the plain kernel gradient when the
+// correction is off, so this is a transparent drop-in replacement.
+inline void standardViscosityGradient(const FluidModelView &fluid,
+                                      std::int64_t i, const Real *disp,
+                                      Real *out) {
+  if (!fluid.gradient_correction_enabled ||
+      fluid.gradient_correction_matrices == nullptr) {
+    SimulationKernel::gradW(disp, fluid.support_radius, out, fluid.sim2d,
+                            fluid.kernel_method);
+    return;
+  }
+  const Real distance =
+      std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]);
+  const Real kernel_value = SimulationKernel::W(
+      distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
+  correctedShapeGradient(
+      correctionMatrix(fluid.gradient_correction_matrices, i, kCorrectionRest),
+      disp, kernel_value, out);
+}
 
 struct ParallelParticleLoop {
   template <typename Operation>
@@ -117,12 +141,29 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
         fluid.neighborhood.fluid_volume_gradient + 3 * row_begin;
     const unsigned int *ids =
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
-#pragma omp simd reduction(+ : ax, ay, az)
+    const bool corrected = fluid.gradient_correction_enabled &&
+                           fluid.gradient_correction_matrices != nullptr;
+    const Real *J_i =
+        corrected ? correctionMatrix(fluid.gradient_correction_matrices, i,
+                                     kCorrectionRest)
+                  : nullptr;
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       Real dx[3];
       displacement(fluid.positions, i, j, dx);
-      const Real *vg = vg_row + 3 * k;
+      Real corrected_vg[3];
+      const Real *vg;
+      if (corrected) {
+        const Real distance = std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] +
+                                        dx[2] * dx[2]);
+        const Real kernel_value = SimulationKernel::W(
+            distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
+        correctedVolumeGradientAtI(J_i, dx, kernel_value, fluid.volumes[j],
+                                   corrected_vg);
+        vg = corrected_vg;
+      } else {
+        vg = vg_row + 3 * k;
+      }
       const Real dist2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
       const Real vel_diff[3] = {
           fluid.velocities[3 * i + 0] - fluid.velocities[3 * j + 0],
@@ -162,8 +203,7 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
           Real displacement[3];
           Real gradient[3];
           boundaryDisplacement(fluid, i, j, displacement);
-          SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
-                                  fluid.sim2d, fluid.kernel_method);
+          standardViscosityGradient(fluid, i, displacement, gradient);
           const Real *boundary_velocity =
               ((no_slip_wall && fluid.boundary_noslip_velocities != nullptr)
                    ? fluid.boundary_noslip_velocities

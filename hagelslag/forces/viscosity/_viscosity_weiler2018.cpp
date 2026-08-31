@@ -65,23 +65,6 @@ inline void addDyadicMatrix(const Real *gradient, const Real *displacement,
           coefficient * gradient[row] * displacement[column];
 }
 
-inline void invert3x3(const Real *matrix, Real *inverse) {
-  const Real determinant =
-      matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7]) -
-      matrix[1] * (matrix[3] * matrix[8] - matrix[5] * matrix[6]) +
-      matrix[2] * (matrix[3] * matrix[7] - matrix[4] * matrix[6]);
-  const Real scale = Real{1} / determinant;
-  inverse[0] = (matrix[4] * matrix[8] - matrix[5] * matrix[7]) * scale;
-  inverse[1] = (matrix[2] * matrix[7] - matrix[1] * matrix[8]) * scale;
-  inverse[2] = (matrix[1] * matrix[5] - matrix[2] * matrix[4]) * scale;
-  inverse[3] = (matrix[5] * matrix[6] - matrix[3] * matrix[8]) * scale;
-  inverse[4] = (matrix[0] * matrix[8] - matrix[2] * matrix[6]) * scale;
-  inverse[5] = (matrix[2] * matrix[3] - matrix[0] * matrix[5]) * scale;
-  inverse[6] = (matrix[3] * matrix[7] - matrix[4] * matrix[6]) * scale;
-  inverse[7] = (matrix[1] * matrix[6] - matrix[0] * matrix[7]) * scale;
-  inverse[8] = (matrix[0] * matrix[4] - matrix[1] * matrix[3]) * scale;
-}
-
 inline Real boundaryViscosityCoefficient(const FluidModelView &fluid,
                                          Real dynamic_viscosity, Real volume,
                                          Real density) {

@@ -61,6 +61,15 @@ public:
   const VorticityState &vorticityState() const { return vorticity_state_; }
   std::vector<Real> &kernelGradients() { return kernel_gradients_; }
 
+  // Backing storage for the opt-in RKPM gradient-correction matrices (one 3x3
+  // per particle). Resized by the caller when
+  // parameters().gradient_correction_enabled is set; empty otherwise, so the
+  // allocation and the per-step computation both disappear when the feature
+  // is off.
+  std::vector<Real> &gradientCorrectionMatrices() {
+    return gradient_correction_matrices_;
+  }
+
   FluidModelView fluidModelView() const;
 
 private:
@@ -75,6 +84,7 @@ private:
   ViscosityState viscosity_state_;
   VorticityState vorticity_state_;
   std::vector<Real> kernel_gradients_;
+  std::vector<Real> gradient_correction_matrices_;
 };
 
 } // namespace hagelslag

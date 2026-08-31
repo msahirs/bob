@@ -15,6 +15,8 @@
 #include "hagelslag/boundaries/_boundary_model_akinci2012.h"
 #include "hagelslag/boundaries/_boundary_no_slip.h"
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
+#include "hagelslag/forces/viscosity/_viscosity_bender2017.h"
+#include "hagelslag/forces/viscosity/_viscosity_takahashi2015.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
 #include "hagelslag/forces/vorticity/_vorticity_state.h"
@@ -22,6 +24,7 @@
 #include "hagelslag/sim/_scene_loader.h"
 #include "hagelslag/solvers/dfsph/_dfsph_simulation_factory.h"
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
+#include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_time_step.h"
 
@@ -564,8 +567,8 @@ void testSelectedViscosityWorkspaceOwnership() {
 
   hagelslag::ViscosityState bender(hagelslag::ViscosityMethod::Bender2017,
                                    particle_count);
-  require(bender.allocatedRealCount() == 48 * particle_count,
-          "Bender 2017 must own only its 48-real particle workspace");
+  require(bender.allocatedRealCount() == 51 * particle_count,
+          "Bender 2017 must own only its 51-real particle workspace");
   require(bender.view().method() == hagelslag::ViscosityMethod::Bender2017 &&
               bender.historyRealCount() == 0,
           "Bender 2017 selection must expose only Bender state");
@@ -577,6 +580,341 @@ void testSelectedViscosityWorkspaceOwnership() {
   require(weiler.view().method() == hagelslag::ViscosityMethod::Weiler2018 &&
               weiler.historyRealCount() == 3 * particle_count,
           "Weiler 2018 selection must expose its persistent history");
+}
+
+// Reproduces the "Rotating Cubes" experiment (Westhofen, Jeske & Bender,
+// SCA 2023, Sec. 6, Fig. 6): a particle-sampled cube placed in a rigid
+// rotational velocity field v(x) = omega x (x - center), with only the
+// Bender2017/Takahashi viscous force evaluated. A rigid rotation has zero
+// strain rate everywhere, so the physically correct viscous acceleration is
+// exactly zero. The paper reports that the plain (uncorrected) SPH gradient
+// fails to reconstruct this at the cube's free surface -- where the
+// neighbourhood is truncated -- introducing a spurious "ghost" viscous
+// acceleration that disintegrates the cube; every correction method (KGC,
+// MLS, RKPM) eliminates it, and the corrected cube "spins indefinitely while
+// conserving angular momentum".
+//
+// This test checks the RKPM (gradient_correction) path two ways: the ghost
+// acceleration at a corner particle (worst-case truncated neighbourhood) must
+// nearly vanish, and -- the property the paper actually claims -- the total
+// angular momentum the viscous impulse imparts must be zero to round-off,
+// which only holds if the impulse's two constraint gradients use their own
+// particles' correction matrices (Eq. 16's symmetric form; using J_i for both
+// silently breaks the equal-and-opposite pairing and leaks momentum).
+void testRotatingCubeTakahashi2015GradientCorrection() {
+  // Large enough that a corner particle still has a well-posed local 6x6
+  // strain-rate system. At 5 per axis a corner has so few neighbours that the
+  // system is degenerate for *both* variants, which measures the fixture's
+  // sampling rather than the correction.
+  constexpr int kParticlesPerAxis = 9;
+  constexpr std::int64_t particle_count =
+      kParticlesPerAxis * kParticlesPerAxis * kParticlesPerAxis;
+  const Real spacing = Real{0.1};
+  // Same discretisation the scene uses (SceneLoader: h = 2d, precomputed
+  // cubic); an ad-hoc h here changes the corner neighbourhood and with it
+  // whether the local 6x6 system is well posed at all.
+  const Real support_radius = Real{2} * spacing;
+  const Real half_extent = Real{0.5} * spacing * (kParticlesPerAxis - 1);
+
+  std::vector<Real> positions(3 * particle_count);
+  std::vector<Real> velocities(3 * particle_count);
+  std::vector<Real> densities(particle_count, Real{1000});
+  std::vector<Real> volumes(particle_count, spacing * spacing * spacing);
+  auto active_storage = std::make_unique<bool[]>(particle_count);
+  std::fill_n(active_storage.get(), particle_count, true);
+
+  // omega = (0, 0, omega_z): rotation about the cube's centre axis.
+  const Real omega_z = Real{2.0};
+  std::int64_t corner_particle = -1;
+  for (int ix = 0; ix < kParticlesPerAxis; ++ix) {
+    for (int iy = 0; iy < kParticlesPerAxis; ++iy) {
+      for (int iz = 0; iz < kParticlesPerAxis; ++iz) {
+        const std::int64_t p =
+            (static_cast<std::int64_t>(ix) * kParticlesPerAxis + iy) *
+                kParticlesPerAxis +
+            iz;
+        const Real x = ix * spacing - half_extent;
+        const Real y = iy * spacing - half_extent;
+        const Real z = iz * spacing - half_extent;
+        positions[3 * p + 0] = x;
+        positions[3 * p + 1] = y;
+        positions[3 * p + 2] = z;
+        // v = omega x r for omega = (0,0,omega_z): v = (-omega_z*y, omega_z*x, 0).
+        velocities[3 * p + 0] = -omega_z * y;
+        velocities[3 * p + 1] = omega_z * x;
+        velocities[3 * p + 2] = Real{0};
+        if (ix == 0 && iy == 0 && iz == 0)
+          corner_particle = p;
+      }
+    }
+  }
+  require(corner_particle >= 0, "corner particle must be found");
+
+  // Brute-force neighbourhood: fine at this particle count, and keeps the
+  // test independent of the production neighbourhood search.
+  std::vector<std::int64_t> offsets(particle_count + 1, 0);
+  std::vector<unsigned int> indices;
+  std::vector<Real> volume_gradients;
+  for (std::int64_t i = 0; i < particle_count; ++i) {
+    offsets[i] = static_cast<std::int64_t>(indices.size());
+    for (std::int64_t j = 0; j < particle_count; ++j) {
+      if (j == i)
+        continue;
+      Real disp[3];
+      hagelslag::displacement(positions.data(), i, j, disp);
+      const Real distance = std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] +
+                                      disp[2] * disp[2]);
+      if (distance >= support_radius)
+        continue;
+      Real gradient[3];
+      hagelslag::SimulationKernel::gradW(
+          disp, support_radius, gradient, false,
+          hagelslag::KernelMethod::PrecomputedCubic);
+      indices.push_back(static_cast<unsigned int>(j));
+      volume_gradients.push_back(volumes[j] * gradient[0]);
+      volume_gradients.push_back(volumes[j] * gradient[1]);
+      volume_gradients.push_back(volumes[j] * gradient[2]);
+    }
+  }
+  offsets[particle_count] = static_cast<std::int64_t>(indices.size());
+
+  hagelslag::FluidModelView fluid;
+  fluid.positions = positions.data();
+  fluid.velocities = velocities.data();
+  fluid.densities = densities.data();
+  fluid.volumes = volumes.data();
+  fluid.active = active_storage.get();
+  fluid.capacity = particle_count;
+  fluid.active_count = particle_count;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = support_radius;
+  fluid.sim2d = false;
+  fluid.kernel_method = hagelslag::KernelMethod::PrecomputedCubic;
+  fluid.neighborhood = {offsets.data(), indices.data(),
+                        volume_gradients.data(), nullptr, nullptr,
+                        nullptr, particle_count};
+
+  // Densities must come from the same kernel sum the solver assumes, not a
+  // uniform rho0 placeholder: Bender2017 divides by rho_i throughout, so a
+  // fabricated density that disagrees with this sampling makes the local 6x6
+  // systems inconsistent (degenerate at the corners) and would test the
+  // fixture rather than the correction.
+  std::vector<Real> neighbor_counts(particle_count, Real{0});
+  hagelslag::computeDensitiesAndNeighborhoodDataReplay(
+      fluid, densities.data(), neighbor_counts.data(),
+      volume_gradients.data(), nullptr);
+
+  hagelslag::SimulationParameters parameters;
+  parameters.viscosity = Real{0.1};
+  // The solver's shipped tolerance. A much tighter one makes the *uncorrected*
+  // fixed-point iteration run its full budget and diverge, which is a
+  // different failure from the ghost force this test is about.
+  // The viscous CG must converge: its residual is not a conservative force,
+  // so a loose tolerance leaves a spurious impulse that is larger than the
+  // effect under test (measured: |sum m a| = 3e2 at 1e-2, 7e-7 at 1e-10).
+  parameters.maximum_viscosity_iterations = 200;
+  parameters.maximum_viscosity_error = Real{1.0e-12};
+
+  struct GhostForce {
+    Real corner_magnitude;
+    Real angular_momentum_rate; // |sum_i m_i * r_i x a_i|, zero if conserving
+  };
+
+  const auto measureGhostForce = [&](bool correction_enabled) -> GhostForce {
+    std::vector<Real> correction_matrices;
+    if (correction_enabled) {
+      correction_matrices.resize(
+          hagelslag::kCorrectionMatrixStride * particle_count);
+      hagelslag::computeGradientCorrectionMatricesReplay(
+          fluid, correction_matrices.data());
+      fluid.gradient_correction_enabled = true;
+      fluid.gradient_correction_matrices = correction_matrices.data();
+    } else {
+      fluid.gradient_correction_enabled = false;
+      fluid.gradient_correction_matrices = nullptr;
+    }
+    std::vector<Real> accelerations(3 * particle_count, Real{0});
+    hagelslag::ViscosityTakahashi2015State state;
+    state.resize(particle_count);
+    hagelslag::applyViscosityTakahashi2015Replay(
+        fluid, parameters, Real{0.001}, accelerations.data(),
+        state.workspace());
+
+    const Real ax = accelerations[3 * corner_particle + 0];
+    const Real ay = accelerations[3 * corner_particle + 1];
+    const Real az = accelerations[3 * corner_particle + 2];
+
+    // The cube is centred on the origin, so r_i is just the position.
+    Real torque[3] = {Real{0}, Real{0}, Real{0}};
+    for (std::int64_t i = 0; i < particle_count; ++i) {
+      const Real mass = fluid.density0 * volumes[i];
+      const Real *r = positions.data() + 3 * i;
+      const Real *a = accelerations.data() + 3 * i;
+      torque[0] += mass * (r[1] * a[2] - r[2] * a[1]);
+      torque[1] += mass * (r[2] * a[0] - r[0] * a[2]);
+      torque[2] += mass * (r[0] * a[1] - r[1] * a[0]);
+    }
+    return {std::sqrt(ax * ax + ay * ay + az * az),
+            std::sqrt(torque[0] * torque[0] + torque[1] * torque[1] +
+                      torque[2] * torque[2])};
+  };
+
+  const GhostForce uncorrected = measureGhostForce(false);
+  const GhostForce corrected = measureGhostForce(true);
+
+  // The velocity field's own scale (omega*half_extent) makes "small" and
+  // "not small" concrete for this test's geometry and viscosity coefficient.
+  const Real velocity_scale = omega_z * half_extent;
+  require(std::isfinite(uncorrected.corner_magnitude) &&
+              uncorrected.corner_magnitude > Real{0.05} * velocity_scale,
+          "uncorrected viscosity must show a ghost acceleration on a rigid "
+          "rotation at a truncated (corner) neighbourhood, as Fig. 6 reports");
+  // Eq. 39 makes this exact, not merely small: grad v_i = Omega * M * J_i^T,
+  // and J_i = M^-1 with Eq. 30's matching m_j/rho_j weights collapses it to
+  // the rotation generator Omega identically, so the strain rate -- and hence
+  // the force -- is zero to round-off.
+  require(std::isfinite(corrected.corner_magnitude) &&
+              corrected.corner_magnitude <
+                  Real{1.0e-7} * uncorrected.corner_magnitude,
+          "RKPM-corrected viscosity must eliminate the ghost acceleration "
+          "for an exactly reconstructable rigid rotation");
+
+  // Angular momentum: the uncorrected model applies a net torque (this is the
+  // drift that disintegrates the cube), the corrected one must not, to
+  // round-off. The tolerance is relative to the uncorrected torque so it
+  // scales with the test's geometry rather than being an absolute magic
+  // number.
+  require(uncorrected.angular_momentum_rate > Real{0},
+          "uncorrected viscosity must impart a net torque on a rigid rotation");
+  require(corrected.angular_momentum_rate <
+              Real{1.0e-6} * uncorrected.angular_momentum_rate,
+          "RKPM-corrected viscosity must conserve angular momentum: its two "
+          "constraint gradients must use their own particles' correction "
+          "matrices so the pairwise impulses stay equal and opposite");
+}
+
+
+// The curl of a rigid rotation v = omega x r is exactly 2*omega everywhere,
+// including at a free surface. The uncorrected SPH curl cannot reproduce that
+// where the neighbourhood is truncated (Westhofen, Jeske & Bender, SCA 2023,
+// Fig. 4); the linear-consistent gradient must, since the field is linear.
+// This covers the vorticity path of the correction, which the rotating-cube
+// test does not touch.
+void testVorticityCurlOfRigidRotationIsExact() {
+  constexpr int kParticlesPerAxis = 9;
+  constexpr std::int64_t particle_count =
+      kParticlesPerAxis * kParticlesPerAxis * kParticlesPerAxis;
+  const Real spacing = Real{0.1};
+  const Real support_radius = Real{2} * spacing;
+  const Real half_extent = Real{0.5} * spacing * (kParticlesPerAxis - 1);
+  const Real omega_z = Real{2};
+
+  std::vector<Real> positions(3 * particle_count);
+  std::vector<Real> velocities(3 * particle_count);
+  std::vector<Real> densities(particle_count, Real{1000});
+  std::vector<Real> volumes(particle_count, spacing * spacing * spacing);
+  auto active = std::make_unique<bool[]>(particle_count);
+  std::fill_n(active.get(), particle_count, true);
+  std::int64_t corner = -1;
+  for (int ix = 0; ix < kParticlesPerAxis; ++ix)
+    for (int iy = 0; iy < kParticlesPerAxis; ++iy)
+      for (int iz = 0; iz < kParticlesPerAxis; ++iz) {
+        const std::int64_t p =
+            (static_cast<std::int64_t>(ix) * kParticlesPerAxis + iy) *
+                kParticlesPerAxis + iz;
+        const Real x = ix * spacing - half_extent;
+        const Real y = iy * spacing - half_extent;
+        positions[3 * p + 0] = x;
+        positions[3 * p + 1] = y;
+        positions[3 * p + 2] = iz * spacing - half_extent;
+        velocities[3 * p + 0] = -omega_z * y;
+        velocities[3 * p + 1] = omega_z * x;
+        velocities[3 * p + 2] = Real{0};
+        if (ix == 0 && iy == 0 && iz == 0)
+          corner = p;
+      }
+
+  std::vector<std::int64_t> offsets(particle_count + 1, 0);
+  std::vector<unsigned int> indices;
+  std::vector<Real> volume_gradients;
+  for (std::int64_t i = 0; i < particle_count; ++i) {
+    offsets[i] = static_cast<std::int64_t>(indices.size());
+    for (std::int64_t j = 0; j < particle_count; ++j) {
+      if (j == i)
+        continue;
+      Real disp[3];
+      hagelslag::displacement(positions.data(), i, j, disp);
+      const Real distance = std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] +
+                                      disp[2] * disp[2]);
+      if (distance >= support_radius)
+        continue;
+      Real gradient[3];
+      hagelslag::SimulationKernel::gradW(disp, support_radius, gradient, false,
+                                         hagelslag::KernelMethod::PrecomputedCubic);
+      indices.push_back(static_cast<unsigned int>(j));
+      for (int c = 0; c < 3; ++c)
+        volume_gradients.push_back(volumes[j] * gradient[c]);
+    }
+  }
+  offsets[particle_count] = static_cast<std::int64_t>(indices.size());
+
+  hagelslag::FluidModelView fluid;
+  fluid.positions = positions.data();
+  fluid.velocities = velocities.data();
+  fluid.densities = densities.data();
+  fluid.volumes = volumes.data();
+  fluid.active = active.get();
+  fluid.capacity = particle_count;
+  fluid.active_count = particle_count;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = support_radius;
+  fluid.kernel_method = hagelslag::KernelMethod::PrecomputedCubic;
+  fluid.neighborhood = {offsets.data(), indices.data(),
+                        volume_gradients.data(), nullptr, nullptr, nullptr,
+                        particle_count};
+  std::vector<Real> neighbor_counts(particle_count, Real{0});
+  hagelslag::computeDensitiesAndNeighborhoodDataReplay(
+      fluid, densities.data(), neighbor_counts.data(), volume_gradients.data(),
+      nullptr);
+
+  hagelslag::VorticityParameters parameters;
+  parameters.method = hagelslag::VorticityMethod::Liu2021;
+  // Leave the velocities untouched so the recorded vorticity is the curl of
+  // the exact rigid field rather than of a refined one.
+  parameters.refinement_coefficient = Real{0};
+
+  const auto cornerCurlError = [&](bool correction_enabled) -> Real {
+    std::vector<Real> correction_matrices;
+    if (correction_enabled) {
+      correction_matrices.resize(hagelslag::kCorrectionMatrixStride *
+                                 particle_count);
+      hagelslag::computeGradientCorrectionMatricesReplay(
+          fluid, correction_matrices.data());
+      fluid.gradient_correction_enabled = true;
+      fluid.gradient_correction_matrices = correction_matrices.data();
+    } else {
+      fluid.gradient_correction_enabled = false;
+      fluid.gradient_correction_matrices = nullptr;
+    }
+    std::vector<Real> working(velocities);
+    hagelslag::VorticityState state(parameters.method, particle_count);
+    hagelslag::applySelectedVorticityReplay(fluid, parameters, Real{0.001},
+                                            working.data(), state.view());
+    const Real *curl = state.historyValues();
+    // Exact curl of omega x r is 2*omega, here (0, 0, 2*omega_z).
+    const Real dx = curl[3 * corner + 0];
+    const Real dy = curl[3 * corner + 1];
+    const Real dz = curl[3 * corner + 2] - Real{2} * omega_z;
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  };
+
+  const Real uncorrected = cornerCurlError(false);
+  const Real corrected = cornerCurlError(true);
+  require(uncorrected > Real{0.05} * Real{2} * omega_z,
+          "uncorrected SPH curl must be wrong at a truncated neighbourhood");
+  require(corrected < Real{1.0e-6} * Real{2} * omega_z,
+          "linear-consistent curl must reproduce 2*omega exactly for a rigid "
+          "rotation, at the free surface as well as inside");
 }
 
 void testVorticityRefinementLiu2021() {
@@ -788,6 +1126,8 @@ int main() {
     testAkinciCFLUsesSampleVelocitiesAndPlanarKinematics();
     testBenderContactsDoNotSatisfyDFSPHDeficiencyCount();
     testSelectedViscosityWorkspaceOwnership();
+    testRotatingCubeTakahashi2015GradientCorrection();
+    testVorticityCurlOfRigidRotationIsExact();
     testVorticityRefinementLiu2021();
     testVorticityRefinementLiu2021TwoDimensionalScaling();
     testFluidModelActivePrefix();

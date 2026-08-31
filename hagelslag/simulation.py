@@ -177,6 +177,7 @@ class DFSPH:
             "standard": self._native.ViscosityMethod.Standard,
             "bender2017": self._native.ViscosityMethod.Bender2017,
             "weiler2018": self._native.ViscosityMethod.Weiler2018,
+            "takahashi2015": self._native.ViscosityMethod.Takahashi2015,
         }
         parameters.viscosity_method = viscosity_methods[
             self.config.viscosity_method.lower()
@@ -205,6 +206,9 @@ class DFSPH:
         parameters.maximum_viscosity_error = float(self.config.max_viscosity_error)
         parameters.weiler_tangential_distance_factor = float(
             self.config.weiler_tangential_distance_factor
+        )
+        parameters.gradient_correction_enabled = bool(
+            self.config.gradient_correction
         )
         parameters.gravity = self.config.gravity
         return parameters

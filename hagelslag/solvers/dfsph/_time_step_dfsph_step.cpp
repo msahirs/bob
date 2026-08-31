@@ -7,6 +7,7 @@
 
 #include "hagelslag/sim/_simulation.h"
 #include "hagelslag/solvers/dfsph/_step_record_dfsph.h"
+#include "hagelslag/solvers/sph/_gradient_correction.h"
 
 namespace hagelslag {
 
@@ -204,6 +205,20 @@ void TimeStepDFSPH::updateDensityAndFactor() {
       mutable_neighborhood.boundary_volume_gradient);
   computeDFSPHFactor(simulation_.fluidModelView(),
                      simulation_data_.factors().data());
+
+  // Opt-in RKPM gradient correction (see _gradient_correction.h): computed
+  // here, once per step, right after the density pass has refreshed the
+  // neighbour lists and boundary contacts it needs. Only the non-pressure
+  // force modules read this buffer -- computeDFSPHFactor above and every
+  // pressure/divergence solve call later in step() keep using the plain
+  // kernel gradient regardless of this flag.
+  if (simulation_.parameters().gradient_correction_enabled) {
+    std::vector<Real> &correction_matrices =
+        simulation_.gradientCorrectionMatrices();
+    correction_matrices.resize(kCorrectionMatrixStride * model.particleCount());
+    computeGradientCorrectionMatrices(simulation_.fluidModelView(),
+                                      correction_matrices.data());
+  }
 }
 
 } // namespace hagelslag

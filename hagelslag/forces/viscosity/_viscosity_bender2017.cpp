@@ -5,11 +5,44 @@
 
 #include <omp.h>
 
+#include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
 namespace hagelslag {
 namespace {
+
+// gradPhi_j(x_i) (Eq. 39): the constraint gradient of particle `centre`'s own
+// strain-rate row, evaluated with that particle's matrix J_centre. `disp` is
+// x_centre - x_other. Falls back to the plain gradW when the correction is
+// off, so every uncorrected result is bit-identical to before.
+//
+// Which particle's matrix belongs in a given term follows from which
+// constraint the term differentiates, not from which particle's loop it is
+// written in (see the impulse loop below): dC_i/dv_j uses J_i, dC_j/dv_i uses
+// J_j. Uncorrected the two coincide up to sign because gradW_ij = -gradW_ji;
+// corrected they do not, because J_i != J_j.
+inline void viscosityGradient(const FluidModelView &fluid, std::int64_t centre,
+                              const Real *disp, Real *out) {
+  if (!fluid.gradient_correction_enabled ||
+      fluid.gradient_correction_matrices == nullptr) {
+    SimulationKernel::gradW(disp, fluid.support_radius, out, fluid.sim2d,
+                            fluid.kernel_method);
+    return;
+  }
+  const Real distance = std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] +
+                                  disp[2] * disp[2]);
+  const Real kernel_value = SimulationKernel::W(
+      distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
+  // Bender2017 sums its strain rate with the particle mass m_j, not the SPH
+  // volume m_j/rho_j, so the matching matrix is the rest-volume one -- see
+  // kCorrectionRest. Pairing it with Eq. 30's m_j/rho_j matrix instead
+  // leaves a ~3% residual ghost force on a rigid rotation rather than zero.
+  correctedShapeGradient(
+      correctionMatrix(fluid.gradient_correction_matrices, centre,
+                       kCorrectionRest),
+      disp, kernel_value, out);
+}
 
 struct ParallelLoop {
   template <class Function> void particles(std::int64_t count, Function fn) {
@@ -129,7 +162,8 @@ template <class Loop>
 std::int64_t applyWith(const FluidModelView &fluid,
                        const SimulationParameters &parameters,
                        Real time_step_size, Real *accelerations, Real *target,
-                       Real *factors, Real *multipliers, Loop loop) {
+                       Real *factors, Real *multipliers,
+                       Real *velocity_estimate, Loop loop) {
   const std::int64_t count = fluid.active_count;
   loop.particles(count, [&](std::int64_t i, int) {
     Real factor[36] = {};
@@ -141,8 +175,7 @@ std::int64_t applyWith(const FluidModelView &fluid,
       const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
       Real displacement[3], gradient[3], neighbor_gradient[18];
       hagelslag::displacement(fluid.positions, i, j, displacement);
-      SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
-                              fluid.sim2d, fluid.kernel_method);
+      viscosityGradient(fluid, i, displacement, gradient);
       strainGradient(gradient, neighbor_gradient);
       const Real mass = fluid.density0 * fluid.volumes[j];
       const Real scale = Real{0.5} * inverse_density * mass;
@@ -179,18 +212,15 @@ std::int64_t applyWith(const FluidModelView &fluid,
             inverse[6 * row + column] * diagonal_inverse[column];
 
     Real strain[6] = {};
-#pragma omp simd reduction(+ : strain[:6])
     for (std::int64_t edge = begin; edge < end; ++edge) {
       const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
       const Real velocity_difference[3] = {
           fluid.velocities[3 * j] - fluid.velocities[3 * i],
           fluid.velocities[3 * j + 1] - fluid.velocities[3 * i + 1],
           fluid.velocities[3 * j + 2] - fluid.velocities[3 * i + 2]};
-      const Real *volume_gradient =
-          fluid.neighborhood.fluid_volume_gradient + 3 * edge;
-      const Real gradient[3] = {volume_gradient[0] / fluid.volumes[j],
-                                volume_gradient[1] / fluid.volumes[j],
-                                volume_gradient[2] / fluid.volumes[j]};
+      Real displacement[3], gradient[3];
+      hagelslag::displacement(fluid.positions, i, j, displacement);
+      viscosityGradient(fluid, i, displacement, gradient);
       addStrainRate(velocity_difference, gradient,
                     fluid.density0 * fluid.volumes[j], strain);
     }
@@ -200,31 +230,37 @@ std::int64_t applyWith(const FluidModelView &fluid,
       target[6 * i + component] = target_scale * strain[component];
   });
 
+  // Running velocity estimate the PCG iteration refines in place, matching
+  // SPlisHSPlasH Viscosity_Bender2017::step()'s `vi -= impulse`: each
+  // iteration's residual and impulse are computed from the velocity the
+  // *previous* iteration already produced, so the loop converges to a fixed
+  // point. accelerations[] is not that state -- it is only integrated into
+  // the particle's actual velocity once per time step, after every
+  // non-pressure force has run -- so accumulating each iteration's impulse
+  // into accelerations directly (and then feeding the full accumulation back
+  // into the next iteration's residual) would apply roughly iteration_count
+  // times too much correction instead of converging.
+  loop.particles(count, [&](std::int64_t i, int) {
+    velocity_estimate[3 * i + 0] = fluid.velocities[3 * i + 0];
+    velocity_estimate[3 * i + 1] = fluid.velocities[3 * i + 1];
+    velocity_estimate[3 * i + 2] = fluid.velocities[3 * i + 2];
+  });
+
   std::int64_t iteration = 0;
   while (iteration < parameters.maximum_viscosity_iterations) {
     loop.particles(count, [&](std::int64_t i, int) {
       Real constraint[6] = {};
       const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
       const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
-#pragma omp simd reduction(+ : constraint[:6])
       for (std::int64_t edge = begin; edge < end; ++edge) {
         const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
         const Real velocity_difference[3] = {
-            fluid.velocities[3 * j] + time_step_size * accelerations[3 * j] -
-                fluid.velocities[3 * i] - time_step_size * accelerations[3 * i],
-            fluid.velocities[3 * j + 1] +
-                time_step_size * accelerations[3 * j + 1] -
-                fluid.velocities[3 * i + 1] -
-                time_step_size * accelerations[3 * i + 1],
-            fluid.velocities[3 * j + 2] +
-                time_step_size * accelerations[3 * j + 2] -
-                fluid.velocities[3 * i + 2] -
-                time_step_size * accelerations[3 * i + 2]};
-        const Real *volume_gradient =
-            fluid.neighborhood.fluid_volume_gradient + 3 * edge;
-        const Real gradient[3] = {volume_gradient[0] / fluid.volumes[j],
-                                  volume_gradient[1] / fluid.volumes[j],
-                                  volume_gradient[2] / fluid.volumes[j]};
+            velocity_estimate[3 * j + 0] - velocity_estimate[3 * i + 0],
+            velocity_estimate[3 * j + 1] - velocity_estimate[3 * i + 1],
+            velocity_estimate[3 * j + 2] - velocity_estimate[3 * i + 2]};
+        Real displacement[3], gradient[3];
+        hagelslag::displacement(fluid.positions, i, j, displacement);
+        viscosityGradient(fluid, i, displacement, gradient);
         addStrainRate(velocity_difference, gradient,
                       fluid.density0 * fluid.volumes[j], constraint);
       }
@@ -248,42 +284,69 @@ std::int64_t applyWith(const FluidModelView &fluid,
       Real velocity_change[3] = {};
       const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
       const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
-#pragma omp simd reduction(+ : velocity_change[:3])
       for (std::int64_t edge = begin; edge < end; ++edge) {
         const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
-        const Real *volume_gradient =
-            fluid.neighborhood.fluid_volume_gradient + 3 * edge;
-        const Real gradient[3] = {volume_gradient[0] / fluid.volumes[j],
-                                  volume_gradient[1] / fluid.volumes[j],
-                                  volume_gradient[2] / fluid.volumes[j]};
-        Real gradient_transpose[18];
-        strainGradient(gradient, gradient_transpose);
+        Real displacement[3];
+        hagelslag::displacement(fluid.positions, i, j, displacement);
+
+        // The impulse carries two different constraints' gradients, and with
+        // a corrected kernel they are no longer the same vector up to sign:
+        //   lambda_i term is dC_i/dv_i -> gradPhi_j(x_i), matrix J_i
+        //   lambda_j term is dC_j/dv_i -> gradPhi_i(x_j), matrix J_j
+        // Using J_i for both would break the equal-and-opposite pairing
+        // between particle i's and particle j's impulses, which is what makes
+        // this force conserve linear and angular momentum (the paper's
+        // symmetric formula, Eq. 16). Uncorrected, gradient_j is exactly
+        // -gradW_ij, so `own` and `neighbor` below are identical and this
+        // reduces to the single-gradient form bit for bit.
+        Real gradient_own[3];
+        viscosityGradient(fluid, i, displacement, gradient_own);
+        const Real reversed[3] = {-displacement[0], -displacement[1],
+                                  -displacement[2]};
+        Real gradient_at_neighbor[3];
+        viscosityGradient(fluid, j, reversed, gradient_at_neighbor);
+        const Real gradient_neighbor[3] = {-gradient_at_neighbor[0],
+                                           -gradient_at_neighbor[1],
+                                           -gradient_at_neighbor[2]};
+
+        Real transpose_own[18];
+        Real transpose_neighbor[18];
+        strainGradient(gradient_own, transpose_own);
+        strainGradient(gradient_neighbor, transpose_neighbor);
+
         const Real mass_j = fluid.density0 * fluid.volumes[j];
-        Real lambda_sum[6];
-        for (int component = 0; component < 6; ++component) {
-          lambda_sum[component] =
-              mass_j / (fluid.densities[i] * fluid.densities[i]) *
-                  multipliers[6 * i + component] +
-              mass_j / (fluid.densities[j] * fluid.densities[j]) *
-                  multipliers[6 * j + component];
-        }
-        for (int component = 0; component < 3; ++component)
+        const Real weight_own =
+            mass_j / (fluid.densities[i] * fluid.densities[i]);
+        const Real weight_neighbor =
+            mass_j / (fluid.densities[j] * fluid.densities[j]);
+        for (int component = 0; component < 3; ++component) {
           for (int strain_component = 0; strain_component < 6;
-               ++strain_component)
+               ++strain_component) {
             velocity_change[component] -=
                 mass_j * Real{0.5} *
-                gradient_transpose[3 * strain_component + component] *
-                lambda_sum[strain_component];
+                (transpose_own[3 * strain_component + component] * weight_own *
+                     multipliers[6 * i + strain_component] +
+                 transpose_neighbor[3 * strain_component + component] *
+                     weight_neighbor * multipliers[6 * j + strain_component]);
+          }
+        }
       }
       for (int component = 0; component < 3; ++component)
-        accelerations[3 * i + component] +=
-            velocity_change[component] / time_step_size;
+        velocity_estimate[3 * i + component] += velocity_change[component];
     });
     ++iteration;
     if (total_error / (Real{6} * static_cast<Real>(count)) <
         parameters.maximum_viscosity_error)
       break;
   }
+
+  loop.particles(count, [&](std::int64_t i, int) {
+    for (int component = 0; component < 3; ++component)
+      accelerations[3 * i + component] +=
+          (velocity_estimate[3 * i + component] -
+           fluid.velocities[3 * i + component]) /
+          time_step_size;
+  });
 
   // Boundary XSPH friction, exactly as Viscosity_Bender2017::step().
   loop.particles(count, [&](std::int64_t i, int thread) {
@@ -338,6 +401,7 @@ void ViscosityBender2017State::resize(std::int64_t particle_count) {
   target_strain_rates_.resize(6 * particle_count);
   viscosity_factors_.resize(36 * particle_count);
   viscosity_multipliers_.resize(6 * particle_count);
+  velocity_estimate_.resize(3 * particle_count);
 }
 
 std::int64_t applyViscosityBender2017(const FluidModelView &fluid,
@@ -345,19 +409,22 @@ std::int64_t applyViscosityBender2017(const FluidModelView &fluid,
                                       Real time_step_size, Real *accelerations,
                                       Real *target_strain_rates,
                                       Real *viscosity_factors,
-                                      Real *viscosity_multipliers) {
+                                      Real *viscosity_multipliers,
+                                      Real *velocity_estimate) {
   return applyWith(fluid, parameters, time_step_size, accelerations,
                    target_strain_rates, viscosity_factors,
-                   viscosity_multipliers, ParallelLoop{});
+                   viscosity_multipliers, velocity_estimate, ParallelLoop{});
 }
 
 std::int64_t applyViscosityBender2017Replay(
     const FluidModelView &fluid, const SimulationParameters &parameters,
     Real time_step_size, Real *accelerations, Real *target_strain_rates,
-    Real *viscosity_factors, Real *viscosity_multipliers) {
+    Real *viscosity_factors, Real *viscosity_multipliers,
+    Real *velocity_estimate) {
   return applyWith(fluid, parameters, time_step_size, accelerations,
                    target_strain_rates, viscosity_factors,
-                   viscosity_multipliers, DifferentiableLoop{});
+                   viscosity_multipliers, velocity_estimate,
+                   DifferentiableLoop{});
 }
 
 } // namespace hagelslag

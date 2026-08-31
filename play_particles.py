@@ -34,7 +34,8 @@ from vispy.color import get_colormap  # noqa: E402
 
 class Player(QtWidgets.QMainWindow):
     def __init__(self, out: Path, stride: int, fps: int, vmax: float | None,
-                 size_scale: float = 1.6, frame_stride: int = 1):
+                 size_scale: float = 1.6, frame_stride: int = 1,
+                 up: str = "+y"):
         super().__init__()
         self.paths = sorted(glob.glob(str(out / "snapshot_*.npz")))
         if not self.paths:
@@ -64,7 +65,7 @@ class Player(QtWidgets.QMainWindow):
         # defaults to up="+z", which lays the container on its side.
         view.camera = scene.cameras.TurntableCamera(
             fov=38, distance=1.9 * float(np.max(self.hi - self.lo)),
-            elevation=10, azimuth=75, up="+y",
+            elevation=10, azimuth=75, up=up,
             center=tuple(0.5 * (self.lo + self.hi)),
         )
         self.view = view
@@ -250,6 +251,10 @@ class Player(QtWidgets.QMainWindow):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("output_dir", nargs="?", default="outputs/dambreak_T2")
+    ap.add_argument("--up", default="+y", choices=("+x", "+y", "+z"),
+                    help="world axis pointing up. The dam break runs under "
+                         "gravity along -y, but a scene spinning about z wants "
+                         "+z or its rotation axis lies sideways.")
     ap.add_argument("--stride", type=int, default=1,
                     help="spatial: draw every Nth particle within a frame")
     ap.add_argument("--frame-stride", type=int, default=1,
@@ -273,7 +278,7 @@ def main() -> None:
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     w = Player(Path(a.output_dir), a.stride, a.fps, a.vmax, a.size_scale,
-               a.frame_stride)
+               a.frame_stride, a.up)
 
     if a.save_video:
         # The canvas needs a realized GL context before render() returns

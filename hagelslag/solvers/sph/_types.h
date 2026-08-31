@@ -18,6 +18,7 @@ enum class ViscosityMethod : std::int32_t {
   Standard = 1,
   Bender2017 = 2,
   Weiler2018 = 3,
+  Takahashi2015 = 4,
 };
 
 enum class KernelMethod : std::int32_t {
@@ -46,6 +47,12 @@ struct SimulationParameters {
   Real maximum_viscosity_error = Real{1.0e-2};
   Real weiler_tangential_distance_factor = Real{0.5};
   std::int64_t maximum_boundary_contact_iterations = 100;
+  // Linearized RKPM gradient correction (Westhofen, Jeske & Bender, SCA 2023,
+  // Eq. 29-31), opt-in and off by default. Applies only to the non-pressure
+  // force gradients (viscosity, vorticity) and their boundary contacts; the
+  // DFSPH pressure/divergence solve always uses the plain kernel gradient.
+  // See hagelslag/solvers/sph/_gradient_correction.h.
+  bool gradient_correction_enabled = false;
 };
 
 } // namespace hagelslag

@@ -239,4 +239,28 @@ inline void displacement(const Real *x, int64_t i, int64_t j, Real *dx) {
   dx[2] = x[3 * i + 2] - x[3 * j + 2];
 }
 
+// Shared by the Weiler2018 viscosity solver's diagonal preconditioner blocks
+// and by the RKPM gradient-correction matrix (_gradient_correction.h): both
+// need a plain 3x3 inverse with no external dependency inside the
+// Enzyme-differentiated translation unit.
+inline bool invert3x3(const Real *matrix, Real *inverse) {
+  const Real determinant =
+      matrix[0] * (matrix[4] * matrix[8] - matrix[5] * matrix[7]) -
+      matrix[1] * (matrix[3] * matrix[8] - matrix[5] * matrix[6]) +
+      matrix[2] * (matrix[3] * matrix[7] - matrix[4] * matrix[6]);
+  if (determinant == Real{0})
+    return false;
+  const Real scale = Real{1} / determinant;
+  inverse[0] = (matrix[4] * matrix[8] - matrix[5] * matrix[7]) * scale;
+  inverse[1] = (matrix[2] * matrix[7] - matrix[1] * matrix[8]) * scale;
+  inverse[2] = (matrix[1] * matrix[5] - matrix[2] * matrix[4]) * scale;
+  inverse[3] = (matrix[5] * matrix[6] - matrix[3] * matrix[8]) * scale;
+  inverse[4] = (matrix[0] * matrix[8] - matrix[2] * matrix[6]) * scale;
+  inverse[5] = (matrix[2] * matrix[3] - matrix[0] * matrix[5]) * scale;
+  inverse[6] = (matrix[3] * matrix[7] - matrix[4] * matrix[6]) * scale;
+  inverse[7] = (matrix[1] * matrix[6] - matrix[0] * matrix[7]) * scale;
+  inverse[8] = (matrix[0] * matrix[4] - matrix[1] * matrix[3]) * scale;
+  return true;
+}
+
 } // namespace hagelslag

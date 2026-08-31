@@ -1,5 +1,7 @@
 #include "hagelslag/sim/_simulation.h"
 
+#include "hagelslag/solvers/sph/_gradient_correction.h"
+
 #include <utility>
 
 namespace hagelslag {
@@ -64,6 +66,12 @@ FluidModelView Simulation::fluidModelView() const {
   view.sim2d = simulation_2d_;
   view.kernel_method = parameters_.kernel_method;
   view.neighborhood = neighborhood_search_.neighborhoodData();
+  view.gradient_correction_enabled = parameters_.gradient_correction_enabled;
+  if (parameters_.gradient_correction_enabled &&
+      static_cast<std::int64_t>(gradient_correction_matrices_.size()) >=
+          kCorrectionMatrixStride * fluid_model_.particleCount()) {
+    view.gradient_correction_matrices = gradient_correction_matrices_.data();
+  }
   boundary_model_->addToFluidModelView(view);
   return view;
 }

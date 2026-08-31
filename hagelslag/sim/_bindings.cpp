@@ -111,7 +111,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .value("Disabled", ViscosityMethod::Disabled)
       .value("Standard", ViscosityMethod::Standard)
       .value("Bender2017", ViscosityMethod::Bender2017)
-      .value("Weiler2018", ViscosityMethod::Weiler2018);
+      .value("Weiler2018", ViscosityMethod::Weiler2018)
+      .value("Takahashi2015", ViscosityMethod::Takahashi2015);
   nb::enum_<VorticityMethod>(module, "VorticityMethod")
       .value("Disabled", VorticityMethod::Disabled)
       .value("Liu2021", VorticityMethod::Liu2021);
@@ -218,6 +219,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &SimulationParameters::weiler_tangential_distance_factor)
       .def_rw("maximum_boundary_contact_iterations",
               &SimulationParameters::maximum_boundary_contact_iterations)
+      .def_rw("gradient_correction_enabled",
+              &SimulationParameters::gradient_correction_enabled)
       .def_prop_rw(
           "gravity",
           [](const SimulationParameters &parameters) {

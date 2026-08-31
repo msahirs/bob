@@ -59,6 +59,14 @@ struct FluidModelView {
 
   NeighborhoodData neighborhood;
 
+  // Linearized RKPM gradient correction (see _gradient_correction.h), opt-in.
+  // When enabled, gradient_correction_matrices holds one row-major 3x3 J_i
+  // per particle [capacity, 9], refreshed every step alongside the kernel
+  // gradients. Null/false when the correction is off, which every consumer
+  // checks before touching the pointer.
+  bool gradient_correction_enabled = false;
+  const Real *gradient_correction_matrices = nullptr;
+
   // Fluid -> rigid reaction force accumulation for dynamic boundary bodies.
   // When body_force/body_torque are non-null, pressure acceleration adds the
   // reaction -m_i*a at the boundary contact point into per-thread, per-body
