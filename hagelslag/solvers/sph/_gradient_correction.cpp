@@ -151,4 +151,45 @@ void computeGradientCorrectionMatricesReplay(const FluidModelView &fluid,
   }
 }
 
+// Eq. (34): grad Phi_k(x_i) for every boundary contact, written to its own
+// buffer. It replaces V_k grad W_ik in the boundary pressure force and nowhere
+// else -- in particular not in the density-change predictor, which has to keep
+// matching the density the plain kernel sum measures.
+void correctBoundaryVolumeGradients(const FluidModelView &fluid,
+                                    const Real *correction_matrices,
+                                    Real *boundary_volume_gradient_corrected) {
+  if (boundary_volume_gradient_corrected == nullptr ||
+      correction_matrices == nullptr)
+    return;
+  const std::int64_t count = fluid.active_count;
+#pragma omp parallel for schedule(static)
+  for (std::int64_t i = 0; i < count; ++i) {
+    if (!fluid.active[i])
+      continue;
+    const Real *matrix =
+        correctionMatrix(correction_matrices, i, kCorrectionSph);
+    const std::int64_t contacts = boundaryNeighborCount(fluid, i);
+    for (std::int64_t ordinal = 0; ordinal < contacts; ++ordinal) {
+      std::int64_t slot = 0;
+      std::int64_t body = 0;
+      if (!boundaryNeighbor(fluid, i, ordinal, slot, body))
+        continue;
+      Real disp[3];
+      boundaryDisplacement(fluid, i, slot, disp);
+      const Real distance =
+          std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]);
+      const Real kernel_value = SimulationKernel::W(
+          distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
+      // Same slot indexing the density pass used for the plain cache.
+      const std::int64_t index =
+          hasVolumeMapBoundary(fluid)
+              ? slot
+              : fluid.neighborhood.boundary_neighbor_offsets[i] + ordinal;
+      correctedVolumeGradientAtI(matrix, disp, kernel_value,
+                                 fluid.boundary_volumes[slot],
+                                 boundary_volume_gradient_corrected + 3 * index);
+    }
+  }
+}
+
 } // namespace hagelslag

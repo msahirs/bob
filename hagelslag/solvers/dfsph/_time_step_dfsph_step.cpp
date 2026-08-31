@@ -197,28 +197,31 @@ void TimeStepDFSPH::updateDensityAndFactor() {
   MutableNeighborhoodData mutable_neighborhood =
       neighborhood_search.prepareNeighborhoodData(
           active_particle_count, simulation_.kernelGradients(),
-          boundary_slot_count);
+          boundary_slot_count,
+          simulation_.parameters().gradient_correction_enabled);
   FluidModelView fluid = simulation_.fluidModelView();
   computeDensitiesAndNeighborhoodData(
       fluid, model.densities(), simulation_data_.neighborCounts().data(),
       mutable_neighborhood.fluid_volume_gradient,
       mutable_neighborhood.boundary_volume_gradient);
-  computeDFSPHFactor(simulation_.fluidModelView(),
-                     simulation_data_.factors().data());
-
-  // Opt-in RKPM gradient correction (see _gradient_correction.h): computed
-  // here, once per step, right after the density pass has refreshed the
-  // neighbour lists and boundary contacts it needs. Only the non-pressure
-  // force modules read this buffer -- computeDFSPHFactor above and every
-  // pressure/divergence solve call later in step() keep using the plain
-  // kernel gradient regardless of this flag.
+  // The correction matrices need the densities, and the RKPM boundary
+  // gradients need the matrices. Both land in buffers the factor below does
+  // not read: computeDFSPHFactor and the density-change predictor stay on the
+  // uncorrected gradient on purpose, because Sec. 5.1 corrects the boundary
+  // pressure force alone (see NeighborhoodData).
   if (simulation_.parameters().gradient_correction_enabled) {
     std::vector<Real> &correction_matrices =
         simulation_.gradientCorrectionMatrices();
     correction_matrices.resize(kCorrectionMatrixStride * model.particleCount());
     computeGradientCorrectionMatrices(simulation_.fluidModelView(),
                                       correction_matrices.data());
+    // Sec. 5.1: the boundary pressure force, Eq. 32 -> Eq. 34.
+    correctBoundaryVolumeGradients(
+        simulation_.fluidModelView(), correction_matrices.data(),
+        mutable_neighborhood.boundary_volume_gradient_corrected);
   }
+  computeDFSPHFactor(simulation_.fluidModelView(),
+                     simulation_data_.factors().data());
 }
 
 } // namespace hagelslag

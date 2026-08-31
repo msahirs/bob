@@ -35,7 +35,9 @@ from vispy.color import get_colormap  # noqa: E402
 class Player(QtWidgets.QMainWindow):
     def __init__(self, out: Path, stride: int, fps: int, vmax: float | None,
                  size_scale: float = 1.6, frame_stride: int = 1,
-                 up: str = "+y"):
+                 up: str = "+y", show_boundary: bool = False,
+                 elevation: float = 10.0, azimuth: float = 75.0,
+                 distance_scale: float = 1.9, track: bool = False):
         super().__init__()
         self.paths = sorted(glob.glob(str(out / "snapshot_*.npz")))
         if not self.paths:
@@ -63,9 +65,20 @@ class Player(QtWidgets.QMainWindow):
         view = self.canvas.central_widget.add_view()
         # up="+y": gravity is -Y in the solver, but vispy's TurntableCamera
         # defaults to up="+z", which lays the container on its side.
+        # Tracking reframes on the particles every step, so the camera
+        # distance has to come from how big *they* are, not from the domain:
+        # a scene where the fluid travels a hundred metres has a domain two
+        # orders of magnitude larger than the thing being looked at.
+        self.track = track
+        span = float(np.max(self.hi - self.lo))
+        if track:
+            first = np.load(sorted(glob.glob(str(out / "snapshot_*.npz")))[0])
+            extent = np.ptp(first["positions"], axis=0)
+            span = float(np.max(extent)) or span
         view.camera = scene.cameras.TurntableCamera(
-            fov=38, distance=1.9 * float(np.max(self.hi - self.lo)),
-            elevation=10, azimuth=75, up=up,
+            fov=38,
+            distance=distance_scale * span,
+            elevation=elevation, azimuth=azimuth, up=up,
             center=tuple(0.5 * (self.lo + self.hi)),
         )
         self.view = view
@@ -81,6 +94,24 @@ class Player(QtWidgets.QMainWindow):
 
         # spherical=True shades each marker as a real sphere; scaling="scene"
         # sizes it in world units so it stays physically sized while zooming.
+        # Boundary samples first, so the fluid draws over them. They never
+        # move, so this is set once rather than per frame. Drawn flat grey and
+        # a little smaller than the fluid: the wall should read as a surface
+        # the fluid sits on, not compete with it for attention.
+        boundary_file = out / "boundary.npz"
+        if show_boundary and boundary_file.exists():
+            b = np.load(boundary_file)["positions"]
+            scene.visuals.Markers(
+                parent=view.scene, scaling="scene", spherical=True,
+                pos=b, face_color=(0.62, 0.64, 0.68, 1.0), edge_width=0,
+                size=float(b.dtype.type(self.diameter)) * 0.8 * self.size_scale,
+            )
+            self.n_boundary = len(b)
+        else:
+            if show_boundary:
+                print(f"no boundary.npz in {out}; drawing fluid only")
+            self.n_boundary = 0
+
         self.pts = scene.visuals.Markers(parent=view.scene, scaling="scene",
                                          spherical=True)
         self.cmap = get_colormap("turbo")
@@ -118,11 +149,18 @@ class Player(QtWidgets.QMainWindow):
         top = self.vmax or max(float(np.percentile(v, 99)), 1e-3)
         self.pts.set_data(p, face_color=self.cmap.map(np.clip(v / top, 0, 1)),
                           size=self.diameter * self.size_scale, edge_width=0)
+        if self.track:
+            # Orbit about the particles rather than a fixed point, so they stay
+            # framed while they travel. Only the centre moves; the user's own
+            # orbit, zoom and pan are all preserved.
+            self.view.camera.center = tuple(p.mean(axis=0))
         self.label.setText(
             f"frame {self.index + 1:>4}/{len(self.paths)}"
             f"{f' (of {self.n_available} every {self.frame_stride})' if self.frame_stride > 1 else ''}"
             f"   t={float(s['time']):6.3f}s   "
-            f"N={len(p):,}   max|v|={v.max():.2f} m/s"
+            f"N={len(p):,}"
+            f"{f' (+{self.n_boundary:,} boundary)' if self.n_boundary else ''}"
+            f"   max|v|={v.max():.2f} m/s"
             f"{'' if self.playing else '   [paused]'}"
         )
         self.canvas.update()
@@ -251,6 +289,15 @@ class Player(QtWidgets.QMainWindow):
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("output_dir", nargs="?", default="outputs/dambreak_T2")
+    ap.add_argument("--track", action="store_true",
+                    help="keep the camera centred on the particles as they move")
+    ap.add_argument("--elevation", type=float, default=10.0,
+                    help="camera elevation; a near-horizontal default looks "
+                         "along a tilted plane edge-on")
+    ap.add_argument("--azimuth", type=float, default=75.0)
+    ap.add_argument("--distance-scale", type=float, default=1.9)
+    ap.add_argument("--boundary", action="store_true",
+                    help="draw the static boundary samples from boundary.npz")
     ap.add_argument("--up", default="+y", choices=("+x", "+y", "+z"),
                     help="world axis pointing up. The dam break runs under "
                          "gravity along -y, but a scene spinning about z wants "
@@ -278,7 +325,8 @@ def main() -> None:
 
     app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
     w = Player(Path(a.output_dir), a.stride, a.fps, a.vmax, a.size_scale,
-               a.frame_stride, a.up)
+               a.frame_stride, a.up, a.boundary,
+               a.elevation, a.azimuth, a.distance_scale, a.track)
 
     if a.save_video:
         # The canvas needs a realized GL context before render() returns

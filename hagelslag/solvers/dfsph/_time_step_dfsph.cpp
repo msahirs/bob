@@ -76,8 +76,15 @@ void computePressureAccelerationForParticle(
       if (!boundaryNeighbor(fluid, particle, boundary_index, slot, body))
         continue;
       Real grad_storage[3];
+      // Sec. 5.1, Eq. (32) -> Eq. (34): the boundary pressure force is the one
+      // term the correction replaces, V_k grad W_ik -> grad Phi_k(x_i). Null
+      // whenever the correction is off, which falls through to the plain
+      // cache below.
       const Real *volume_gradient =
-          boundaryVolumeGradient(fluid, particle, boundary_index, slot);
+          correctedBoundaryVolumeGradient(fluid, particle, boundary_index, slot);
+      if (volume_gradient == nullptr)
+        volume_gradient =
+            boundaryVolumeGradient(fluid, particle, boundary_index, slot);
       if (volume_gradient == nullptr) {
         Real dx[3];
         boundaryDisplacement(fluid, particle, slot, dx);

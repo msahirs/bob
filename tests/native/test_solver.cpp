@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,6 +27,7 @@
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
+#include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_time_step.h"
 
 namespace {
@@ -187,7 +189,7 @@ void testStandardViscosityFluidTerm(bool simulation_2d) {
   fluid.support_radius = support_radius;
   fluid.sim2d = simulation_2d;
   fluid.neighborhood = {offsets,          indices, gradients,
-                        boundary_offsets, nullptr, nullptr, 2};
+                        boundary_offsets, nullptr, nullptr, nullptr, 2};
   hagelslag::SimulationParameters parameters;
   parameters.viscosity = Real{0.01};
   parameters.boundary_viscosity = Real{0};
@@ -241,7 +243,7 @@ void testStandardViscosityAkinciBoundaryTerm() {
   fluid.density0 = Real{1000};
   fluid.support_radius = support_radius;
   fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
-                        boundary_offsets, boundary_indices, nullptr, 1};
+                        boundary_offsets, boundary_indices, nullptr, nullptr, 1};
   hagelslag::SimulationParameters parameters;
   parameters.viscosity = Real{0};
   parameters.boundary_viscosity = Real{0.02};
@@ -307,7 +309,7 @@ void testAdamiNoSlipWallVelocities() {
   fluid.support_radius = support_radius;
   fluid.kernel_method = hagelslag::KernelMethod::Cubic;
   fluid.neighborhood = {fluid_offsets,    nullptr,          nullptr,
-                        boundary_offsets, boundary_indices, nullptr, 2};
+                        boundary_offsets, boundary_indices, nullptr, nullptr, 2};
 
   hagelslag::BoundaryNoSlipVelocities no_slip;
   no_slip.update(fluid, wall_velocities, 2);
@@ -692,7 +694,7 @@ void testRotatingCubeTakahashi2015GradientCorrection() {
   fluid.kernel_method = hagelslag::KernelMethod::PrecomputedCubic;
   fluid.neighborhood = {offsets.data(), indices.data(),
                         volume_gradients.data(), nullptr, nullptr,
-                        nullptr, particle_count};
+                        nullptr, nullptr, particle_count};
 
   // Densities must come from the same kernel sum the solver assumes, not a
   // uniform rho0 placeholder: Bender2017 divides by rho_i throughout, so a
@@ -800,6 +802,138 @@ void testRotatingCubeTakahashi2015GradientCorrection() {
 // Fig. 4); the linear-consistent gradient must, since the field is linear.
 // This covers the vorticity path of the correction, which the rotating-cube
 // test does not touch.
+
+// Sec. 5.1 / Fig. 3: the normal of an irregularly sampled flat boundary,
+// n_i = sum_k Psi_k gradW_ik (Eq. 33), is wrong wherever the sampling is not
+// perfectly regular, which is what tilts the boundary pressure force and makes
+// a grid dropped on an inclined plane drift (Fig. 5). Replacing the kernel
+// gradient with the corrected shape function (Eq. 32 -> Eq. 34) fits a plane
+// through the boundary sampling exactly, so the normal comes back exact.
+//
+// This drives the shipped path -- computeGradientCorrectionMatricesReplay
+// followed by correctBoundaryVolumeGradients, which rewrites the same cache
+// the pressure solve reads.
+void testCorrectedBoundaryNormalIsExact() {
+  const Real spacing = Real{0.1};
+  const Real support_radius = Real{2} * spacing;
+  const Real volume = spacing * spacing * spacing;
+
+  // Wall in the y = 0 plane, jittered in x/z so the sampling is irregular.
+  std::vector<Real> wall;
+  std::mt19937 rng(4);
+  std::uniform_real_distribution<Real> jitter(Real{-0.35}, Real{0.35});
+  for (int a = -5; a <= 5; ++a) {
+    for (int b = -5; b <= 5; ++b) {
+      wall.push_back(a * spacing + jitter(rng) * spacing);
+      wall.push_back(Real{0});
+      wall.push_back(b * spacing + jitter(rng) * spacing);
+    }
+  }
+  const std::int64_t wall_count = static_cast<std::int64_t>(wall.size() / 3);
+  std::vector<Real> wall_volumes(wall_count, volume);
+
+  // A single fluid particle sitting one spacing above the wall: apart from
+  // itself its neighbourhood is only boundary particles, as in the paper's
+  // Grid Model.
+  const Real position[3] = {Real{0}, spacing, Real{0}};
+  const Real velocity[3] = {Real{0}, Real{0}, Real{0}};
+  Real density = Real{1000};
+  Real fluid_volume = volume;
+  bool active = true;
+  const std::int64_t fluid_offsets[2] = {0, 0};   // no fluid neighbours
+
+  std::vector<std::int64_t> boundary_offsets = {0, wall_count};
+  std::vector<unsigned int> boundary_indices(wall_count);
+  for (std::int64_t k = 0; k < wall_count; ++k)
+    boundary_indices[k] = static_cast<unsigned int>(k);
+  std::vector<Real> boundary_gradient(3 * wall_count, Real{0});
+
+  hagelslag::FluidModelView fluid;
+  fluid.positions = position;
+  fluid.velocities = velocity;
+  fluid.densities = &density;
+  fluid.volumes = &fluid_volume;
+  fluid.active = &active;
+  fluid.capacity = 1;
+  fluid.active_count = 1;
+  fluid.density0 = Real{1000};
+  fluid.support_radius = support_radius;
+  fluid.kernel_method = hagelslag::KernelMethod::PrecomputedCubic;
+  fluid.boundary_positions = wall.data();
+  fluid.boundary_volumes = wall_volumes.data();
+  fluid.boundary_count = wall_count;
+  fluid.boundary_representation =
+      hagelslag::BoundaryRepresentation::ParticleSamples;
+  fluid.neighborhood = {fluid_offsets,           nullptr,
+                        nullptr,                 boundary_offsets.data(),
+                        boundary_indices.data(), boundary_gradient.data(),
+                        nullptr,                 1};
+
+  const auto normalAngleDegrees = [&](bool corrected) {
+    // Uncorrected cache: V_k gradW_ik, exactly what the density pass stores.
+    for (std::int64_t k = 0; k < wall_count; ++k) {
+      Real dx[3], gradient[3];
+      hagelslag::boundaryDisplacement(fluid, 0, k, dx);
+      hagelslag::SimulationKernel::gradW(dx, support_radius, gradient, false,
+                                         fluid.kernel_method);
+      for (int c = 0; c < 3; ++c)
+        boundary_gradient[3 * k + c] = wall_volumes[k] * gradient[c];
+    }
+    // The correction writes to its own buffer and must leave the plain cache
+    // alone: the DFSPH factor and the density-change predictor read that one,
+    // and Sec. 5.1 corrects only the pressure force.
+    std::vector<Real> plain_before = boundary_gradient;
+    std::vector<Real> corrected_gradient(3 * wall_count, Real{0});
+    std::vector<Real> matrices(hagelslag::kCorrectionMatrixStride, Real{0});
+    if (corrected) {
+      hagelslag::computeGradientCorrectionMatricesReplay(fluid,
+                                                         matrices.data());
+      hagelslag::correctBoundaryVolumeGradients(fluid, matrices.data(),
+                                                corrected_gradient.data());
+      for (std::size_t entry = 0; entry < plain_before.size(); ++entry)
+        require(plain_before[entry] == boundary_gradient[entry],
+                "the boundary correction must not touch the plain gradient "
+                "cache the density path reads");
+    } else {
+      corrected_gradient = boundary_gradient;
+    }
+    Real normal[3] = {Real{0}, Real{0}, Real{0}};
+    for (std::int64_t k = 0; k < wall_count; ++k)
+      for (int c = 0; c < 3; ++c)
+        normal[c] += fluid.density0 * corrected_gradient[3 * k + c];
+    const Real length = std::sqrt(normal[0] * normal[0] +
+                                  normal[1] * normal[1] +
+                                  normal[2] * normal[2]);
+    require(length > Real{0}, "boundary normal must be non-degenerate");
+    if (corrected) {
+      // The wall samples all lie in one plane, so writing x_k - x_i as
+      // t_k - h e_y with t_k in-plane and taking the y column of the
+      // reproducing condition sum_k gradPhi_k (x) (x_k - x_i) = I leaves
+      // sum_k gradPhi_k = -(1/h) e_y. So the corrected normal is pinned in
+      // magnitude as well as direction: |n| = rho0 / h, with h the height
+      // above the plane, independent of the sampling. That is the whole of
+      // Sec. 5.1's "completely eliminates any non-physical drift or jumping"
+      // -- every particle at a given height feels the identical force, so a
+      // grid resting on the plane translates rigidly.
+      const Real expected = fluid.density0 / position[1];
+      require(std::abs(length - expected) <= Real{1.0e-5} * expected,
+              "the corrected boundary normal must have magnitude rho0/height");
+    }
+    // The wall is the y = 0 plane, so the exact normal is +/- y.
+    const Real cosine = std::abs(normal[1] / length);
+    return std::acos(std::min(Real{1}, cosine)) * Real{180} /
+           Real{3.14159265358979323846};
+  };
+
+  const Real uncorrected = normalAngleDegrees(false);
+  const Real corrected = normalAngleDegrees(true);
+  require(uncorrected > Real{1},
+          "an irregularly sampled wall must tilt the uncorrected SPH normal");
+  require(corrected < Real{1.0e-6},
+          "the corrected boundary shape function fits the wall plane exactly, "
+          "so the normal must be exact (Sec. 5.1, Fig. 3)");
+}
+
 void testVorticityCurlOfRigidRotationIsExact() {
   constexpr int kParticlesPerAxis = 9;
   constexpr std::int64_t particle_count =
@@ -870,7 +1004,7 @@ void testVorticityCurlOfRigidRotationIsExact() {
   fluid.support_radius = support_radius;
   fluid.kernel_method = hagelslag::KernelMethod::PrecomputedCubic;
   fluid.neighborhood = {offsets.data(), indices.data(),
-                        volume_gradients.data(), nullptr, nullptr, nullptr,
+                        volume_gradients.data(), nullptr, nullptr, nullptr, nullptr,
                         particle_count};
   std::vector<Real> neighbor_counts(particle_count, Real{0});
   hagelslag::computeDensitiesAndNeighborhoodDataReplay(
@@ -957,7 +1091,7 @@ void testVorticityRefinementLiu2021() {
   fluid.support_radius = Real{0.3};
   fluid.sim2d = true;
   fluid.neighborhood = {offsets, indices, volume_gradients,
-                        nullptr, nullptr, nullptr, particle_count};
+                        nullptr, nullptr, nullptr, nullptr, particle_count};
   hagelslag::VorticityParameters parameters;
   parameters.method = hagelslag::VorticityMethod::Liu2021;
   hagelslag::VorticityState parallel_state(parameters.method, particle_count);
@@ -1042,7 +1176,7 @@ void testVorticityRefinementLiu2021TwoDimensionalScaling() {
     fluid.support_radius = Real{0.3} * scale;
     fluid.sim2d = true;
     fluid.neighborhood = {offsets, indices, volume_gradients,
-                          nullptr, nullptr, nullptr, particle_count};
+                          nullptr, nullptr, nullptr, nullptr, particle_count};
     hagelslag::VorticityParameters parameters;
     parameters.method = hagelslag::VorticityMethod::Liu2021;
     hagelslag::VorticityState state(parameters.method, particle_count);
@@ -1127,6 +1261,7 @@ int main() {
     testBenderContactsDoNotSatisfyDFSPHDeficiencyCount();
     testSelectedViscosityWorkspaceOwnership();
     testRotatingCubeTakahashi2015GradientCorrection();
+    testCorrectedBoundaryNormalIsExact();
     testVorticityCurlOfRigidRotationIsExact();
     testVorticityRefinementLiu2021();
     testVorticityRefinementLiu2021TwoDimensionalScaling();

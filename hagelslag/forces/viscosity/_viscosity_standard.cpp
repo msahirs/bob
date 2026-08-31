@@ -11,11 +11,38 @@
 namespace hagelslag {
 namespace {
 
-// One-sided corrected gradient (Eq. 31), evaluated with the fluid particle's
-// own matrix J_i -- the role every gradW_ij/boundary gradW use in this file
-// already plays. `disp` is x_i minus the neighbour (fluid particle j, or a
-// boundary sample). Falls back to the plain kernel gradient when the
-// correction is off, so this is a transparent drop-in replacement.
+// Averaged correction matrix for a fluid pair, 0.5*(J_i + J_j).
+//
+// The plain kernel gradient is exactly antisymmetric, gradW_ij = -gradW_ji,
+// and that is what makes the pairwise viscous accelerations equal and
+// opposite. A one-sided corrected gradient -J_i x_ij W is not: swapping i and
+// j gives -J_j x_ji W, which is not its negative because J_i != J_j. Using it
+// here cost this model an order of magnitude in momentum conservation
+// (measured: linear error 4.9e-4 -> 4.2e-3 per step).
+//
+// Averaging the two matrices restores the property exactly -- with
+// M = 0.5*(J_i + J_j), g_ij = -M x_ij W flips sign under the swap since M is
+// symmetric in i,j and x_ij is antisymmetric -- so conservation returns to the
+// uncorrected model's own level while the gradient stays linear consistent to
+// the accuracy of the averaged matrix.
+//
+// Takahashi2015 does not need this: its Eq. 38 already carries both
+// gradPhi_j(x_i) and gradPhi_i(x_j) explicitly, which is the paper's symmetric
+// formula (Eq. 16). This model has only one gradient per pair, so the
+// symmetry has to live in the matrix instead.
+inline void averagedCorrectionMatrix(const FluidModelView &fluid,
+                                     std::int64_t i, std::int64_t j,
+                                     Real *out) {
+  const Real *a = correctionMatrix(fluid.gradient_correction_matrices, i,
+                                   kCorrectionRest);
+  const Real *b = correctionMatrix(fluid.gradient_correction_matrices, j,
+                                   kCorrectionRest);
+  for (int entry = 0; entry < 9; ++entry)
+    out[entry] = Real{0.5} * (a[entry] + b[entry]);
+}
+
+// Boundary samples carry no correction matrix of their own, so the fluid
+// particle's own J_i is all there is -- the one-sided form of Eq. 34.
 inline void standardViscosityGradient(const FluidModelView &fluid,
                                       std::int64_t i, const Real *disp,
                                       Real *out) {
@@ -143,10 +170,6 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
     const bool corrected = fluid.gradient_correction_enabled &&
                            fluid.gradient_correction_matrices != nullptr;
-    const Real *J_i =
-        corrected ? correctionMatrix(fluid.gradient_correction_matrices, i,
-                                     kCorrectionRest)
-                  : nullptr;
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       Real dx[3];
@@ -158,8 +181,10 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
                                         dx[2] * dx[2]);
         const Real kernel_value = SimulationKernel::W(
             distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
-        correctedVolumeGradientAtI(J_i, dx, kernel_value, fluid.volumes[j],
-                                   corrected_vg);
+        Real averaged[9];
+        averagedCorrectionMatrix(fluid, i, j, averaged);
+        correctedVolumeGradientAtI(averaged, dx, kernel_value,
+                                   fluid.volumes[j], corrected_vg);
         vg = corrected_vg;
       } else {
         vg = vg_row + 3 * k;

@@ -24,12 +24,29 @@ struct NeighborhoodData {
   // Layout matches boundary_neighbor_offsets for particle samples, and is
   // [body, particle] for a volume map, mirroring the boundary volume buffers.
   const Real *boundary_volume_gradient = nullptr;
+  // The same contacts under the RKPM shape function of Eq. (31), i.e.
+  // grad Phi_k(x_i) in place of V_k grad W_ik. Null unless the gradient
+  // correction is enabled.
+  //
+  // This is deliberately a second buffer rather than a rewrite of the one
+  // above. Sec. 5.1 corrects exactly one term, the boundary pressure force of
+  // Eq. (32) -> Eq. (34); it does not correct the density. DFSPH's factor and
+  // its density-change predictor sum this same cache to estimate D rho / Dt,
+  // and that estimate is only meaningful while it is the time derivative of
+  // the density the density pass actually measures -- which is the plain
+  // kernel sum. Feed the corrected gradient into the predictor and the solve
+  // converges (p_iter stays at 2) against a quantity that is no longer the
+  // real density error, so the true density walks off unchecked: on a grid
+  // sliding down an irregularly sampled plane it reaches 1137 kg/m^3 and
+  // ejects particles off the boundary at 8 m/s.
+  const Real *boundary_volume_gradient_corrected = nullptr;
   std::int64_t particle_count = 0;
 };
 
 struct MutableNeighborhoodData {
   Real *fluid_volume_gradient = nullptr;
   Real *boundary_volume_gradient = nullptr;
+  Real *boundary_volume_gradient_corrected = nullptr;
 };
 
 } // namespace hagelslag

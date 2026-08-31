@@ -491,7 +491,9 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       context->fluid_neighbor_offsets,    context->fluid_neighbor_indices,
       state->fluid_volume_gradients,      context->boundary_neighbor_offsets,
       context->boundary_neighbor_indices, state->boundary_volume_gradients,
-      particle_count};
+      // The replay reconstructs the RKPM boundary gradients itself where it
+      // needs them, so it carries no cache of its own here.
+      nullptr, particle_count};
   fluid.body_force = state->body_forces;
   fluid.body_torque = state->body_torques;
   fluid.body_position = context->body_positions;

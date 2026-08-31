@@ -25,6 +25,7 @@ public:
   bool initialized = false;
   Real *fluid_volume_gradient = nullptr;
   std::vector<Real> boundary_volume_gradient;
+  std::vector<Real> boundary_volume_gradient_corrected;
   std::vector<std::int64_t> fluid_neighbor_offsets;
   std::vector<unsigned int> fluid_neighbor_indices;
   std::vector<std::int64_t> boundary_neighbor_offsets;
@@ -81,7 +82,7 @@ NeighborhoodSearchStatistics NeighborhoodSearch::findNeighbors(
 
 MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::int64_t active_particle_count, std::vector<Real> &kernel_gradients,
-    std::int64_t boundary_slot_count) {
+    std::int64_t boundary_slot_count, bool gradient_correction) {
   Implementation &state = *implementation_;
   const auto &fluid_particles = state.search.point_set(0);
   const int scan_block_count = static_cast<int>(
@@ -160,9 +161,20 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
           : state.boundary_neighbor_offsets[active_particle_count];
   state.boundary_volume_gradient.assign(
       static_cast<std::size_t>(3 * boundary_slots), Real{0});
+  // Sized only when the correction is on, so it costs nothing when off.
+  if (gradient_correction) {
+    state.boundary_volume_gradient_corrected.assign(
+        static_cast<std::size_t>(3 * boundary_slots), Real{0});
+  } else {
+    state.boundary_volume_gradient_corrected.clear();
+    state.boundary_volume_gradient_corrected.shrink_to_fit();
+  }
   state.neighborhood_ready = true;
   return {state.fluid_volume_gradient,
-          state.boundary_volume_gradient.data()};
+          state.boundary_volume_gradient.data(),
+          state.boundary_volume_gradient_corrected.empty()
+              ? nullptr
+              : state.boundary_volume_gradient_corrected.data()};
 }
 
 NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
@@ -177,6 +189,9 @@ NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
           state.boundary_volume_gradient.empty()
               ? nullptr
               : state.boundary_volume_gradient.data(),
+          state.boundary_volume_gradient_corrected.empty()
+              ? nullptr
+              : state.boundary_volume_gradient_corrected.data(),
           state.active_particle_count};
 }
 

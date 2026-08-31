@@ -41,9 +41,13 @@ public:
   // Particle-sample boundaries have one slot per neighbour-list edge, which
   // this class knows; a volume map has one per (body, particle), which it does
   // not, so a positive value overrides.
+  // `gradient_correction` additionally sizes the buffer holding the RKPM
+  // boundary contact gradients of Eq. (31), which only the boundary pressure
+  // force reads.
   prepareNeighborhoodData(std::int64_t active_particle_count,
                           std::vector<Real> &kernel_gradients,
-                          std::int64_t boundary_slot_count = 0);
+                          std::int64_t boundary_slot_count = 0,
+                          bool gradient_correction = false);
   NeighborhoodData neighborhoodData() const;
 
   // Re-sorts particles into spatial order so the neighbour gathers stay

@@ -92,6 +92,22 @@ inline const Real *boundaryVolumeGradient(const FluidModelView &fluid,
   return cache + 3 * index;
 }
 
+// grad Phi_k(x_i) for one boundary contact (Eq. 31), or null when the
+// correction is off. Only the boundary pressure force of Eq. (34) may read
+// this; see the note in NeighborhoodData for why the density path must not.
+inline const Real *correctedBoundaryVolumeGradient(const FluidModelView &fluid,
+                                                   int64_t i, int64_t ordinal,
+                                                   int64_t slot) {
+  const Real *cache = fluid.neighborhood.boundary_volume_gradient_corrected;
+  if (cache == nullptr)
+    return nullptr;
+  const int64_t index =
+      hasVolumeMapBoundary(fluid)
+          ? slot
+          : fluid.neighborhood.boundary_neighbor_offsets[i] + ordinal;
+  return cache + 3 * index;
+}
+
 // Invokes fn(slot, body) for every active boundary contact of fluid particle i.
 // Aligned boundaries store one contact per (body, particle); iterate all
 // bodies. Static boundaries use the neighbor search over boundary particles
