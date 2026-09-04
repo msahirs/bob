@@ -1,0 +1,9 @@
+=== starting OMP_NUM_THREADS=1 at 10:38:30 ===
+=== finished t=1 rc=0 at 10:42:01 ===
+=== starting OMP_NUM_THREADS=2 at 10:42:01 ===
+=== finished t=2 rc=0 at 10:43:56 ===
+=== starting OMP_NUM_THREADS=4 at 10:43:56 ===
+=== finished t=4 rc=0 at 10:45:19 ===
+=== starting OMP_NUM_THREADS=8 at 10:45:19 ===
+=== finished t=8 rc=0 at 10:46:43 ===
+SWEEP COMPLETE

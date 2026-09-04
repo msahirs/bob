@@ -1,0 +1,26 @@
+particles=405224 steps=100 dt_max=0.002 precision=f64 visc=weiler2018(0.001,err=1e-06) with_cube=False output_dir=outputs/bench_baseline/t1
+step     1  t= 0.002s  dt=0.00200  p_it= 2 p_err=0.0000% d_it= 1 d_err=0.0000%  max_v=0.020  wall=    1.2s
+    native=1172.94ms  wall=1176.31ms  other=  3.37ms  threads=1
+    search=296.02ms(25.2%)  bndry= 39.22ms( 3.3%)  dens=147.59ms(12.6%)  div=103.38ms( 8.8%)  npf=413.28ms(35.2%)  cfl=  1.01ms( 0.1%)  press=171.11ms(14.6%)  integ=  1.32ms( 0.1%)  sort=  0.00ms( 0.0%)
+step    50  t= 0.098s  dt=0.00145  p_it= 2 p_err=0.0068% d_it= 1 d_err=0.0880%  max_v=2.794  wall=   81.7s
+    native=2008.21ms  wall=2012.15ms  other=  3.94ms  threads=1
+    search=446.42ms(22.2%)  bndry= 67.71ms( 3.4%)  dens=198.08ms( 9.9%)  div=119.18ms( 5.9%)  npf=1002.57ms(49.9%)  cfl=  0.84ms( 0.0%)  press=171.76ms( 8.6%)  integ=  1.66ms( 0.1%)  sort=  0.00ms( 0.0%)
+step   100  t= 0.143s  dt=0.00078  p_it= 3 p_err=0.0472% d_it= 1 d_err=0.0956%  max_v=5.014  wall=  194.4s
+    native=2129.72ms  wall=2133.77ms  other=  4.05ms  threads=1
+    search=355.76ms(16.7%)  bndry= 37.44ms( 1.8%)  dens=152.26ms( 7.1%)  div=104.41ms( 4.9%)  npf=1074.85ms(50.5%)  cfl=  1.09ms( 0.1%)  press=289.25ms(13.6%)  integ=  1.62ms( 0.1%)  sort=113.02ms( 5.3%)
+
+=== per-phase median over 95 steps (warmup 5 dropped) ===
+   phase   median ms   share   steps>0
+  search      389.20   20.4%        95
+   bndry       52.50    2.8%        95
+    dens      179.38    9.4%        95
+     div      121.31    6.4%        95
+     npf      980.22   51.5%        95
+     cfl        1.14    0.1%        95
+   press      178.01    9.4%        95
+   integ        1.65    0.1%        95
+    sort        0.00    0.0%        85
+   TOTAL     1903.40   median wall 2012.15 ms
+
+=== done: 100 steps, T=0.143302s, 3.2 min wall time ===
+wrote 1 snapshots + config.json to outputs/bench_baseline/t1

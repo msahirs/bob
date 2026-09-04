@@ -50,7 +50,8 @@ CUBE_DENSITY = 500.0
 
 
 def build_config(output_dir: str, dt: float, particle_count: int, with_cube: bool,
-                 z_sort: int | None = None) -> DamBreakConfig:
+                 z_sort: int | None = None,
+                 viscosity_method: str = "weiler2018") -> DamBreakConfig:
     """Build the source-aligned dam break with exactly count³ particles.
 
     ``0.7175`` is the fluid-block side used by the requested reference run.
@@ -88,6 +89,10 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         fluid_max=fluid_max,
         fluid_counts=fluid_counts,
         boundary_method="bender2019",
+        # Weiler et al. (2018), the implicit Laplacian model, is the benchmark
+        # configuration. The scene previously left this unset and so inherited
+        # the config default of "standard" (Mueller 2003, explicit).
+        viscosity_method=viscosity_method,
         density0=1000.0,
         dt=dt,
         # The supplied SPlisHSPlasH scene uses adaptive CFL stepping.  ``dt``
@@ -113,6 +118,11 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         # smaller CFL step, and more solver iterations than the reference scene.
         viscosity=1.0e-3,
         boundary_viscosity=0.0,
+        # The 1e-2 default is a *relative* tolerance the implicit solve can
+        # already satisfy at zero iterations, in which case the viscosity model
+        # contributes nothing at all and the non-pressure phase is not worth
+        # measuring. 1e-6 makes it actually solve.
+        max_viscosity_error=1.0e-6,
         max_pressure_iterations=100,
         max_divergence_iterations=100,
         max_density_error_percent=0.05,
@@ -134,11 +144,16 @@ def run(
     end_time: float | None = None,
     timing: bool = False,
     z_sort: int | None = None,
+    viscosity_method: str = "weiler2018",
+    precision: str = "f64",
 ) -> None:
-    config = build_config(output_dir, dt, particle_count, with_cube, z_sort)
+    config = build_config(output_dir, dt, particle_count, with_cube, z_sort,
+                          viscosity_method)
 
-    sim = DFSPH(config)
-    time_step = sim.time_step
+    sim = DFSPH(config, precision=precision)
+    # DFSPH used to delegate to a separate time-step object; the per-step
+    # report, dt and rigid-body state all live on the simulation itself now.
+    time_step = sim
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -148,7 +163,8 @@ def run(
     n_particles = len(time_step.positions)
     target = f"T={end_time:.3f}s" if end_time is not None else f"steps={steps}"
     print(
-        f"particles={n_particles} {target} dt_max={dt} "
+        f"particles={n_particles} {target} dt_max={dt} precision={precision} "
+        f"visc={config.viscosity_method}({config.viscosity},err={config.max_viscosity_error}) "
         f"with_cube={with_cube} output_dir={out}",
         flush=True,
     )
@@ -184,7 +200,11 @@ def run(
             cube_trajectory.append((step, sim_time, cube_pos.copy(), cube_rot.copy()))
 
         is_final_step = is_final_time_step or (steps is not None and step == steps)
-        if save_every > 0 and (step % save_every == 0 or is_final_step):
+        # The final step is always written, including under --save-every 0.
+        # Benchmarking wants no periodic I/O polluting the timings, but it
+        # still needs an end state to diff against when checking that an
+        # optimisation left the physics alone.
+        if is_final_step or (save_every > 0 and step % save_every == 0):
             snapshot_kwargs = dict(
                 positions=np.asarray(state.positions, dtype=np.float32),
                 velocities=np.asarray(state.velocities, dtype=np.float32),
@@ -261,6 +281,11 @@ def main() -> None:
     parser.add_argument("--with-cube", action="store_true", help="Drop a lighter-than-water rigid cube into the flood region.")
     parser.add_argument("--timing", action="store_true", help="Log the solver's per-phase native timing breakdown.")
     parser.add_argument("--z-sort", type=int, default=None, help="Override steps_per_z_sort.")
+    parser.add_argument("--viscosity-method", type=str, default="weiler2018",
+                        help="Viscosity model; the benchmark baseline is weiler2018.")
+    parser.add_argument("--precision", type=str, default="f64",
+                        choices=("f32", "f64"),
+                        help="Solver precision; the benchmark baseline is f64.")
     args = parser.parse_args()
     run(
         None if args.end_time is not None else args.steps,
@@ -273,6 +298,8 @@ def main() -> None:
         args.end_time,
         args.timing,
         args.z_sort,
+        args.viscosity_method,
+        args.precision,
     )
 
 
