@@ -24,6 +24,7 @@ public:
   CompactNSearch::NeighborhoodSearch search;
   bool initialized = false;
   Real *fluid_volume_gradient = nullptr;
+  Real *fluid_volume_gradient_scale = nullptr;
   std::vector<Real> boundary_volume_gradient;
   std::vector<Real> boundary_volume_gradient_corrected;
   std::vector<std::int64_t> fluid_neighbor_offsets;
@@ -103,6 +104,7 @@ inline void growOnly(std::vector<T> &buffer, std::size_t size) {
 
 MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::int64_t active_particle_count, std::vector<Real> &kernel_gradients,
+    std::vector<Real> &kernel_gradient_scales,
     std::int64_t boundary_slot_count, bool gradient_correction) {
   Implementation &state = *implementation_;
   const auto &fluid_particles = state.search.point_set(0);
@@ -131,6 +133,15 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
       state.fluid_neighbor_offsets[active_particle_count];
   growOnly(kernel_gradients, static_cast<std::size_t>(3 * fluid_neighbor_count));
   state.fluid_volume_gradient = kernel_gradients.data();
+  // The scalar cache replaces the 3-vector one except under RKPM correction,
+  // where the corrected gradient is not parallel to dx.
+  if (!gradient_correction) {
+    growOnly(kernel_gradient_scales,
+             static_cast<std::size_t>(fluid_neighbor_count));
+    state.fluid_volume_gradient_scale = kernel_gradient_scales.data();
+  } else {
+    state.fluid_volume_gradient_scale = nullptr;
+  }
   growOnly(state.fluid_neighbor_indices,
            static_cast<std::size_t>(fluid_neighbor_count));
 #pragma omp parallel for schedule(static)
@@ -203,6 +214,7 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
   }
   state.neighborhood_ready = true;
   return {state.fluid_volume_gradient,
+          state.fluid_volume_gradient_scale,
           state.boundary_volume_gradient.data(),
           state.boundary_volume_gradient_corrected.empty()
               ? nullptr
@@ -216,6 +228,7 @@ NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
   return {state.fluid_neighbor_offsets.data(),
           state.fluid_neighbor_indices.data(),
           state.fluid_volume_gradient,
+          state.fluid_volume_gradient_scale,
           state.boundary_neighbor_offsets.data(),
           state.boundary_neighbor_indices.data(),
           state.boundary_volume_gradient.empty()

@@ -35,12 +35,14 @@ protected:
 void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
                                          Real *densities, Real *neighbor_counts,
                                          Real *fluid_volume_gradient,
+                                         Real *fluid_volume_gradient_scale,
                                          Real *boundary_volume_gradient);
 
 void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *densities,
                                                Real *neighbor_counts,
                                                Real *fluid_volume_gradient,
+                                               Real *fluid_volume_gradient_scale,
                                                Real *boundary_volume_gradient);
 
 void computeNonPressureForces(const FluidModelView &fluid,

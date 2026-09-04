@@ -488,9 +488,16 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.sim2d = context->simulation_2d;
   fluid.kernel_method = simulation_parameters.kernel_method;
   fluid.neighborhood = {
-      context->fluid_neighbor_offsets,    context->fluid_neighbor_indices,
-      state->fluid_volume_gradients,      context->boundary_neighbor_offsets,
-      context->boundary_neighbor_indices, state->boundary_volume_gradients,
+      context->fluid_neighbor_offsets,
+      context->fluid_neighbor_indices,
+      state->fluid_volume_gradients,
+      // The differentiable replay keeps the 3-vector gradient cache: it is
+      // the form Enzyme already differentiates, and the replay is not on the
+      // throughput path the scalar cache exists to relieve.
+      nullptr,
+      context->boundary_neighbor_offsets,
+      context->boundary_neighbor_indices,
+      state->boundary_volume_gradients,
       // The replay reconstructs the RKPM boundary gradients itself where it
       // needs them, so it carries no cache of its own here.
       nullptr, particle_count};
@@ -506,7 +513,8 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
 
   computeDensitiesAndNeighborhoodDataReplay(
       fluid, state->densities, state->neighbor_counts,
-      state->fluid_volume_gradients, state->boundary_volume_gradients);
+      state->fluid_volume_gradients, nullptr,
+      state->boundary_volume_gradients);
   computeDFSPHFactorReplay(fluid, state->factors);
 
   SimulationDataDFSPHView simulation_data{

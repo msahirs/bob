@@ -11,10 +11,33 @@
 namespace hagelslag {
 namespace {
 
+// Weiler's per-particle cost is strongly non-uniform: a wall-adjacent particle
+// additionally runs four tangential boundary samples (Bender et al. 2020
+// Sec. 4.4), and the sweeps that need a sample velocity evaluate a full Shepard
+// interpolation over that particle's fluid neighbours for each one. That is
+// several times an interior particle's cost, and because the particles are
+// Z-order sorted the expensive ones land in contiguous runs rather than spread
+// evenly. An unchunked static schedule hands each thread one such run, so one
+// thread inherits most of the wall shell: measured on the 3D dam break at 8
+// threads, the slowest thread did 2.03x the mean thread's work and just over
+// half the parallel window was spent waiting at the barrier.
+//
+// Interleaving fixed 256-particle blocks round-robin averages the wall shell
+// over all threads while keeping each block contiguous enough to stay
+// gather-friendly. It is deterministic, unlike guided/dynamic, which matters
+// because the PCG reductions below must not vary run to run. Measured on the
+// 3D dam break (50k particles, 8 threads): imbalance 2.03x -> 1.03x, and
+// 59.9 -> 48.9 ms/step, with the solver's output bit-identical.
+//
+// neighborBalancedParticleRange (solvers/sph/_parallel.h) is not used here:
+// its cost model is linear in a particle's edge count, which is exactly the
+// term that does *not* capture this model's boundary-sample cost.
+constexpr std::int64_t kViscosityChunk = 256;
+
 struct ParallelLoop {
   static constexpr bool parallel = true;
   template <class Function> void particles(std::int64_t count, Function fn) {
-#pragma omp parallel for schedule(static)
+#pragma omp parallel for schedule(static, kViscosityChunk)
     for (std::int64_t particle = 0; particle < count; ++particle)
       fn(particle, omp_get_thread_num());
   }
@@ -100,7 +123,7 @@ inline std::int64_t viscosityBoundarySampleCount(const FluidModelView &fluid,
   // shear. Use the in-plane tangent only, and give each of its two samples
   // half of V_B rather than a quarter, so the volume the four points were
   // meant to represent is preserved.
-  return 2 * contacts;
+  return (fluid.sim2d ? 2 : 4) * contacts;
 }
 
 // Dynamic viscosity the wall couples with. When the boundary model supplies
@@ -168,6 +191,7 @@ inline void shepardFluidVelocity(const FluidModelView &fluid,
     result[c] = weighted[c] * inverse;
 }
 
+template <bool ComputeVelocity>
 inline bool viscosityBoundarySample(const FluidModelView &fluid,
                                     Real tangential_distance_factor,
                                     std::int64_t particle,
@@ -186,11 +210,14 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
   boundaryDisplacement(fluid, particle, slot, sample_displacement);
   if (!aligned) {
     volume = fluid.boundary_volumes[slot];
-    const Real *wall = usesNoSlipWall(fluid) ? fluid.boundary_noslip_velocities
-                                             : fluid.boundary_velocities;
-    sample_velocity[0] = wall[3 * slot];
-    sample_velocity[1] = wall[3 * slot + 1];
-    sample_velocity[2] = wall[3 * slot + 2];
+    if constexpr (ComputeVelocity) {
+      const Real *wall = usesNoSlipWall(fluid)
+                             ? fluid.boundary_noslip_velocities
+                             : fluid.boundary_velocities;
+      sample_velocity[0] = wall[3 * slot];
+      sample_velocity[1] = wall[3 * slot + 1];
+      sample_velocity[2] = wall[3 * slot + 2];
+    }
     return true;
   }
   Real normal[3] = {-sample_displacement[0], -sample_displacement[1],
@@ -237,6 +264,10 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
     sample_displacement[component] =
         fluid.positions[3 * particle + component] - sample_position[component];
   }
+  volume = (fluid.sim2d ? Real{0.5} : Real{0.25}) *
+           fluid.boundary_volumes[slot];
+  if constexpr (!ComputeVelocity)
+    return true;
   const Real offset[3] = {
       sample_position[0] - fluid.boundary_positions[3 * slot + 0],
       sample_position[1] - fluid.boundary_positions[3 * slot + 1],
@@ -270,67 +301,137 @@ inline bool viscosityBoundarySample(const FluidModelView &fluid,
     sample_velocity[component] =
         Real{2} * wall_velocity[component] - interpolated[component];
   }
-  volume = (fluid.sim2d ? Real{0.5} : Real{0.25}) *
-           fluid.boundary_volumes[slot];
   return true;
+}
+
+template <bool ComputeInputProduct>
+Real matrixVectorProductForParticle(
+    const FluidModelView &fluid, const SimulationParameters &parameters,
+    Real dt, const Real *input, Real *output, std::int64_t i) {
+  const Real h2 = fluid.support_radius * fluid.support_radius;
+  const Real dimension_factor = fluid.sim2d ? Real{8} : Real{10};
+  const Real fluid_dynamic_viscosity = parameters.viscosity * fluid.density0;
+  const Real boundary_dynamic_viscosity =
+      wallDynamicViscosity(fluid, parameters);
+  Real action[3] = {};
+  const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
+  const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
+  // Density assembly has already stored V_j * grad W_ij for this immutable
+  // neighbour edge. The Weiler operator contains the same product, so use the
+  // cache instead of evaluating grad W again in each PCG SpMV. Where the
+  // scalar cache is available it is preferred: grad W is parallel to dx, so
+  // V_j * grad W is one double rather than three, and this loop already has dx
+  // in registers. See NeighborhoodData::fluid_volume_gradient_scale.
+  const Real *scale_all = fluid.neighborhood.fluid_volume_gradient_scale;
+  if (scale_all != nullptr) {
+#pragma omp simd reduction(+ : action[:3])
+    for (std::int64_t edge = begin; edge < end; ++edge) {
+      const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
+      Real displacement[3];
+      hagelslag::displacement(fluid.positions, i, j, displacement);
+      const Real denominator = displacement[0] * displacement[0] +
+                               displacement[1] * displacement[1] +
+                               displacement[2] * displacement[2] +
+                               Real{0.01} * h2;
+      const Real coefficient = dimension_factor * fluid_dynamic_viscosity *
+                               fluid.density0 /
+                               (fluid.densities[j] * denominator);
+      const Real difference[3] = {input[3 * i] - input[3 * j],
+                                  input[3 * i + 1] - input[3 * j + 1],
+                                  input[3 * i + 2] - input[3 * j + 2]};
+      const Real projection = difference[0] * displacement[0] +
+                              difference[1] * displacement[1] +
+                              difference[2] * displacement[2];
+      const Real weight = coefficient * projection * scale_all[edge];
+      action[0] += weight * displacement[0];
+      action[1] += weight * displacement[1];
+      action[2] += weight * displacement[2];
+    }
+  } else {
+#pragma omp simd reduction(+ : action[:3])
+    for (std::int64_t edge = begin; edge < end; ++edge) {
+      const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
+      Real displacement[3];
+      hagelslag::displacement(fluid.positions, i, j, displacement);
+      const Real *volume_gradient =
+          fluid.neighborhood.fluid_volume_gradient + 3 * edge;
+      const Real denominator = displacement[0] * displacement[0] +
+                               displacement[1] * displacement[1] +
+                               displacement[2] * displacement[2] +
+                               Real{0.01} * h2;
+      const Real coefficient = dimension_factor * fluid_dynamic_viscosity *
+                               fluid.density0 /
+                               (fluid.densities[j] * denominator);
+      const Real difference[3] = {input[3 * i] - input[3 * j],
+                                  input[3 * i + 1] - input[3 * j + 1],
+                                  input[3 * i + 2] - input[3 * j + 2]};
+      addDyadicAction(volume_gradient, displacement, coefficient, difference,
+                      action);
+    }
+  }
+  if (boundary_dynamic_viscosity != Real{0}) {
+    const std::int64_t sample_count = viscosityBoundarySampleCount(fluid, i);
+    for (std::int64_t sample = 0; sample < sample_count; ++sample) {
+      std::int64_t slot, body;
+      Real dx[3], volume, boundary_velocity[3], gradient[3];
+      if (!viscosityBoundarySample<false>(
+              fluid, parameters.weiler_tangential_distance_factor, i, sample,
+              slot, body, dx, volume, boundary_velocity))
+        continue;
+      SimulationKernel::gradW(dx, fluid.support_radius, gradient, fluid.sim2d,
+                              fluid.kernel_method);
+      const Real denominator =
+          dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2] + Real{0.01} * h2;
+      const Real coefficient =
+          boundaryViscosityCoefficient(fluid, boundary_dynamic_viscosity, volume,
+                                       fluid.densities[i]) /
+          denominator;
+      addDyadicAction(gradient, dx, coefficient, input + 3 * i, action);
+    }
+  }
+  Real input_product = Real{0};
+  for (int component = 0; component < 3; ++component) {
+    const Real value =
+        input[3 * i + component] - dt / fluid.densities[i] * action[component];
+    output[3 * i + component] = value;
+    if constexpr (ComputeInputProduct)
+      input_product += input[3 * i + component] * value;
+  }
+  return input_product;
 }
 
 template <class Loop>
 void matrixVectorProduct(const FluidModelView &fluid,
                          const SimulationParameters &parameters, Real dt,
                          const Real *input, Real *output, Loop loop) {
-  const Real h2 = fluid.support_radius * fluid.support_radius;
-  const Real dimension_factor = fluid.sim2d ? Real{8} : Real{10};
-  const Real fluid_dynamic_viscosity = parameters.viscosity * fluid.density0;
-  const Real boundary_dynamic_viscosity =
-      wallDynamicViscosity(fluid, parameters);
   loop.particles(fluid.active_count, [&](std::int64_t i, int) {
-    Real action[3] = {};
-    const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
-    const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
-#pragma omp simd reduction(+ : action[:3])
-    for (std::int64_t edge = begin; edge < end; ++edge) {
-      const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
-      Real displacement[3], gradient[3];
-      hagelslag::displacement(fluid.positions, i, j, displacement);
-      SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
-                              fluid.sim2d, fluid.kernel_method);
-      const Real denominator = displacement[0] * displacement[0] +
-                               displacement[1] * displacement[1] +
-                               displacement[2] * displacement[2] +
-                               Real{0.01} * h2;
-      const Real coefficient = dimension_factor * fluid_dynamic_viscosity *
-                               fluid.density0 * fluid.volumes[j] /
-                               (fluid.densities[j] * denominator);
-      const Real difference[3] = {input[3 * i] - input[3 * j],
-                                  input[3 * i + 1] - input[3 * j + 1],
-                                  input[3 * i + 2] - input[3 * j + 2]};
-      addDyadicAction(gradient, displacement, coefficient, difference, action);
-    }
-    if (boundary_dynamic_viscosity != Real{0}) {
-      const std::int64_t sample_count = viscosityBoundarySampleCount(fluid, i);
-      for (std::int64_t sample = 0; sample < sample_count; ++sample) {
-        std::int64_t slot, body;
-        Real dx[3], volume, boundary_velocity[3], gradient[3];
-        if (!viscosityBoundarySample(
-                fluid, parameters.weiler_tangential_distance_factor, i, sample,
-                slot, body, dx, volume, boundary_velocity))
-          continue;
-        SimulationKernel::gradW(dx, fluid.support_radius, gradient, fluid.sim2d,
-                                fluid.kernel_method);
-        const Real denominator =
-            dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2] + Real{0.01} * h2;
-        const Real coefficient =
-            boundaryViscosityCoefficient(fluid, boundary_dynamic_viscosity,
-                                         volume, fluid.densities[i]) /
-            denominator;
-        addDyadicAction(gradient, dx, coefficient, input + 3 * i, action);
-      }
-    }
-    for (int component = 0; component < 3; ++component)
-      output[3 * i + component] = input[3 * i + component] -
-                                  dt / fluid.densities[i] * action[component];
+    matrixVectorProductForParticle<false>(fluid, parameters, dt, input, output,
+                                          i);
   });
+}
+
+// PCG needs p^T A p immediately after this sparse matrix-vector product. Keep
+// the reduction in the SpMV traversal: output is already produced a particle at
+// a time, so this removes the otherwise separate 3N-vector streaming pass and
+// its OpenMP team/reduction without changing the PCG recurrence.
+template <class Loop>
+Real matrixVectorProductAndInputProduct(
+    const FluidModelView &fluid, const SimulationParameters &parameters,
+    Real dt, const Real *input, Real *output, Loop) {
+  Real product = Real{0};
+  if constexpr (Loop::parallel) {
+#pragma omp parallel for reduction(+ : product) schedule(static, kViscosityChunk)
+    for (std::int64_t i = 0; i < fluid.active_count; ++i)
+      product +=
+          matrixVectorProductForParticle<true>(fluid, parameters, dt, input,
+                                               output, i);
+  } else {
+    for (std::int64_t i = 0; i < fluid.active_count; ++i)
+      product +=
+          matrixVectorProductForParticle<true>(fluid, parameters, dt, input,
+                                               output, i);
+  }
+  return product;
 }
 
 template <class Loop>
@@ -346,28 +447,53 @@ void computeInverseDiagonal(const FluidModelView &fluid,
     Real block[9] = {};
     const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[i];
     const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[i + 1];
+    // Match the SpMV above: its fluid-edge gradient is immutable over the PCG
+    // solve and was materialized by density assembly as V_j * grad W, in the
+    // scalar form where one is available.
+    const Real *scale_all = fluid.neighborhood.fluid_volume_gradient_scale;
+    if (scale_all != nullptr) {
 #pragma omp simd reduction(+ : block[:9])
-    for (std::int64_t edge = begin; edge < end; ++edge) {
-      const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
-      Real displacement[3], gradient[3];
-      hagelslag::displacement(fluid.positions, i, j, displacement);
-      SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
-                              fluid.sim2d, fluid.kernel_method);
-      const Real denominator = displacement[0] * displacement[0] +
-                               displacement[1] * displacement[1] +
-                               displacement[2] * displacement[2] +
-                               Real{0.01} * h2;
-      const Real coefficient = dimension_factor * fluid_dynamic_viscosity *
-                               fluid.density0 * fluid.volumes[j] /
-                               (fluid.densities[j] * denominator);
-      addDyadicMatrix(gradient, displacement, coefficient, block);
+      for (std::int64_t edge = begin; edge < end; ++edge) {
+        const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
+        Real displacement[3];
+        hagelslag::displacement(fluid.positions, i, j, displacement);
+        const Real denominator = displacement[0] * displacement[0] +
+                                 displacement[1] * displacement[1] +
+                                 displacement[2] * displacement[2] +
+                                 Real{0.01} * h2;
+        const Real coefficient = dimension_factor * fluid_dynamic_viscosity *
+                                 fluid.density0 /
+                                 (fluid.densities[j] * denominator);
+        const Real weight = coefficient * scale_all[edge];
+        for (int row = 0; row < 3; ++row)
+          for (int column = 0; column < 3; ++column)
+            block[3 * row + column] +=
+                weight * displacement[row] * displacement[column];
+      }
+    } else {
+#pragma omp simd reduction(+ : block[:9])
+      for (std::int64_t edge = begin; edge < end; ++edge) {
+        const std::int64_t j = fluid.neighborhood.fluid_neighbor_indices[edge];
+        Real displacement[3];
+        hagelslag::displacement(fluid.positions, i, j, displacement);
+        const Real *volume_gradient =
+            fluid.neighborhood.fluid_volume_gradient + 3 * edge;
+        const Real denominator = displacement[0] * displacement[0] +
+                                 displacement[1] * displacement[1] +
+                                 displacement[2] * displacement[2] +
+                                 Real{0.01} * h2;
+        const Real coefficient = dimension_factor * fluid_dynamic_viscosity *
+                                 fluid.density0 /
+                                 (fluid.densities[j] * denominator);
+        addDyadicMatrix(volume_gradient, displacement, coefficient, block);
+      }
     }
     if (boundary_dynamic_viscosity != Real{0}) {
       const std::int64_t sample_count = viscosityBoundarySampleCount(fluid, i);
       for (std::int64_t sample = 0; sample < sample_count; ++sample) {
         std::int64_t slot, body;
         Real dx[3], volume, boundary_velocity[3], gradient[3];
-        if (!viscosityBoundarySample(
+        if (!viscosityBoundarySample<false>(
                 fluid, parameters.weiler_tangential_distance_factor, i, sample,
                 slot, body, dx, volume, boundary_velocity))
           continue;
@@ -407,7 +533,7 @@ void computeRightHandSide(const FluidModelView &fluid,
       for (std::int64_t sample = 0; sample < sample_count; ++sample) {
         std::int64_t slot, body;
         Real dx[3], volume, boundary_velocity[3], gradient[3];
-        if (!viscosityBoundarySample(
+        if (!viscosityBoundarySample<true>(
                 fluid, parameters.weiler_tangential_distance_factor, i, sample,
                 slot, body, dx, volume, boundary_velocity))
           continue;
@@ -433,45 +559,129 @@ void computeRightHandSide(const FluidModelView &fluid,
   });
 }
 
-template <class Loop>
-Real dotProduct(const Real *first, const Real *second, std::int64_t count,
-                Loop) {
-  Real sum = Real{0};
-  if constexpr (Loop::parallel) {
-#pragma omp parallel for reduction(+ : sum) schedule(static)
-    for (std::int64_t index = 0; index < count; ++index)
-      sum += first[index] * second[index];
-  } else {
-    for (std::int64_t index = 0; index < count; ++index)
-      sum += first[index] * second[index];
-  }
-  return sum;
-}
-
 struct ResidualProducts {
   Real squared_norm = Real{0};
   Real preconditioned = Real{0};
 };
 
-// Both products read the residual. Computing them together removes one full
-// memory pass and one OpenMP team launch from every PCG iteration.
 template <class Loop>
-ResidualProducts residualProducts(const Real *residual,
-                                  const Real *preconditioned_residual,
-                                  std::int64_t count, Loop) {
+ResidualProducts initializeResidualAndNorms(
+    const Real *right_hand_side, const Real *matrix_solution, Real *residual,
+    std::int64_t particle_count, Loop) {
+  Real residual_squared = Real{0};
+  Real rhs_squared = Real{0};
+  if constexpr (Loop::parallel) {
+#pragma omp parallel for reduction(+ : residual_squared, rhs_squared)            \
+    schedule(static, kViscosityChunk)
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (int component = 0; component < 3; ++component) {
+        const std::int64_t index = 3 * particle + component;
+        const Real value = right_hand_side[index] - matrix_solution[index];
+        residual[index] = value;
+        residual_squared += value * value;
+        rhs_squared += right_hand_side[index] * right_hand_side[index];
+      }
+    }
+  } else {
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (int component = 0; component < 3; ++component) {
+        const std::int64_t index = 3 * particle + component;
+        const Real value = right_hand_side[index] - matrix_solution[index];
+        residual[index] = value;
+        residual_squared += value * value;
+        rhs_squared += right_hand_side[index] * right_hand_side[index];
+      }
+    }
+  }
+  return {residual_squared, rhs_squared};
+}
+
+inline Real applyInverseBlock(const Real *inverse, const Real *residual,
+                              int row) {
+  return inverse[3 * row] * residual[0] +
+         inverse[3 * row + 1] * residual[1] +
+         inverse[3 * row + 2] * residual[2];
+}
+
+template <class Loop>
+Real initializePreconditionedResidual(const Real *inverse_diagonal_blocks,
+                                      const Real *residual,
+                                      Real *preconditioned_residual,
+                                      Real *search_direction,
+                                      std::int64_t particle_count, Loop) {
+  Real product = Real{0};
+  if constexpr (Loop::parallel) {
+#pragma omp parallel for reduction(+ : product) schedule(static, kViscosityChunk)
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (int row = 0; row < 3; ++row) {
+        const std::int64_t index = 3 * particle + row;
+        const Real value = applyInverseBlock(
+            inverse_diagonal_blocks + 9 * particle, residual + 3 * particle,
+            row);
+        preconditioned_residual[index] = value;
+        search_direction[index] = value;
+        product += residual[index] * value;
+      }
+    }
+  } else {
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (int row = 0; row < 3; ++row) {
+        const std::int64_t index = 3 * particle + row;
+        const Real value = applyInverseBlock(
+            inverse_diagonal_blocks + 9 * particle, residual + 3 * particle,
+            row);
+        preconditioned_residual[index] = value;
+        search_direction[index] = value;
+        product += residual[index] * value;
+      }
+    }
+  }
+  return product;
+}
+
+template <class Loop>
+ResidualProducts updateSolutionResidualAndProducts(
+    Real alpha, const Real *inverse_diagonal_blocks,
+    const Real *search_direction, const Real *matrix_search_direction,
+    Real *solution, Real *residual, Real *preconditioned_residual,
+    std::int64_t particle_count, Loop) {
   Real squared_norm = Real{0};
   Real preconditioned = Real{0};
   if constexpr (Loop::parallel) {
 #pragma omp parallel for reduction(+ : squared_norm, preconditioned)            \
-    schedule(static)
-    for (std::int64_t index = 0; index < count; ++index) {
-      squared_norm += residual[index] * residual[index];
-      preconditioned += residual[index] * preconditioned_residual[index];
+    schedule(static, kViscosityChunk)
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (int component = 0; component < 3; ++component) {
+        const std::int64_t index = 3 * particle + component;
+        solution[index] += alpha * search_direction[index];
+        residual[index] -= alpha * matrix_search_direction[index];
+      }
+      for (int row = 0; row < 3; ++row) {
+        const std::int64_t index = 3 * particle + row;
+        const Real value = applyInverseBlock(
+            inverse_diagonal_blocks + 9 * particle, residual + 3 * particle,
+            row);
+        preconditioned_residual[index] = value;
+        squared_norm += residual[index] * residual[index];
+        preconditioned += residual[index] * value;
+      }
     }
   } else {
-    for (std::int64_t index = 0; index < count; ++index) {
-      squared_norm += residual[index] * residual[index];
-      preconditioned += residual[index] * preconditioned_residual[index];
+    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
+      for (int component = 0; component < 3; ++component) {
+        const std::int64_t index = 3 * particle + component;
+        solution[index] += alpha * search_direction[index];
+        residual[index] -= alpha * matrix_search_direction[index];
+      }
+      for (int row = 0; row < 3; ++row) {
+        const std::int64_t index = 3 * particle + row;
+        const Real value = applyInverseBlock(
+            inverse_diagonal_blocks + 9 * particle, residual + 3 * particle,
+            row);
+        preconditioned_residual[index] = value;
+        squared_norm += residual[index] * residual[index];
+        preconditioned += residual[index] * value;
+      }
     }
   }
   return {squared_norm, preconditioned};
@@ -485,17 +695,13 @@ applyWith(const FluidModelView &fluid, const SimulationParameters &parameters,
           Real *search_direction, Real *matrix_search_direction,
           Real *inverse_diagonal_blocks, Loop loop) {
   const std::int64_t particle_count = fluid.active_count;
-  const std::int64_t vector_size = 3 * particle_count;
   computeRightHandSide(fluid, parameters, dt, velocity_difference, rhs,
                        solution, loop);
   matrixVectorProduct(fluid, parameters, dt, solution, matrix_search_direction,
                       loop);
-  loop.particles(particle_count, [&](std::int64_t i, int) {
-    for (int row = 0; row < 3; ++row)
-      residual[3 * i + row] =
-          rhs[3 * i + row] - matrix_search_direction[3 * i + row];
-  });
-  const Real rhs_norm = std::sqrt(dotProduct(rhs, rhs, vector_size, loop));
+  ResidualProducts residual_products = initializeResidualAndNorms(
+      rhs, matrix_search_direction, residual, particle_count, loop);
+  const Real rhs_norm = std::sqrt(residual_products.preconditioned);
   const Real tolerance = parameters.maximum_viscosity_error * rhs_norm;
 
   // The convergence test needs the residual alone. The preconditioner only
@@ -510,49 +716,25 @@ applyWith(const FluidModelView &fluid, const SimulationParameters &parameters,
   // computeInverseDiagonal -- a full edge sweep plus a 3x3 inverse per
   // particle -- and for applying that preconditioner, every step, to reach a
   // loop that never ran.
-  ResidualProducts residual_products{
-      dotProduct(residual, residual, vector_size, loop), Real{0}};
   Real residual_preconditioned = Real{0};
   std::int64_t iteration = 0;
   if (parameters.maximum_viscosity_iterations > 0 &&
       std::sqrt(residual_products.squared_norm) > tolerance) {
     computeInverseDiagonal(fluid, parameters, dt, inverse_diagonal_blocks,
                            loop);
-    loop.particles(particle_count, [&](std::int64_t i, int) {
-      for (int row = 0; row < 3; ++row) {
-        preconditioned_residual[3 * i + row] =
-            inverse_diagonal_blocks[9 * i + 3 * row] * residual[3 * i] +
-            inverse_diagonal_blocks[9 * i + 3 * row + 1] * residual[3 * i + 1] +
-            inverse_diagonal_blocks[9 * i + 3 * row + 2] * residual[3 * i + 2];
-        search_direction[3 * i + row] = preconditioned_residual[3 * i + row];
-      }
-    });
-    residual_products =
-        residualProducts(residual, preconditioned_residual, vector_size, loop);
-    residual_preconditioned = residual_products.preconditioned;
+    residual_preconditioned = initializePreconditionedResidual(
+        inverse_diagonal_blocks, residual, preconditioned_residual,
+        search_direction, particle_count, loop);
   }
   while (iteration < parameters.maximum_viscosity_iterations &&
          std::sqrt(residual_products.squared_norm) > tolerance) {
-    matrixVectorProduct(fluid, parameters, dt, search_direction,
-                        matrix_search_direction, loop);
-    const Real denominator = dotProduct(
-        search_direction, matrix_search_direction, vector_size, loop);
+    const Real denominator = matrixVectorProductAndInputProduct(
+        fluid, parameters, dt, search_direction, matrix_search_direction, loop);
     const Real alpha = residual_preconditioned / denominator;
-    loop.particles(particle_count, [&](std::int64_t i, int) {
-      for (int component = 0; component < 3; ++component) {
-        solution[3 * i + component] +=
-            alpha * search_direction[3 * i + component];
-        residual[3 * i + component] -=
-            alpha * matrix_search_direction[3 * i + component];
-      }
-      for (int row = 0; row < 3; ++row)
-        preconditioned_residual[3 * i + row] =
-            inverse_diagonal_blocks[9 * i + 3 * row] * residual[3 * i] +
-            inverse_diagonal_blocks[9 * i + 3 * row + 1] * residual[3 * i + 1] +
-            inverse_diagonal_blocks[9 * i + 3 * row + 2] * residual[3 * i + 2];
-    });
-    residual_products =
-        residualProducts(residual, preconditioned_residual, vector_size, loop);
+    residual_products = updateSolutionResidualAndProducts(
+        alpha, inverse_diagonal_blocks, search_direction,
+        matrix_search_direction, solution, residual, preconditioned_residual,
+        particle_count, loop);
     const Real next_residual_preconditioned = residual_products.preconditioned;
     const Real beta = next_residual_preconditioned / residual_preconditioned;
     loop.particles(particle_count, [&](std::int64_t i, int) {
@@ -581,7 +763,7 @@ applyWith(const FluidModelView &fluid, const SimulationParameters &parameters,
     for (std::int64_t sample = 0; sample < sample_count; ++sample) {
       std::int64_t slot, body;
       Real dx[3], volume, boundary_velocity[3], gradient[3];
-      if (!viscosityBoundarySample(
+      if (!viscosityBoundarySample<true>(
               fluid, parameters.weiler_tangential_distance_factor, i, sample,
               slot, body, dx, volume, boundary_velocity))
         continue;

@@ -9,6 +9,28 @@
 #include "hagelslag/solvers/dfsph/_projection_dfsph.h"
 #include "hagelslag/solvers/sph/_parallel.h"
 
+// ---- TEMPORARY per-thread profiling ----
+#include <cstdio>
+#include <cstdlib>
+#include <omp.h>
+namespace {
+struct Prof_div {
+  double busy[64] = {};
+  long calls[64] = {};
+  ~Prof_div() {
+    if (!std::getenv("HAGELSLAG_THREAD_PROFILE")) return;
+    int n = 0; double total = 0, mx = 0;
+    for (int i = 0; i < 64; ++i) if (calls[i]) { ++n; total += busy[i]; if (busy[i] > mx) mx = busy[i]; }
+    if (n == 0) return;
+    const double mean = total / n;
+    std::fprintf(stderr, "[div] threads=%d  mean=%.3f max=%.3f  imbalance=%.3f -> %.1f%% waiting\n",
+                 n, mean, mx, mx/mean, 100.0*(1.0-mean/mx));
+    for (int i = 0; i < n; ++i) std::fprintf(stderr, "    t%-2d %7.3f s\n", i, busy[i]);
+  }
+};
+Prof_div g_prof_div;
+}
+
 namespace hagelslag {
 namespace {
 
@@ -67,20 +89,6 @@ void initializeDivergenceMultiplier(const FluidModelView &fluid,
           : density_change * data.factors[particle] / time_step_size;
 }
 
-void initializeDivergenceSolve(const FluidModelView &fluid,
-                               const SimulationDataDFSPHView &data,
-                               Real time_step_size,
-                               const DFSPHProjectionParameters &parameters,
-                               const Real *neighbor_counts, Real *pressure) {
-  dfsph_detail::computeDensityChange(fluid, fluid.velocities,
-                                     data.predicted_density);
-#pragma omp parallel for schedule(static)
-  for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-    initializeDivergenceMultiplier(fluid, data, time_step_size, parameters,
-                                   neighbor_counts, particle, pressure);
-  }
-}
-
 void initializeDivergenceSolveReplay(
     const FluidModelView &fluid, const SimulationDataDFSPHView &data,
     Real time_step_size, const DFSPHProjectionParameters &parameters,
@@ -100,8 +108,6 @@ void TimeStepDFSPH::divergenceSolve(
     Real time_step_size, const DFSPHProjectionParameters &parameters,
     const Real *neighbor_counts, Real *velocities, Real *divergence_multipliers,
     Real *diagnostics) {
-  initializeDivergenceSolve(fluid, data, time_step_size, parameters,
-                            neighbor_counts, divergence_multipliers);
   const Real maximum_error = parameters.maximum_error_percent * Real{0.01} *
                              fluid.density0 / time_step_size;
   std::int64_t iterations = 0;
@@ -114,6 +120,15 @@ void TimeStepDFSPH::divergenceSolve(
   {
     const ParticleRange range = neighborBalancedParticleRange(
         fluid.neighborhood, fluid.active_count);
+    for (std::int64_t particle = range.begin; particle < range.end; ++particle) {
+      data.predicted_density[particle] =
+          dfsph_detail::computeDensityChangeForParticle(
+              fluid, fluid.velocities, particle);
+      initializeDivergenceMultiplier(
+          fluid, data, time_step_size, parameters, neighbor_counts, particle,
+          divergence_multipliers);
+    }
+#pragma omp barrier
     while (true) {
 #pragma omp single
       {
@@ -126,13 +141,17 @@ void TimeStepDFSPH::divergenceSolve(
       }
       if (!continue_solve)
         break;
+      const double pt0 = omp_get_wtime();
       for (std::int64_t particle = range.begin; particle < range.end;
            ++particle) {
         dfsph_detail::computeProjectionAccelerationForParticle(
             fluid, divergence_multipliers, data.pressure_acceleration,
             particle);
       }
+      g_prof_div.busy[omp_get_thread_num()] += omp_get_wtime() - pt0;
+      g_prof_div.calls[omp_get_thread_num()] += 1;
 #pragma omp barrier
+      const double pt1 = omp_get_wtime();
       double local_error_sum = 0.0;
       std::int64_t local_error_count = 0;
       for (std::int64_t particle = range.begin; particle < range.end;
@@ -146,6 +165,7 @@ void TimeStepDFSPH::divergenceSolve(
           ++local_error_count;
         }
       }
+      g_prof_div.busy[omp_get_thread_num()] += omp_get_wtime() - pt1;
 #pragma omp atomic update
       error_sum += local_error_sum;
 #pragma omp atomic update

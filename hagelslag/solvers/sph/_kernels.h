@@ -151,6 +151,27 @@ struct CubicKernel {
     return (sim2d ? Real{40} / (Real{7} * kPi) : Real{8} / kPi) *
            CubicKernelShape(q) * w_factor;
   }
+
+  // gradW(x) = x * g(q); this returns g alone. Callers that cache a
+  // per-edge gradient store this scalar and rebuild the vector as g * dx,
+  // which is bit-identical to the WAndGrad path above (same expression,
+  // same order) at a third of the memory traffic.
+  static Real WAndGradScale(const Real *dx, Real h, Real *scale_out,
+                            bool sim2d = false) {
+    const Real r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+    if (r2 <= Real{0} || r2 > h * h) {
+      *scale_out = Real{0};
+      return r2 > h * h ? Real{0} : W(Real{0}, h, sim2d);
+    }
+    const Real q = std::sqrt(r2) / h;
+    const Real inv_h = Real{1} / h;
+    const Real inv_h2 = inv_h * inv_h;
+    const Real w_factor = sim2d ? inv_h2 : inv_h2 * inv_h;
+    *scale_out = sim2d ? CubicKernel2DGradientShape(q) * inv_h2 * inv_h2
+                       : CubicKernelGradientShape(q) * inv_h2 * inv_h2 * inv_h;
+    return (sim2d ? Real{40} / (Real{7} * kPi) : Real{8} / kPi) *
+           CubicKernelShape(q) * w_factor;
+  }
 };
 
 struct PrecomputedCubicKernel {
@@ -208,6 +229,29 @@ struct PrecomputedCubicKernel {
     return Real{0.5} * (w_table[pos] + w_table[pos + 1u]) *
            (sim2d ? inv_h2 : inv_h3);
   }
+
+  // See CubicKernel::WAndGradScale.
+  static Real WAndGradScale(const Real *dx, Real h, Real *scale_out,
+                            bool sim2d = false) {
+    const Real r2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
+    if (r2 <= Real{0} || r2 > h * h) {
+      *scale_out = Real{0};
+      if (r2 > h * h)
+        return Real{0};
+      return W(Real{0}, h, sim2d);
+    }
+    const Real q = std::sqrt(r2) / h;
+    const unsigned int pos = CubicKernelTableIndex(q);
+    const Real inv_h = Real{1} / h;
+    const Real inv_h2 = inv_h * inv_h;
+    const Real inv_h3 = inv_h2 * inv_h;
+    const Real g_factor = sim2d ? inv_h2 * inv_h2 : inv_h3 * inv_h2;
+    const auto &g_table = sim2d ? kCubic2DGTable : kCubicGTable;
+    const auto &w_table = sim2d ? kCubic2DWTable : kCubicWTable;
+    *scale_out = Real{0.5} * (g_table[pos] + g_table[pos + 1u]) * g_factor;
+    return Real{0.5} * (w_table[pos] + w_table[pos + 1u]) *
+           (sim2d ? inv_h2 : inv_h3);
+  }
 };
 
 struct SimulationKernel {
@@ -230,6 +274,13 @@ struct SimulationKernel {
     return method == KernelMethod::PrecomputedCubic
                ? PrecomputedCubicKernel::WAndGrad(dx, h, grad_out, sim2d)
                : CubicKernel::WAndGrad(dx, h, grad_out, sim2d);
+  }
+
+  static Real WAndGradScale(const Real *dx, Real h, Real *scale_out,
+                            bool sim2d, KernelMethod method) {
+    return method == KernelMethod::PrecomputedCubic
+               ? PrecomputedCubicKernel::WAndGradScale(dx, h, scale_out, sim2d)
+               : CubicKernel::WAndGradScale(dx, h, scale_out, sim2d);
   }
 };
 

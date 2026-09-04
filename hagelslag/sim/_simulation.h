@@ -60,6 +60,9 @@ public:
   VorticityState &vorticityState() { return vorticity_state_; }
   const VorticityState &vorticityState() const { return vorticity_state_; }
   std::vector<Real> &kernelGradients() { return kernel_gradients_; }
+  // One V_j * g(q) per fluid edge; see NeighborhoodData::
+  // fluid_volume_gradient_scale.
+  std::vector<Real> &kernelGradientScales() { return kernel_gradient_scales_; }
 
   // Backing storage for the opt-in RKPM gradient-correction matrices (one 3x3
   // per particle). Resized by the caller when
@@ -84,6 +87,7 @@ private:
   ViscosityState viscosity_state_;
   VorticityState vorticity_state_;
   std::vector<Real> kernel_gradients_;
+  std::vector<Real> kernel_gradient_scales_;
   std::vector<Real> gradient_correction_matrices_;
 };
 

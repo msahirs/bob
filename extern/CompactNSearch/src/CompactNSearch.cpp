@@ -346,15 +346,54 @@ NeighborhoodSearch::erase_empty_entries(std::vector<unsigned int> const& to_dele
 void
 NeighborhoodSearch::update_hash_table(std::vector<unsigned int>& to_delete)
 {
-	// Indicate points changing inheriting cell.
+	// Hash mutation must remain serial because entries and the unordered map are
+	// shared, but discovering movers does not. Compact the usually small set of
+	// particles that crossed a cell boundary in parallel, in point-set/index
+	// order, then mutate the hash table for only those particles.
+	m_moved_points.clear();
 	for (unsigned int j = 0; j < m_point_sets.size(); ++j)
 	{
 		PointSet& d = m_point_sets[j];
-		for (unsigned int i = 0; i < d.n_points(); ++i)
+		const std::int64_t point_count = static_cast<std::int64_t>(d.n_points());
+		const int thread_count = std::max(1, omp_get_max_threads());
+		m_thread_offsets.assign(static_cast<std::size_t>(thread_count + 1), 0);
+		const std::size_t moved_base = m_moved_points.size();
+		#pragma omp parallel num_threads(thread_count)
 		{
-			if (d.m_keys[i] == d.m_old_keys[i]) continue;
+			const int thread = omp_get_thread_num();
+			const int team_size = omp_get_num_threads();
+			const std::int64_t begin = point_count * thread / team_size;
+			const std::int64_t end = point_count * (thread + 1) / team_size;
+			std::size_t count = 0;
+			for (std::int64_t i = begin; i < end; ++i)
+				count += d.m_keys[i] != d.m_old_keys[i];
+			m_thread_offsets[static_cast<std::size_t>(thread + 1)] = count;
+			#pragma omp barrier
+			#pragma omp single
+			{
+				for (int t = 0; t < team_size; ++t)
+					m_thread_offsets[static_cast<std::size_t>(t + 1)] +=
+						m_thread_offsets[static_cast<std::size_t>(t)];
+				m_moved_points.resize(moved_base +
+					m_thread_offsets[static_cast<std::size_t>(team_size)]);
+			}
+			#pragma omp barrier
+			std::size_t output = moved_base +
+				m_thread_offsets[static_cast<std::size_t>(thread)];
+			for (std::int64_t i = begin; i < end; ++i)
+			{
+				if (d.m_keys[i] != d.m_old_keys[i])
+					m_moved_points[output++] = {j, static_cast<unsigned int>(i)};
+			}
+		}
+	}
 
-			HashKey const& key = d.m_keys[i];
+	for (PointID const& moved : m_moved_points)
+	{
+		const unsigned int j = moved.point_set_id;
+		const unsigned int i = moved.point_id;
+		PointSet& d = m_point_sets[j];
+		HashKey const& key = d.m_keys[i];
 			auto it = m_map.find(key);
 			if (it == m_map.end())
 			{
@@ -382,7 +421,6 @@ NeighborhoodSearch::update_hash_table(std::vector<unsigned int>& to_delete)
 					to_delete.push_back(entry_index);
 				}
 			}
-		}
 	}
 
 	to_delete.erase(std::remove_if(to_delete.begin(), to_delete.end(),
@@ -412,7 +450,7 @@ NeighborhoodSearch::query()
 				if (m_activation_table.is_active(i, j))
 					n_.reserve(INITIAL_NUMBER_OF_NEIGHBORS);
 			}
-		}
+	}
 	}
 
 	// Lock-free gather. The previous implementation enumerated occupied-cell
@@ -449,21 +487,6 @@ NeighborhoodSearch::query()
 		}
 	}
 
-	m_point_entry.resize(m_point_sets.size());
-	for (unsigned int a = 0; a < m_point_sets.size(); a++)
-	{
-		if (!m_activation_table.is_searching_neighbors(a))
-			continue;
-		PointSet& da = m_point_sets[a];
-		std::vector<unsigned int>& point_entry = m_point_entry[a];
-		point_entry.resize(da.n_points());
-		#pragma omp parallel for schedule(static)
-		for (std::int64_t i = 0; i < static_cast<std::int64_t>(da.n_points()); ++i)
-		{
-			point_entry[i] = m_map.find(da.m_keys[i])->second;
-		}
-	}
-
 	// Flatten every cell's candidates (position + identity) into contiguous
 	// per-cell runs. The gather then streams sequential memory instead of
 	// dereferencing each entry's index vector and loading scattered points.
@@ -495,26 +518,39 @@ NeighborhoodSearch::query()
 	}
 
 	const unsigned int n_sets = static_cast<unsigned int>(m_point_sets.size());
-	for (unsigned int a = 0; a < n_sets; a++)
+	std::vector<unsigned char> searching(n_sets);
+	std::vector<unsigned char> active_rows(
+		static_cast<std::size_t>(n_sets) * n_sets);
+	for (unsigned int a = 0; a < n_sets; ++a)
 	{
-		if (!m_activation_table.is_searching_neighbors(a))
-			continue;
-		PointSet& da = m_point_sets[a];
-		std::vector<unsigned int> const& point_entry = m_point_entry[a];
-		// Hoist the activation row out of the candidate loop; the table is a
-		// nested vector whose double indirection is measurable per candidate.
-		std::vector<unsigned char> active_row_storage(n_sets);
+		searching[a] = m_activation_table.is_searching_neighbors(a) ? 1u : 0u;
 		for (unsigned int b = 0; b < n_sets; ++b)
+			active_rows[static_cast<std::size_t>(a) * n_sets + b] =
+				m_activation_table.is_active(a, b) ? 1u : 0u;
+	}
+
+	// An occupied entry already owns every point for which the previous code
+	// performed a hash lookup. Parallelising over those entries removes all N
+	// redundant lookups, keeps the 27 candidate runs hot for the entry's points,
+	// and remains lock-free because each point belongs to exactly one entry.
+	#pragma omp parallel for schedule(dynamic)
+	for (std::int64_t entry_index = 0;
+		 entry_index < static_cast<std::int64_t>(m_entries.size()); ++entry_index)
+	{
+		HashEntry const& entry = m_entries[static_cast<std::size_t>(entry_index)];
+		std::array<unsigned int, 27> const& cells =
+			m_entry_neighbors[static_cast<std::size_t>(entry_index)];
+		for (PointID const& va : entry.indices)
 		{
-			active_row_storage[b] = m_activation_table.is_active(a, b) ? 1u : 0u;
-		}
-		unsigned char const* active_row = active_row_storage.data();
-		#pragma omp parallel for schedule(static)
-		for (std::int64_t i = 0; i < static_cast<std::int64_t>(da.n_points()); ++i)
-		{
+			const unsigned int a = va.point_set_id;
+			if (!searching[a])
+				continue;
+			PointSet& da = m_point_sets[a];
+			const std::int64_t i = static_cast<std::int64_t>(va.point_id);
+			unsigned char const* active_row =
+				active_rows.data() + static_cast<std::size_t>(a) * n_sets;
 			Real const* xa = da.point(i);
 			const Real xax = xa[0], xay = xa[1], xaz = xa[2];
-			std::array<unsigned int, 27> const& cells = m_entry_neighbors[point_entry[i]];
 			for (unsigned int c = 0; c < 27; ++c)
 			{
 				if (cells[c] == kNoEntry)

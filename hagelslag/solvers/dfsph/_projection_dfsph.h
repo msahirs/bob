@@ -7,6 +7,9 @@ namespace hagelslag::dfsph_detail {
 
 void computeDensityChange(const FluidModelView &fluid, const Real *velocities,
                           Real *density_change);
+Real computeDensityChangeForParticle(const FluidModelView &fluid,
+                                     const Real *velocities,
+                                     std::int64_t particle);
 void computeDensityChangeReplay(const FluidModelView &fluid,
                                 const Real *velocities, Real *density_change);
 Real computePressureOperator(const FluidModelView &fluid,

@@ -46,6 +46,7 @@ public:
   // force reads.
   prepareNeighborhoodData(std::int64_t active_particle_count,
                           std::vector<Real> &kernel_gradients,
+                          std::vector<Real> &kernel_gradient_scales,
                           std::int64_t boundary_slot_count = 0,
                           bool gradient_correction = false);
   NeighborhoodData neighborhoodData() const;

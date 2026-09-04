@@ -197,12 +197,13 @@ void TimeStepDFSPH::updateDensityAndFactor() {
   MutableNeighborhoodData mutable_neighborhood =
       neighborhood_search.prepareNeighborhoodData(
           active_particle_count, simulation_.kernelGradients(),
-          boundary_slot_count,
+          simulation_.kernelGradientScales(), boundary_slot_count,
           simulation_.parameters().gradient_correction_enabled);
   FluidModelView fluid = simulation_.fluidModelView();
   computeDensitiesAndNeighborhoodData(
       fluid, model.densities(), simulation_data_.neighborCounts().data(),
       mutable_neighborhood.fluid_volume_gradient,
+      mutable_neighborhood.fluid_volume_gradient_scale,
       mutable_neighborhood.boundary_volume_gradient);
   // The correction matrices need the densities, and the RKPM boundary
   // gradients need the matrices. Both land in buffers the factor below does

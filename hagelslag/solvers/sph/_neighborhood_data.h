@@ -12,6 +12,16 @@ struct NeighborhoodData {
   const std::int64_t *fluid_neighbor_offsets = nullptr;
   const unsigned int *fluid_neighbor_indices = nullptr;
   const Real *fluid_volume_gradient = nullptr;
+  // V_j * g(q) for the same fluid edges, where gradW(x) = x * g(q). One double
+  // per edge instead of three, with the vector rebuilt as scale * dx from the
+  // displacement every consumer already forms. The 3-vector cache above is
+  // 24 B/edge and is re-streamed by every solver sweep -- 34 MB per sweep at
+  // 50k particles -- which measurably saturates before the cores do: an
+  // isolated replica of the projection loop scales 1.32x over 8 threads on the
+  // 3-vector form against 3.63x on this one. Null when the RKPM gradient
+  // correction is enabled, whose corrected gradient is a matrix product and so
+  // is not parallel to dx; consumers fall back to the 3-vector cache then.
+  const Real *fluid_volume_gradient_scale = nullptr;
   const std::int64_t *boundary_neighbor_offsets = nullptr;
   const unsigned int *boundary_neighbor_indices = nullptr;
   // V_b * grad W for every boundary contact, built once per step alongside the
@@ -45,6 +55,7 @@ struct NeighborhoodData {
 
 struct MutableNeighborhoodData {
   Real *fluid_volume_gradient = nullptr;
+  Real *fluid_volume_gradient_scale = nullptr;
   Real *boundary_volume_gradient = nullptr;
   Real *boundary_volume_gradient_corrected = nullptr;
 };

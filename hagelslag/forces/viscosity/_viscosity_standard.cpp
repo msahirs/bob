@@ -6,6 +6,7 @@
 
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 namespace {
@@ -40,9 +41,13 @@ namespace {
 struct ParallelParticleLoop {
   template <typename Operation>
   void gather(const FluidModelView &fluid, const Operation &operation) const {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-      operation(particle, omp_get_thread_num());
+#pragma omp parallel firstprivate(fluid)
+    {
+      const int thread = omp_get_thread_num();
+      const ParticleRange range = neighborBalancedParticleRange(
+          fluid.neighborhood, fluid.active_count);
+      for (std::int64_t particle = range.begin; particle < range.end; ++particle)
+        operation(particle, thread);
     }
   }
 };

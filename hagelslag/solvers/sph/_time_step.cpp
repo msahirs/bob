@@ -9,6 +9,7 @@
 #include "hagelslag/forces/vorticity/_vorticity_state.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 namespace {
@@ -16,9 +17,13 @@ namespace {
 struct ParallelParticleLoop {
   template <typename Operation>
   void gather(const FluidModelView &fluid, const Operation &operation) const {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle)
-      operation(particle);
+#pragma omp parallel firstprivate(fluid)
+    {
+      const ParticleRange range = neighborBalancedParticleRange(
+          fluid.neighborhood, fluid.active_count);
+      for (std::int64_t particle = range.begin; particle < range.end; ++particle)
+        operation(particle);
+    }
   }
 
   template <typename Operation>
@@ -60,13 +65,23 @@ template <KernelMethod Method, bool Simulation2D> struct SelectedKernel {
     return CubicKernel::WAndGrad(displacement, support_radius, gradient,
                                  Simulation2D);
   }
+
+  static Real WAndGradScale(const Real *displacement, Real support_radius,
+                            Real *gradient_scale) {
+    if constexpr (Method == KernelMethod::PrecomputedCubic) {
+      return PrecomputedCubicKernel::WAndGradScale(
+          displacement, support_radius, gradient_scale, Simulation2D);
+    }
+    return CubicKernel::WAndGradScale(displacement, support_radius,
+                                      gradient_scale, Simulation2D);
+  }
 };
 
 template <KernelMethod Method, bool Simulation2D, typename ParticleLoop>
 void computeDensitiesAndNeighborhoodDataWith(
     const FluidModelView &fluid, Real *densities, Real *neighbor_counts,
-    Real *fluid_volume_gradient, Real *boundary_volume_gradient,
-    const ParticleLoop &for_particles) {
+    Real *fluid_volume_gradient, Real *fluid_volume_gradient_scale,
+    Real *boundary_volume_gradient, const ParticleLoop &for_particles) {
   const int64_t n = fluid.active_count;
   const Real w0 =
       SelectedKernel<Method, Simulation2D>::W(Real{0.0}, fluid.support_radius);
@@ -75,8 +90,13 @@ void computeDensitiesAndNeighborhoodDataWith(
     const std::int64_t row_size =
         fluid.neighborhood.fluid_neighbor_offsets[i + 1] - row_begin;
     Real *volume_gradient_row = fluid_volume_gradient + 3 * row_begin;
+    Real *volume_scale_row = fluid_volume_gradient_scale != nullptr
+                                 ? fluid_volume_gradient_scale + row_begin
+                                 : nullptr;
     if (!fluid.active[i]) {
       std::fill_n(volume_gradient_row, 3 * row_size, Real{0});
+      if (volume_scale_row != nullptr)
+        std::fill_n(volume_scale_row, row_size, Real{0});
       densities[i] = fluid.density0;
       neighbor_counts[i] = Real{0};
       return;
@@ -95,16 +115,20 @@ void computeDensitiesAndNeighborhoodDataWith(
         const std::int64_t j = static_cast<std::int64_t>(neighbor_index_row[k]);
         const Real neighbor_volume =
             fluid.active[j] ? fluid.volumes[j] : Real{0};
-        Real dx[3], grad[3];
+        Real dx[3];
         displacement(fluid.positions, i, j, dx);
+        Real gradient_scale;
         const Real kernel_value =
-            SelectedKernel<Method, Simulation2D>::WAndGrad(
-                dx, fluid.support_radius, grad);
+            SelectedKernel<Method, Simulation2D>::WAndGradScale(
+                dx, fluid.support_radius, &gradient_scale);
         rho_sum += neighbor_volume * kernel_value;
+        const Real volume_scale = neighbor_volume * gradient_scale;
         Real *volume_gradient = volume_gradient_row + 3 * k;
-        volume_gradient[0] = neighbor_volume * grad[0];
-        volume_gradient[1] = neighbor_volume * grad[1];
-        volume_gradient[2] = neighbor_volume * grad[2];
+        volume_gradient[0] = volume_scale * dx[0];
+        volume_gradient[1] = volume_scale * dx[1];
+        volume_gradient[2] = volume_scale * dx[2];
+        if (volume_scale_row != nullptr)
+          volume_scale_row[k] = volume_scale;
         count += fluid.active[j] ? Real{1} : Real{0};
       }
     }
@@ -155,6 +179,7 @@ void computeDensitiesAndNeighborhoodDataWith(
 template <typename ParticleLoop>
 void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
                            Real *neighbor_counts, Real *fluid_volume_gradient,
+                           Real *fluid_volume_gradient_scale,
                            Real *boundary_volume_gradient,
                            const ParticleLoop &particle_loop) {
   if (fluid.sim2d) {
@@ -162,21 +187,25 @@ void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
       computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
                                               true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
-          boundary_volume_gradient, particle_loop);
+          fluid_volume_gradient_scale, boundary_volume_gradient,
+          particle_loop);
     } else {
       computeDensitiesAndNeighborhoodDataWith<KernelMethod::Cubic, true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
-          boundary_volume_gradient, particle_loop);
+          fluid_volume_gradient_scale, boundary_volume_gradient,
+          particle_loop);
     }
   } else if (fluid.kernel_method == KernelMethod::PrecomputedCubic) {
     computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
                                             false>(
         fluid, densities, neighbor_counts, fluid_volume_gradient,
-        boundary_volume_gradient, particle_loop);
+        fluid_volume_gradient_scale, boundary_volume_gradient,
+        particle_loop);
   } else {
     computeDensitiesAndNeighborhoodDataWith<KernelMethod::Cubic, false>(
         fluid, densities, neighbor_counts, fluid_volume_gradient,
-        boundary_volume_gradient, particle_loop);
+        fluid_volume_gradient_scale, boundary_volume_gradient,
+        particle_loop);
   }
 }
 
@@ -185,19 +214,22 @@ void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
 void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
                                          Real *densities, Real *neighbor_counts,
                                          Real *fluid_volume_gradient,
+                                         Real *fluid_volume_gradient_scale,
                                          Real *boundary_volume_gradient) {
   dispatchDensityKernel(fluid, densities, neighbor_counts,
-                        fluid_volume_gradient, boundary_volume_gradient,
-                        ParallelParticleLoop{});
+                        fluid_volume_gradient, fluid_volume_gradient_scale,
+                        boundary_volume_gradient, ParallelParticleLoop{});
 }
 
 void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *densities,
                                                Real *neighbor_counts,
                                                Real *fluid_volume_gradient,
+                                               Real *fluid_volume_gradient_scale,
                                                Real *boundary_volume_gradient) {
   dispatchDensityKernel(fluid, densities, neighbor_counts,
-                        fluid_volume_gradient, boundary_volume_gradient,
+                        fluid_volume_gradient, fluid_volume_gradient_scale,
+                        boundary_volume_gradient,
                         DifferentiableParticleLoop{});
 }
 
