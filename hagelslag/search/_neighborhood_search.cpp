@@ -80,6 +80,27 @@ NeighborhoodSearchStatistics NeighborhoodSearch::findNeighbors(
           boundary_particle_count, omp_get_max_threads()};
 }
 
+namespace {
+
+// std::vector::resize value-initialises whatever it grows into, serially, and
+// shrinking then regrowing re-zeroes the same span again. Every buffer below
+// is fully overwritten before it is read, so that zeroing is pure waste -- and
+// the edge count moves every step as the flow does, so it is paid every step,
+// on 140 MB of kernel gradients and 23 MB of indices, single-threaded, inside
+// a phase the rest of which is parallel.
+//
+// Growing to a high-water mark and never shrinking makes the zero-fill happen
+// only when the buffer genuinely gets bigger, which stops almost immediately.
+// The logical length is the caller's `size`; the tail past it is untouched
+// scratch that nothing indexes.
+template <typename T>
+inline void growOnly(std::vector<T> &buffer, std::size_t size) {
+  if (buffer.size() < size)
+    buffer.resize(size);
+}
+
+} // namespace
+
 MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::int64_t active_particle_count, std::vector<Real> &kernel_gradients,
     std::int64_t boundary_slot_count, bool gradient_correction) {
@@ -88,9 +109,9 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
   const int scan_block_count = static_cast<int>(
       std::min<std::int64_t>(std::max(1, omp_get_max_threads()),
                              std::max<std::int64_t>(active_particle_count, 1)));
-  state.scan_block_offsets.resize(static_cast<std::size_t>(scan_block_count));
-  state.fluid_neighbor_offsets.resize(
-      static_cast<std::size_t>(active_particle_count + 1));
+  growOnly(state.scan_block_offsets, static_cast<std::size_t>(scan_block_count));
+  growOnly(state.fluid_neighbor_offsets,
+           static_cast<std::size_t>(active_particle_count + 1));
 #pragma omp parallel for schedule(static)
   for (std::int64_t particle = 0; particle < active_particle_count;
        ++particle) {
@@ -108,10 +129,10 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
       state.fluid_neighbor_offsets.data(), state.scan_block_offsets.data());
   const std::int64_t fluid_neighbor_count =
       state.fluid_neighbor_offsets[active_particle_count];
-  kernel_gradients.resize(static_cast<std::size_t>(3 * fluid_neighbor_count));
+  growOnly(kernel_gradients, static_cast<std::size_t>(3 * fluid_neighbor_count));
   state.fluid_volume_gradient = kernel_gradients.data();
-  state.fluid_neighbor_indices.resize(
-      static_cast<std::size_t>(fluid_neighbor_count));
+  growOnly(state.fluid_neighbor_indices,
+           static_cast<std::size_t>(fluid_neighbor_count));
 #pragma omp parallel for schedule(static)
   for (std::int64_t particle = 0; particle < active_particle_count;
        ++particle) {
@@ -122,8 +143,8 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::copy(source.begin(), source.end(), destination);
   }
 
-  state.boundary_neighbor_offsets.resize(
-      static_cast<std::size_t>(active_particle_count + 1));
+  growOnly(state.boundary_neighbor_offsets,
+           static_cast<std::size_t>(active_particle_count + 1));
   if (state.boundary_particle_count > 0) {
 #pragma omp parallel for schedule(static)
     for (std::int64_t i = 0; i < active_particle_count; ++i) {
@@ -137,11 +158,13 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
                           state.boundary_neighbor_offsets.data(),
                           state.scan_block_offsets.data());
   } else {
-    std::fill(state.boundary_neighbor_offsets.begin(),
-              state.boundary_neighbor_offsets.end(), std::int64_t{0});
+    // Only the logical prefix, not the grown-out tail.
+    std::fill_n(state.boundary_neighbor_offsets.begin(),
+                active_particle_count + 1, std::int64_t{0});
   }
-  state.boundary_neighbor_indices.resize(static_cast<std::size_t>(
-      state.boundary_neighbor_offsets[active_particle_count]));
+  growOnly(state.boundary_neighbor_indices,
+           static_cast<std::size_t>(
+               state.boundary_neighbor_offsets[active_particle_count]));
   if (state.boundary_particle_count > 0) {
 #pragma omp parallel for schedule(static)
     for (std::int64_t i = 0; i < active_particle_count; ++i) {
@@ -159,12 +182,21 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
       boundary_slot_count > 0
           ? boundary_slot_count
           : state.boundary_neighbor_offsets[active_particle_count];
-  state.boundary_volume_gradient.assign(
-      static_cast<std::size_t>(3 * boundary_slots), Real{0});
+  // The density pass writes only the contacts that exist, so this one does
+  // need clearing -- but in parallel, not with a serial assign().
+  growOnly(state.boundary_volume_gradient,
+           static_cast<std::size_t>(3 * boundary_slots));
+#pragma omp parallel for schedule(static)
+  for (std::int64_t entry = 0; entry < 3 * boundary_slots; ++entry)
+    state.boundary_volume_gradient[static_cast<std::size_t>(entry)] = Real{0};
   // Sized only when the correction is on, so it costs nothing when off.
   if (gradient_correction) {
-    state.boundary_volume_gradient_corrected.assign(
-        static_cast<std::size_t>(3 * boundary_slots), Real{0});
+    growOnly(state.boundary_volume_gradient_corrected,
+             static_cast<std::size_t>(3 * boundary_slots));
+#pragma omp parallel for schedule(static)
+    for (std::int64_t entry = 0; entry < 3 * boundary_slots; ++entry)
+      state.boundary_volume_gradient_corrected[static_cast<std::size_t>(entry)] =
+          Real{0};
   } else {
     state.boundary_volume_gradient_corrected.clear();
     state.boundary_volume_gradient_corrected.shrink_to_fit();

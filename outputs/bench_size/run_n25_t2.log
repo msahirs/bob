@@ -1,0 +1,23 @@
+particles=15625 steps=60 dt_max=0.002 precision=f64 visc=weiler2018(0.001,err=1e-06) with_cube=False output_dir=outputs/bench_size/n25_t2
+step     1  t= 0.002s  dt=0.00200  p_it= 2 p_err=0.0000% d_it= 1 d_err=0.0000%  max_v=0.020  wall=    0.0s
+    native=  21.43ms  wall=  21.48ms  other=  0.05ms  threads=2
+    search=  6.23ms(29.1%)  bndry=  1.01ms( 4.7%)  dens=  3.27ms(15.3%)  div=  1.52ms( 7.1%)  npf=  6.93ms(32.4%)  cfl=  0.01ms( 0.1%)  press=  2.44ms(11.4%)  integ=  0.02ms( 0.1%)  sort=  0.00ms( 0.0%)
+step    60  t= 0.120s  dt=0.00200  p_it= 2 p_err=0.0000% d_it= 1 d_err=0.0090%  max_v=1.273  wall=    1.4s
+    native=  31.08ms  wall=  31.13ms  other=  0.05ms  threads=2
+    search=  7.03ms(22.6%)  bndry=  1.02ms( 3.3%)  dens=  3.49ms(11.2%)  div=  1.55ms( 5.0%)  npf= 15.22ms(49.0%)  cfl=  0.02ms( 0.0%)  press=  2.74ms( 8.8%)  integ=  0.02ms( 0.1%)  sort=  0.00ms( 0.0%)
+
+=== per-phase median over 55 steps (warmup 5 dropped) ===
+   phase   median ms   share   steps>0
+  search        5.91   28.1%        55
+   bndry        0.89    4.2%        55
+    dens        3.44   16.4%        55
+     div        1.71    8.1%        55
+     npf        6.51   31.0%        55
+     cfl        0.01    0.1%        55
+   press        2.52   12.0%        55
+   integ        0.02    0.1%        55
+    sort        0.00    0.0%        37
+   TOTAL       21.01   median wall 21.05 ms
+
+=== done: 60 steps, T=0.120000s, 0.0 min wall time ===
+wrote 1 snapshots + config.json to outputs/bench_size/n25_t2

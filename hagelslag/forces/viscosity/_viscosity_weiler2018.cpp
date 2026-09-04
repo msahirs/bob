@@ -488,26 +488,49 @@ applyWith(const FluidModelView &fluid, const SimulationParameters &parameters,
   const std::int64_t vector_size = 3 * particle_count;
   computeRightHandSide(fluid, parameters, dt, velocity_difference, rhs,
                        solution, loop);
-  computeInverseDiagonal(fluid, parameters, dt, inverse_diagonal_blocks, loop);
   matrixVectorProduct(fluid, parameters, dt, solution, matrix_search_direction,
                       loop);
   loop.particles(particle_count, [&](std::int64_t i, int) {
-    for (int row = 0; row < 3; ++row) {
+    for (int row = 0; row < 3; ++row)
       residual[3 * i + row] =
           rhs[3 * i + row] - matrix_search_direction[3 * i + row];
-      preconditioned_residual[3 * i + row] =
-          inverse_diagonal_blocks[9 * i + 3 * row] * residual[3 * i] +
-          inverse_diagonal_blocks[9 * i + 3 * row + 1] * residual[3 * i + 1] +
-          inverse_diagonal_blocks[9 * i + 3 * row + 2] * residual[3 * i + 2];
-      search_direction[3 * i + row] = preconditioned_residual[3 * i + row];
-    }
   });
-  ResidualProducts residual_products =
-      residualProducts(residual, preconditioned_residual, vector_size, loop);
-  Real residual_preconditioned = residual_products.preconditioned;
   const Real rhs_norm = std::sqrt(dotProduct(rhs, rhs, vector_size, loop));
   const Real tolerance = parameters.maximum_viscosity_error * rhs_norm;
+
+  // The convergence test needs the residual alone. The preconditioner only
+  // changes how fast the iteration converges, never what it converges to, so
+  // building it before the test is work that is thrown away whenever the
+  // initial guess already satisfies the tolerance.
+  //
+  // That is not a corner case here, it is the common one: with a small
+  // viscosity the system is close to the identity, the previous step's
+  // velocities are already a converged solution, and this solve exits at zero
+  // iterations on every step of the dam break. It was still paying for
+  // computeInverseDiagonal -- a full edge sweep plus a 3x3 inverse per
+  // particle -- and for applying that preconditioner, every step, to reach a
+  // loop that never ran.
+  ResidualProducts residual_products{
+      dotProduct(residual, residual, vector_size, loop), Real{0}};
+  Real residual_preconditioned = Real{0};
   std::int64_t iteration = 0;
+  if (parameters.maximum_viscosity_iterations > 0 &&
+      std::sqrt(residual_products.squared_norm) > tolerance) {
+    computeInverseDiagonal(fluid, parameters, dt, inverse_diagonal_blocks,
+                           loop);
+    loop.particles(particle_count, [&](std::int64_t i, int) {
+      for (int row = 0; row < 3; ++row) {
+        preconditioned_residual[3 * i + row] =
+            inverse_diagonal_blocks[9 * i + 3 * row] * residual[3 * i] +
+            inverse_diagonal_blocks[9 * i + 3 * row + 1] * residual[3 * i + 1] +
+            inverse_diagonal_blocks[9 * i + 3 * row + 2] * residual[3 * i + 2];
+        search_direction[3 * i + row] = preconditioned_residual[3 * i + row];
+      }
+    });
+    residual_products =
+        residualProducts(residual, preconditioned_residual, vector_size, loop);
+    residual_preconditioned = residual_products.preconditioned;
+  }
   while (iteration < parameters.maximum_viscosity_iterations &&
          std::sqrt(residual_products.squared_norm) > tolerance) {
     matrixVectorProduct(fluid, parameters, dt, search_direction,
