@@ -4,62 +4,38 @@
 
 #include <omp.h>
 
-#include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
 namespace hagelslag {
 namespace {
 
-// Averaged correction matrix for a fluid pair, 0.5*(J_i + J_j).
+// The RKPM gradient correction is deliberately NOT applied in this model.
 //
-// The plain kernel gradient is exactly antisymmetric, gradW_ij = -gradW_ji,
-// and that is what makes the pairwise viscous accelerations equal and
-// opposite. A one-sided corrected gradient -J_i x_ij W is not: swapping i and
-// j gives -J_j x_ji W, which is not its negative because J_i != J_j. Using it
-// here cost this model an order of magnitude in momentum conservation
-// (measured: linear error 4.9e-4 -> 4.2e-3 per step).
+// This is Mueller et al. (2003): the 1/(|x_ij|^2 + 0.01 h^2) weight below is
+// the Brookshaw/Monaghan discretisation of a *Laplacian*, a_visco = nu grad^2 v.
+// The paper corrects first-order derivatives -- that is its title -- and Sec.
+// 5.2 sorts the viscosity models into exactly these two families, putting this
+// one outside the corrected set: "either evaluating the divergence of the
+// viscous strain rate tensor [Takahashi 2015] or directly computing the
+// Laplacian of the velocity field [Mueller et al. 2003; Weiler et al. 2018]",
+// and then correcting only the strain-rate form. Weiler2018 is excluded here
+// for the same reason; see the note in that file.
 //
-// Averaging the two matrices restores the property exactly -- with
-// M = 0.5*(J_i + J_j), g_ij = -M x_ij W flips sign under the swap since M is
-// symmetric in i,j and x_ij is antisymmetric -- so conservation returns to the
-// uncorrected model's own level while the gradient stays linear consistent to
-// the accuracy of the averaged matrix.
+// It was wired up and measured before being removed. On an irregular blob with
+// a free surface, one step, correcting made conservation worse rather than
+// better:
 //
-// Takahashi2015 does not need this: its Eq. 38 already carries both
-// gradPhi_j(x_i) and gradPhi_i(x_j) explicitly, which is the paper's symmetric
-// formula (Eq. 16). This model has only one gradient per pair, so the
-// symmetry has to live in the matrix instead.
-inline void averagedCorrectionMatrix(const FluidModelView &fluid,
-                                     std::int64_t i, std::int64_t j,
-                                     Real *out) {
-  const Real *a = correctionMatrix(fluid.gradient_correction_matrices, i,
-                                   kCorrectionRest);
-  const Real *b = correctionMatrix(fluid.gradient_correction_matrices, j,
-                                   kCorrectionRest);
-  for (int entry = 0; entry < 9; ++entry)
-    out[entry] = Real{0.5} * (a[entry] + b[entry]);
-}
-
-// Boundary samples carry no correction matrix of their own, so the fluid
-// particle's own J_i is all there is -- the one-sided form of Eq. 34.
-inline void standardViscosityGradient(const FluidModelView &fluid,
-                                      std::int64_t i, const Real *disp,
-                                      Real *out) {
-  if (!fluid.gradient_correction_enabled ||
-      fluid.gradient_correction_matrices == nullptr) {
-    SimulationKernel::gradW(disp, fluid.support_radius, out, fluid.sim2d,
-                            fluid.kernel_method);
-    return;
-  }
-  const Real distance =
-      std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]);
-  const Real kernel_value = SimulationKernel::W(
-      distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
-  correctedShapeGradient(
-      correctionMatrix(fluid.gradient_correction_matrices, i, kCorrectionRest),
-      disp, kernel_value, out);
-}
+//     uncorrected   linear 4.047e-3   angular 2.239e-3
+//     corrected     linear 6.075e-3   angular 2.300e-3
+//
+// which is what the classification predicts. The gradient here is not a shape
+// function whose linear consistency can be restored in isolation: it is one
+// factor of a second-derivative stencil that carries its own weight, so making
+// the factor linear exact does not make the stencil linear exact. Takahashi2015
+// and Bender2017 are corrected precisely because they *are* first-derivative
+// operators (grad v and div E), and the rotating-cube test shows the difference
+// there -- 62.3 -> 0 and 1e39 -> 4e-13.
 
 struct ParallelParticleLoop {
   template <typename Operation>
@@ -168,27 +144,11 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
         fluid.neighborhood.fluid_volume_gradient + 3 * row_begin;
     const unsigned int *ids =
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
-    const bool corrected = fluid.gradient_correction_enabled &&
-                           fluid.gradient_correction_matrices != nullptr;
     for (int64_t k = 0; k < row_count; ++k) {
       const int64_t j = static_cast<int64_t>(ids[k]);
       Real dx[3];
       displacement(fluid.positions, i, j, dx);
-      Real corrected_vg[3];
-      const Real *vg;
-      if (corrected) {
-        const Real distance = std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] +
-                                        dx[2] * dx[2]);
-        const Real kernel_value = SimulationKernel::W(
-            distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
-        Real averaged[9];
-        averagedCorrectionMatrix(fluid, i, j, averaged);
-        correctedVolumeGradientAtI(averaged, dx, kernel_value,
-                                   fluid.volumes[j], corrected_vg);
-        vg = corrected_vg;
-      } else {
-        vg = vg_row + 3 * k;
-      }
+      const Real *vg = vg_row + 3 * k;
       const Real dist2 = dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2];
       const Real vel_diff[3] = {
           fluid.velocities[3 * i + 0] - fluid.velocities[3 * j + 0],
@@ -228,7 +188,8 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
           Real displacement[3];
           Real gradient[3];
           boundaryDisplacement(fluid, i, j, displacement);
-          standardViscosityGradient(fluid, i, displacement, gradient);
+          SimulationKernel::gradW(displacement, fluid.support_radius, gradient,
+                                  fluid.sim2d, fluid.kernel_method);
           const Real *boundary_velocity =
               ((no_slip_wall && fluid.boundary_noslip_velocities != nullptr)
                    ? fluid.boundary_noslip_velocities
