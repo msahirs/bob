@@ -273,7 +273,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Full-res dam break, optional floating cube.")
     parser.add_argument("--steps", type=int, default=1000)
     parser.add_argument("--end-time", type=float, default=None, help="Run adaptively until this physical time.")
-    parser.add_argument("--dt", type=float, default=0.002)
+    parser.add_argument("--dt", type=float, default=0.004)
     parser.add_argument("--particle-count", type=int, default=60, help="Particles per axis (particle_count^3 total).")
     parser.add_argument("--output-dir", type=str, default="outputs/dam_break_full")
     parser.add_argument("--log-every", type=int, default=10)
