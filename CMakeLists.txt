@@ -38,6 +38,7 @@ find_package(nanobind CONFIG REQUIRED)
 find_package(OpenMP REQUIRED)
 
 set(HAGELSLAG_COMPACT_NSEARCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extern/CompactNSearch")
+set(HAGELSLAG_TREE_NSEARCH_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extern/TreeNSearch")
 set(HAGELSLAG_LLVM_LINK "${HAGELSLAG_LLVM_ROOT}/bin/llvm-link")
 set(HAGELSLAG_OPT "${HAGELSLAG_LLVM_ROOT}/bin/opt")
 set(HAGELSLAG_CLANGXX "${HAGELSLAG_LLVM_ROOT}/bin/clang++")
@@ -67,6 +68,7 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/boundaries/_rigid_contact_geometry.cpp
   hagelslag/boundaries/_rigid_contact_solver.cpp
   hagelslag/search/_neighborhood_search.cpp
+  hagelslag/search/_tree_search.cpp
   hagelslag/solvers/sph/_time_step.cpp
   hagelslag/solvers/sph/_gradient_correction.cpp
   hagelslag/forces/viscosity/_viscosity_state.cpp
@@ -83,6 +85,32 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/solvers/dfsph/_dfsph_simulation_factory.cpp
   hagelslag/solvers/dfsph/_step_record_dfsph.cpp
   extern/CompactNSearch/src/CompactNSearch.cpp)
+
+# TreeNSearch is compiled as an ordinary object rather than through the Enzyme
+# bitcode pipeline. Nothing in it carries differentiable state -- it produces
+# neighbour indices, and the kernel gradients that Enzyme does differentiate
+# are computed from those indices by hagelslag's own code. Running taskflow's
+# thread pool and its atomics through the differentiation pass would cost
+# build time and Enzyme warnings for a derivative that is identically zero.
+add_library(hagelslag_tree_nsearch STATIC
+  extern/TreeNSearch/TreeNSearch/source/TreeNSearch.cpp)
+target_include_directories(hagelslag_tree_nsearch PUBLIC
+  "${HAGELSLAG_TREE_NSEARCH_DIR}/TreeNSearch/source"
+  "${HAGELSLAG_TREE_NSEARCH_DIR}/extern")
+target_compile_options(hagelslag_tree_nsearch PRIVATE
+  -O3 -march=native -fno-math-errno -Wno-ignored-attributes)
+target_link_libraries(hagelslag_tree_nsearch PUBLIC OpenMP::OpenMP_CXX)
+set_property(TARGET hagelslag_tree_nsearch PROPERTY CXX_STANDARD 20)
+
+# Taskflow's thread pool parks workers on std::atomic::wait, whose out-of-line
+# helpers (std::__detail::__wait_impl and friends) are GLIBCXX_3.4.35 -- newer
+# than the libstdc++ that ships with many Python distributions, including the
+# conda runtime this project is usually imported under. The toolchain's own
+# libstdc++ has them, so the C++ runtime is linked statically into the module
+# rather than resolved against whatever the interpreter happens to load first.
+# Without this the extension builds cleanly and then fails at import with a
+# missing-version ImportError.
+set(HAGELSLAG_CXX_RUNTIME_LINK_OPTIONS -static-libstdc++ -static-libgcc)
 
 function(hagelslag_add_native_module precision use_double)
   set(bitcode_directory "${CMAKE_CURRENT_BINARY_DIR}/bitcode/${precision}")
@@ -106,6 +134,8 @@ function(hagelslag_add_native_module precision use_double)
         ${precision_flags}
         "-I${CMAKE_CURRENT_SOURCE_DIR}"
         "-I${HAGELSLAG_COMPACT_NSEARCH_DIR}/include"
+        "-I${HAGELSLAG_TREE_NSEARCH_DIR}/TreeNSearch/source"
+        "-I${HAGELSLAG_TREE_NSEARCH_DIR}/extern"
         "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
         -o "${bitcode_file}"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${source}"
@@ -145,7 +175,9 @@ function(hagelslag_add_native_module precision use_double)
   target_include_directories(
     "${module_name}" PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include")
+    "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include"
+    "${HAGELSLAG_TREE_NSEARCH_DIR}/TreeNSearch/source"
+    "${HAGELSLAG_TREE_NSEARCH_DIR}/extern")
   target_compile_definitions(
     "${module_name}" PRIVATE
     HAGELSLAG_NATIVE_MODULE_NAME=${module_name})
@@ -154,7 +186,10 @@ function(hagelslag_add_native_module precision use_double)
   endif()
   target_compile_options("${module_name}" PRIVATE -O3 -march=native
                                                   -fno-math-errno)
-  target_link_libraries("${module_name}" PRIVATE OpenMP::OpenMP_CXX)
+  target_link_libraries("${module_name}" PRIVATE OpenMP::OpenMP_CXX
+                                                hagelslag_tree_nsearch)
+  target_link_options("${module_name}" PRIVATE
+                      ${HAGELSLAG_CXX_RUNTIME_LINK_OPTIONS})
   set_target_properties(
     "${module_name}" PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/hagelslag/sim")
@@ -168,12 +203,15 @@ function(hagelslag_add_native_module precision use_double)
       "${CMAKE_CURRENT_SOURCE_DIR}")
     target_include_directories(
       hagelslag_native_tests SYSTEM PRIVATE
-      "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include")
+      "${HAGELSLAG_COMPACT_NSEARCH_DIR}/include"
+      "${HAGELSLAG_TREE_NSEARCH_DIR}/TreeNSearch/source"
+      "${HAGELSLAG_TREE_NSEARCH_DIR}/extern")
     target_compile_options(
       hagelslag_native_tests PRIVATE -O3 -march=native -fno-math-errno
                                       -Wall -Wextra
                                       -Wpedantic -Werror)
-    target_link_libraries(hagelslag_native_tests PRIVATE OpenMP::OpenMP_CXX)
+    target_link_libraries(hagelslag_native_tests PRIVATE OpenMP::OpenMP_CXX
+                                                         hagelslag_tree_nsearch)
     add_test(NAME native_solver_units COMMAND hagelslag_native_tests)
   endif()
 endfunction()

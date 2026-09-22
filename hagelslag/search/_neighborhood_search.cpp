@@ -1,6 +1,8 @@
 #include "hagelslag/search/_neighborhood_search.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <type_traits>
 #include <vector>
 
@@ -36,8 +38,18 @@ public:
   std::int64_t last_sort_step = -1;
 };
 
+bool NeighborhoodSearch::treeBackendEnabled() {
+  const char *selection = std::getenv("HAGELSLAG_SEARCH_BACKEND");
+  if (selection == nullptr)
+    return true;
+  return std::strcmp(selection, "compact") != 0;
+}
+
 NeighborhoodSearch::NeighborhoodSearch(Real support_radius)
-    : implementation_(std::make_unique<Implementation>(support_radius)) {}
+    : implementation_(std::make_unique<Implementation>(support_radius)),
+      tree_(treeBackendEnabled()
+                ? std::make_unique<TreeNeighborhoodSearch>(support_radius)
+                : nullptr) {}
 
 NeighborhoodSearch::~NeighborhoodSearch() = default;
 NeighborhoodSearch::NeighborhoodSearch(NeighborhoodSearch &&) noexcept =
@@ -54,6 +66,15 @@ NeighborhoodSearchStatistics NeighborhoodSearch::findNeighbors(
 
   Implementation &state = *implementation_;
   const double start_time = omp_get_wtime();
+  if (tree_ != nullptr) {
+    tree_->findNeighbors(positions, active_particle_count, boundary_positions,
+                         boundary_particle_count, search_boundary_particles);
+    state.active_particle_count = active_particle_count;
+    state.boundary_particle_count = searched_boundary_count;
+    state.neighborhood_ready = false;
+    return {omp_get_wtime() - start_time, active_particle_count,
+            boundary_particle_count, omp_get_max_threads()};
+  }
   if (!state.initialized) {
     state.search.add_point_set(positions,
                                static_cast<std::size_t>(active_particle_count),
@@ -107,6 +128,12 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
     std::vector<Real> &kernel_gradient_scales,
     std::int64_t boundary_slot_count, bool gradient_correction) {
   Implementation &state = *implementation_;
+  if (tree_ != nullptr) {
+    state.neighborhood_ready = true;
+    return tree_->prepareNeighborhoodData(
+        active_particle_count, kernel_gradients, kernel_gradient_scales,
+        boundary_slot_count, gradient_correction);
+  }
   const auto &fluid_particles = state.search.point_set(0);
   const int scan_block_count = static_cast<int>(
       std::min<std::int64_t>(std::max(1, omp_get_max_threads()),
@@ -223,6 +250,9 @@ MutableNeighborhoodData NeighborhoodSearch::prepareNeighborhoodData(
 
 NeighborhoodData NeighborhoodSearch::neighborhoodData() const {
   const Implementation &state = *implementation_;
+  if (tree_ != nullptr)
+    return state.neighborhood_ready ? tree_->neighborhoodData()
+                                    : NeighborhoodData{};
   if (!state.neighborhood_ready)
     return {};
   return {state.fluid_neighbor_offsets.data(),
@@ -248,6 +278,15 @@ bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
                               std::span<Real *const> scalar_fields,
                               std::span<Real *const> vector_fields) {
   Implementation &state = *implementation_;
+  if (tree_ != nullptr) {
+    const bool sorted =
+        tree_->sort(active_particle_count, step_index, sort_interval,
+                    motion_since_sort, support_radius, positions,
+                    scalar_fields, vector_fields);
+    if (sorted)
+      state.neighborhood_ready = false;
+    return sorted;
+  }
   // Either criterion may fire: the displacement one adapts to how fast the
   // flow actually is, while the step interval remains a ceiling so a nearly
   // static scene still gets re-ordered eventually.

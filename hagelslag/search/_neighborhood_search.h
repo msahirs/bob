@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "CompactNSearch.h"
+#include "hagelslag/search/_tree_search.h"
 #include "hagelslag/solvers/sph/_neighborhood_data.h"
 #include "hagelslag/solvers/sph/_types.h"
 
@@ -70,9 +71,17 @@ public:
             std::span<Real *const> scalar_fields,
             std::span<Real *const> vector_fields);
 
+  // Selects the TreeNSearch backend instead of CompactNSearch. Read once at
+  // construction from HAGELSLAG_SEARCH_BACKEND ("tree" or "compact"); tree is
+  // the default because it is both faster and better balanced on the octree
+  // leaves, and "compact" remains available to A/B a suspected search-side
+  // difference against the original backend.
+  static bool treeBackendEnabled();
+
 private:
   class Implementation;
   std::unique_ptr<Implementation> implementation_;
+  std::unique_ptr<TreeNeighborhoodSearch> tree_;
 };
 
 } // namespace hagelslag
