@@ -215,3 +215,35 @@ production particle counts. It is reachable per-phase only for `search` (3.81x,
 because an octree search has reuse) and for problems small enough to stay
 resident in the 16 MB L3 -- which at f64 with ~35 neighbours means roughly
 20-30k particles, not 400k.
+
+## Update: density+factor fusion (2026-09-22)
+
+The first of the structural levers above is done. The DFSPH factor now runs as
+a trailing stage inside the density traversal instead of a pass of its own,
+removing one full walk of the neighbour rows per step (17 -> 16).
+
+| size | t=8 before | t=8 after | gain |
+|---|---|---|---|
+| 125k | 110.6 ms | **101.2 ms** | 8.5% |
+| 400k | 286.9 ms | **265.9 ms** | 7.3% |
+
+The interesting number is that `dens` barely moves at 125k -- 23.5 -> 22.9 ms
+-- while absorbing the entire factor pass. A bandwidth-bound stage that is
+already waiting on memory can take on another stage's arithmetic almost for
+free, which is the whole argument for fusion over micro-optimisation here.
+
+Physics is bit-identical, not approximately equal: after 30 steps at 8 threads
+the fused and unfused builds agree with a position Chamfer distance of exactly
+0 over a 64000/64000 bijection, and max|diff| of exactly 0 on velocities,
+densities and pressure. The gradient-correction path is bit-identical too.
+
+Fusion is gated off when the RKPM gradient correction is on. That is a
+correctness gate: the correction stage sitting between density and factor
+reads `fluid.densities[j]` for *neighbours* j that the density pass writes,
+which is the dependency class fusion may never cross. See
+`docs/architecture.md` for the two rules and the composition seam.
+
+Remaining from the list above: fusing further stage pairs that pass the same
+test, and whole-array mixed precision (which attacks the scattered gather, the
+term that actually dominates, but carries the same differentiability objection
+that sank the f32 edge scale).
