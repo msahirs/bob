@@ -8,6 +8,7 @@
 #include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
 namespace {
@@ -44,35 +45,12 @@ inline void viscosityGradient(const FluidModelView &fluid, std::int64_t centre,
       disp, kernel_value, out);
 }
 
-struct ParallelLoop {
-  template <class Function> void particles(std::int64_t count, Function fn) {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < count; ++i)
-      fn(i, omp_get_thread_num());
-  }
-
-  Real absoluteSum(const Real *values, std::int64_t count) const {
-    Real sum = Real{0};
-#pragma omp parallel for reduction(+ : sum) schedule(static)
-    for (std::int64_t index = 0; index < count; ++index)
-      sum += std::fabs(values[index]);
-    return sum;
-  }
-};
-
-struct DifferentiableLoop {
-  template <class Function> void particles(std::int64_t count, Function fn) {
-    for (std::int64_t i = 0; i < count; ++i)
-      fn(i, 0);
-  }
-
-  Real absoluteSum(const Real *values, std::int64_t count) const {
-    Real sum = Real{0};
-    for (std::int64_t index = 0; index < count; ++index)
-      sum += std::fabs(values[index]);
-    return sum;
-  }
-};
+// The two loop policies every stage in this file is instantiated with: the
+// parallel one for the forward solve, the serial one for the differentiable
+// replay. Both now come from solvers/sph/_particle_loop.h so that all models
+// share one definition instead of each carrying a private copy.
+using ParallelLoop = ParallelParticleLoop;
+using DifferentiableLoop = DifferentiableParticleLoop;
 
 inline void strainGradient(const Real *gradient, Real *matrix) {
   std::fill_n(matrix, 18, Real{0});

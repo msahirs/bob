@@ -8,26 +8,17 @@
 #include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
 namespace {
 
-struct ParallelLoop {
-  static constexpr bool parallel = true;
-  template <class Function> void particles(std::int64_t count, Function fn) {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < count; ++particle)
-      fn(particle, omp_get_thread_num());
-  }
-};
-
-struct DifferentiableLoop {
-  static constexpr bool parallel = false;
-  template <class Function> void particles(std::int64_t count, Function fn) {
-    for (std::int64_t particle = 0; particle < count; ++particle)
-      fn(particle, 0);
-  }
-};
+// The two loop policies every stage in this file is instantiated with: the
+// parallel one for the forward solve, the serial one for the differentiable
+// replay. Both now come from solvers/sph/_particle_loop.h so that all models
+// share one definition instead of each carrying a private copy.
+using ParallelLoop = ParallelParticleLoop;
+using DifferentiableLoop = DifferentiableParticleLoop;
 
 // gradPhi_j(x_i) (Eq. 31), the corrected replacement for gradW_ij. `centre` is
 // the particle the shape function is evaluated *at*, whose matrix J_centre is

@@ -10,44 +10,10 @@
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_parallel.h"
+#include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
 namespace {
-
-struct ParallelParticleLoop {
-  template <typename Operation>
-  void gather(const FluidModelView &fluid, const Operation &operation) const {
-#pragma omp parallel firstprivate(fluid)
-    {
-      const ParticleRange range = neighborBalancedParticleRange(
-          fluid.neighborhood, fluid.active_count);
-      for (std::int64_t particle = range.begin; particle < range.end; ++particle)
-        operation(particle);
-    }
-  }
-
-  template <typename Operation>
-  void uniform(std::int64_t count, const Operation &operation) const {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < count; ++particle)
-      operation(particle);
-  }
-};
-
-struct DifferentiableParticleLoop {
-  template <typename Operation>
-  void gather(const FluidModelView &fluid, const Operation &operation) const {
-    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-      operation(particle);
-    }
-  }
-
-  template <typename Operation>
-  void uniform(std::int64_t count, const Operation &operation) const {
-    for (std::int64_t particle = 0; particle < count; ++particle)
-      operation(particle);
-  }
-};
 
 template <KernelMethod Method, bool Simulation2D> struct SelectedKernel {
   static Real W(Real distance, Real support_radius) {
@@ -85,7 +51,7 @@ void computeDensitiesAndNeighborhoodDataWith(
   const int64_t n = fluid.active_count;
   const Real w0 =
       SelectedKernel<Method, Simulation2D>::W(Real{0.0}, fluid.support_radius);
-  for_particles.gather(fluid, [&](int64_t i) {
+  for_particles.gather(fluid, [&](int64_t i, int) {
     const std::int64_t row_begin = fluid.neighborhood.fluid_neighbor_offsets[i];
     const std::int64_t row_size =
         fluid.neighborhood.fluid_neighbor_offsets[i + 1] - row_begin;
@@ -168,7 +134,7 @@ void computeDensitiesAndNeighborhoodDataWith(
     neighbor_counts[i] = count;
   });
   if (fluid.capacity > n) {
-    for_particles.uniform(fluid.capacity - n, [&](int64_t offset) {
+    for_particles.uniform(fluid.capacity - n, [&](int64_t offset, int) {
       const int64_t particle = n + offset;
       densities[particle] = fluid.density0;
       neighbor_counts[particle] = Real{0};

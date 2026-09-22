@@ -7,6 +7,7 @@
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_parallel.h"
+#include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
 namespace {
@@ -37,29 +38,6 @@ namespace {
 // and Bender2017 are corrected precisely because they *are* first-derivative
 // operators (grad v and div E), and the rotating-cube test shows the difference
 // there -- 62.3 -> 0 and 1e39 -> 4e-13.
-
-struct ParallelParticleLoop {
-  template <typename Operation>
-  void gather(const FluidModelView &fluid, const Operation &operation) const {
-#pragma omp parallel firstprivate(fluid)
-    {
-      const int thread = omp_get_thread_num();
-      const ParticleRange range = neighborBalancedParticleRange(
-          fluid.neighborhood, fluid.active_count);
-      for (std::int64_t particle = range.begin; particle < range.end; ++particle)
-        operation(particle, thread);
-    }
-  }
-};
-
-struct DifferentiableParticleLoop {
-  template <typename Operation>
-  void gather(const FluidModelView &fluid, const Operation &operation) const {
-    for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
-      operation(particle, 0);
-    }
-  }
-};
 
 // Two orthonormal tangent vectors spanning the plane normal to `n` (unit).
 // Mirrors SPlisHSPlasH MathFunctions::getOrthogonalVectors.
