@@ -102,3 +102,116 @@ done
 
 `HAGELSLAG_SEARCH_BACKEND=compact` selects the old CompactNSearch backend for
 an A/B; the default is TreeNSearch.
+
+## Follow-up (2026-09-22): where the remaining time actually goes
+
+The search win above did not move the total enough, so the solver sweeps were
+profiled directly. Summary: **the solver is already running at ~85% of this
+machine's peak DRAM bandwidth.** It is not inefficient; it is saturated.
+
+### At the pinned 400k baseline
+
+Against the CompactNSearch numbers recorded on 2026-09-04, same scene, f64:
+
+| phase  | old t=1 | new t=1 | old t=8 | new t=8 |
+|--------|---------|---------|---------|---------|
+| search |  389.2  | **127.8** |  116.2  | **37.7** |
+| dens   |  179.4  |   181.2 |   69.3  |  78.6 |
+| div    |  121.3  |   105.9 |   63.7  |  51.5 |
+| npf    |  980.2  |  **77.9** |  279.0  | **33.2** |
+| press  |  178.0  |   157.8 |   93.3  |  70.3 |
+| TOTAL  | 1903.4  | **690.3** |  639.5  | **286.9** |
+
+Total step time is **2.76x faster at t=1 and 2.23x faster at t=8**. Scaling is
+2.41x (30%), because the phases that remain are the memory-bound ones.
+
+### The achieved-bandwidth calculation
+
+At 125k particles the step performs ~17 full edge traversals (dens 1, factor 1,
+divergence 2 iterations x 2 passes, the Weiler CG ~6, pressure 2 iterations x 2
+passes + finish). One traversal is 4.4M edges. Counting 4 B of index, 8 B of
+gradient scale and the gathered neighbour position:
+
+```
+traffic/step  ~ 2.7 GB
+at t=8 (108 ms)  ->  24.7 GB/s      measured DRAM roof ~29 GB/s
+```
+
+**~85% of peak.** There is no factor-of-two left in this design; the remaining
+headroom to the roof is ~15%.
+
+### What was ruled out, with measurements
+
+Each of these was a plausible cause and each was tested and eliminated:
+
+- **Load imbalance** -- replacing the static split with `dynamic,256` in an
+  isolated replica of the sweep moves 8-thread scaling 2.02x -> 2.13x. Worth
+  0.1x. Not the limiter.
+- **Fork/join overhead** -- the Weiler CG opens ~32 parallel regions per step.
+  One parallel-for over 125k particles costs 0.03 ms at t=8, so all 32 cost
+  ~1 ms of a 108 ms step.
+- **Thread affinity** -- verified with `sched_getcpu()`: at t=8 threads land on
+  CPUs 0,2,4,6,8,10,12,14, i.e. eight distinct physical cores, no hyperthread
+  sharing.
+- **Stale z-order (gather locality)** -- sorting *more* often is slower, not
+  faster: at t=8, `--z-sort 500` gives 105.0 ms, `20` gives 110.6 ms and `5`
+  gives 116.6 ms. The displacement criterion already keeps the order fresh;
+  extra sorts are pure cost.
+- **Clock throttling** -- a pure-register workload with no memory traffic keeps
+  90% of its single-thread per-thread throughput at t=8. Real, but it caps
+  efficiency near 90%, not near 40%.
+
+What *is* the limiter, isolated by ablation on a replica of the projection
+sweep at t=8:
+
+| variant | t=8 scaling |
+|---|---|
+| full sweep | 1.79x |
+| same, but neighbour positions read from a small window (no scatter) | **3.72x** |
+| same, but the gradient scale not streamed | 5.53x |
+
+The **scattered neighbour-position gather** is the dominant term: ~105 MB of
+cache-line traffic per traversal against 35 MB for the scale and 18 MB for the
+indices. Every neighbour touched pulls a 64 B line to use 24 B of it, and in
+3-D a particle's ~35 neighbours are spread over many lines however the array is
+ordered. That is intrinsic to SPH on this memory system.
+
+### f32 edge scale: tested, measured, reverted
+
+Storing the per-edge gradient scale as float (accumulating in Real) halves that
+stream. It was implemented and measured:
+
+- **Speed: 108.5 -> 105.5 ms at t=8, i.e. 2.8%.** Far less than the traffic
+  arithmetic suggests, because the scale is the *sequential* stream -- the
+  hardware prefetcher already handles it well -- while the scattered gather is
+  untouched.
+- **Cost: it breaks the differentiability contract.**
+  `test_bender_step_pullback_matches_finite_difference` fails, with the Enzyme
+  pullback and a central difference at eps=1e-6 disagreeing at 4e-5 relative
+  against a 2e-7 tolerance. f32 storage quantises the step function at exactly
+  the scale the finite-difference probe samples.
+
+2.8% is not worth breaking the gradients, so this was reverted. Worth knowing
+that the option exists and what it costs, if a non-differentiable fast path is
+ever wanted.
+
+### What would actually help
+
+Everything cheap has been taken. What remains is structural:
+
+1. **Reduce traversals per step** (17 today). Fusing the two passes inside one
+   Jacobi iteration is *not* valid -- pass 2 reads `pressure_acceleration[j]`
+   for neighbours j that pass 1 writes, which is what the barrier between them
+   enforces. Fusing across *phases* that do not share that dependency (the
+   factor pass into the density pass) is valid and is the honest remaining win.
+2. **Mixed precision for the whole particle array**, not just the edge scale.
+   f32 positions/velocities halve the gather traffic, which is the term that
+   actually dominates. Same differentiability objection applies.
+3. **Accept the roof.** At 24.7 of 29 GB/s, the productive question is no
+   longer "why is scaling poor" but "how few bytes can a step touch".
+
+The 85%-efficiency target is not reachable for this solver on this machine at
+production particle counts. It is reachable per-phase only for `search` (3.81x,
+because an octree search has reuse) and for problems small enough to stay
+resident in the 16 MB L3 -- which at f64 with ~35 neighbours means roughly
+20-30k particles, not 400k.
