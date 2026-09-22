@@ -200,35 +200,32 @@ void TimeStepDFSPH::updateDensityAndFactor() {
           simulation_.kernelGradientScales(), boundary_slot_count,
           simulation_.parameters().gradient_correction_enabled);
   FluidModelView fluid = simulation_.fluidModelView();
-  // With the gradient correction off, the factor is assembled inside the
-  // density traversal: it reads only each particle's own boundary gradient
-  // slots, which the density pass has just written for that same particle, so
-  // the two share one walk of the neighbour rows instead of streaming them
-  // twice. With the correction on they must stay apart -- the correction
-  // stage between them reads fluid.densities[j] for *neighbours* j, which the
-  // density pass writes, and that is a dependency no fusion may cross.
-  const bool gradient_correction =
-      simulation_.parameters().gradient_correction_enabled;
-  if (!gradient_correction) {
-    computeDensitiesAndDFSPHFactor(
-        fluid, model.densities(), simulation_data_.neighborCounts().data(),
-        mutable_neighborhood.fluid_volume_gradient,
-        mutable_neighborhood.fluid_volume_gradient_scale,
-        mutable_neighborhood.boundary_volume_gradient,
-        simulation_data_.factors().data());
-    return;
-  }
-  computeDensitiesAndNeighborhoodData(
+  // The factor is assembled inside the density traversal, reusing each
+  // particle's neighbour row and the boundary gradients the density pass has
+  // just written for that same particle instead of streaming them again.
+  //
+  // This holds with the RKPM gradient correction on as well. The correction
+  // does read fluid.densities[j] for *neighbours* j, which the density pass
+  // writes -- but it is not downstream of the factor and the factor is not
+  // downstream of it. The factor reads only the *uncorrected* boundary
+  // gradient cache and its own fluid row, and the correction reads no factor,
+  // so the two are independent and only their original program order made
+  // them look otherwise. What the correction genuinely requires is that the
+  // whole density pass has finished, which the fused call satisfies exactly
+  // as the unfused one did.
+  //
+  // Sec. 5.1 corrects the boundary pressure force alone (Eq. 32 -> Eq. 34);
+  // computeDFSPHFactor and the density-change predictor stay on the
+  // uncorrected gradient on purpose -- see NeighborhoodData for why feeding
+  // the corrected gradient into the density-change predictor breaks the
+  // solve.
+  computeDensitiesAndDFSPHFactor(
       fluid, model.densities(), simulation_data_.neighborCounts().data(),
       mutable_neighborhood.fluid_volume_gradient,
       mutable_neighborhood.fluid_volume_gradient_scale,
-      mutable_neighborhood.boundary_volume_gradient);
-  // The correction matrices need the densities, and the RKPM boundary
-  // gradients need the matrices. Both land in buffers the factor below does
-  // not read: computeDFSPHFactor and the density-change predictor stay on the
-  // uncorrected gradient on purpose, because Sec. 5.1 corrects the boundary
-  // pressure force alone (see NeighborhoodData).
-  {
+      mutable_neighborhood.boundary_volume_gradient,
+      simulation_data_.factors().data());
+  if (simulation_.parameters().gradient_correction_enabled) {
     std::vector<Real> &correction_matrices =
         simulation_.gradientCorrectionMatrices();
     correction_matrices.resize(kCorrectionMatrixStride * model.particleCount());
@@ -239,8 +236,6 @@ void TimeStepDFSPH::updateDensityAndFactor() {
         simulation_.fluidModelView(), correction_matrices.data(),
         mutable_neighborhood.boundary_volume_gradient_corrected);
   }
-  computeDFSPHFactor(simulation_.fluidModelView(),
-                     simulation_data_.factors().data());
 }
 
 } // namespace hagelslag
