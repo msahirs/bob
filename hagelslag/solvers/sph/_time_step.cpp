@@ -10,6 +10,7 @@
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_parallel.h"
+#include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
@@ -43,11 +44,29 @@ template <KernelMethod Method, bool Simulation2D> struct SelectedKernel {
   }
 };
 
-template <KernelMethod Method, bool Simulation2D, typename ParticleLoop>
+// A trailing stage runs on particle i at the end of that particle's density
+// work, inside the same gather, so it reuses the neighbour rows and the
+// boundary contacts the density pass has just pulled into cache instead of
+// re-streaming them in a pass of its own.
+//
+// The default does nothing, so an unfused density pass compiles to exactly
+// what it did before. A caller fuses by passing a stage; nothing here knows
+// which stage that is, and the stage's own unfused entry point keeps working,
+// so this is a composition rather than a hardcoded pairing. See
+// solvers/sph/_fused_gather.h for the two rules that say when it is legal --
+// a trailing stage may read what the density pass wrote *for the same
+// particle i*, and may not read anything it wrote for a neighbour j.
+struct NoTrailingStage {
+  void operator()(const FluidModelView &, std::int64_t) const {}
+};
+
+template <KernelMethod Method, bool Simulation2D, typename ParticleLoop,
+          typename TrailingStage = NoTrailingStage>
 void computeDensitiesAndNeighborhoodDataWith(
     const FluidModelView &fluid, Real *densities, Real *neighbor_counts,
     Real *fluid_volume_gradient, Real *fluid_volume_gradient_scale,
-    Real *boundary_volume_gradient, const ParticleLoop &for_particles) {
+    Real *boundary_volume_gradient, const ParticleLoop &for_particles,
+    const TrailingStage &trailing_stage = TrailingStage{}) {
   const int64_t n = fluid.active_count;
   const Real w0 =
       SelectedKernel<Method, Simulation2D>::W(Real{0.0}, fluid.support_radius);
@@ -132,6 +151,9 @@ void computeDensitiesAndNeighborhoodDataWith(
     }
     densities[i] = fluid.density0 * rho_sum;
     neighbor_counts[i] = count;
+    // Runs while particle i's neighbour row and boundary gradients are still
+    // hot, and strictly after every write above that it is allowed to read.
+    trailing_stage(fluid, i);
   });
   if (fluid.capacity > n) {
     for_particles.uniform(fluid.capacity - n, [&](int64_t offset, int) {
@@ -142,36 +164,37 @@ void computeDensitiesAndNeighborhoodDataWith(
   }
 }
 
-template <typename ParticleLoop>
+template <typename ParticleLoop, typename TrailingStage = NoTrailingStage>
 void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
                            Real *neighbor_counts, Real *fluid_volume_gradient,
                            Real *fluid_volume_gradient_scale,
                            Real *boundary_volume_gradient,
-                           const ParticleLoop &particle_loop) {
+                           const ParticleLoop &particle_loop,
+                           const TrailingStage &trailing_stage = {}) {
   if (fluid.sim2d) {
     if (fluid.kernel_method == KernelMethod::PrecomputedCubic) {
       computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
                                               true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
           fluid_volume_gradient_scale, boundary_volume_gradient,
-          particle_loop);
+          particle_loop, trailing_stage);
     } else {
       computeDensitiesAndNeighborhoodDataWith<KernelMethod::Cubic, true>(
           fluid, densities, neighbor_counts, fluid_volume_gradient,
           fluid_volume_gradient_scale, boundary_volume_gradient,
-          particle_loop);
+          particle_loop, trailing_stage);
     }
   } else if (fluid.kernel_method == KernelMethod::PrecomputedCubic) {
     computeDensitiesAndNeighborhoodDataWith<KernelMethod::PrecomputedCubic,
                                             false>(
         fluid, densities, neighbor_counts, fluid_volume_gradient,
         fluid_volume_gradient_scale, boundary_volume_gradient,
-        particle_loop);
+        particle_loop, trailing_stage);
   } else {
     computeDensitiesAndNeighborhoodDataWith<KernelMethod::Cubic, false>(
         fluid, densities, neighbor_counts, fluid_volume_gradient,
         fluid_volume_gradient_scale, boundary_volume_gradient,
-        particle_loop);
+        particle_loop, trailing_stage);
   }
 }
 
@@ -185,6 +208,30 @@ void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
   dispatchDensityKernel(fluid, densities, neighbor_counts,
                         fluid_volume_gradient, fluid_volume_gradient_scale,
                         boundary_volume_gradient, ParallelParticleLoop{});
+}
+
+// The DFSPH factor as a trailing stage. It holds only the output pointer; all
+// the arithmetic is computeDFSPHFactorForParticle, the same function the
+// standalone pass calls.
+namespace {
+struct DFSPHFactorStage {
+  Real *factors;
+  void operator()(const FluidModelView &fluid, std::int64_t particle) const {
+    computeDFSPHFactorForParticle(fluid, particle, factors);
+  }
+};
+} // namespace
+
+void computeDensitiesAndDFSPHFactor(const FluidModelView &fluid,
+                                    Real *densities, Real *neighbor_counts,
+                                    Real *fluid_volume_gradient,
+                                    Real *fluid_volume_gradient_scale,
+                                    Real *boundary_volume_gradient,
+                                    Real *factors) {
+  dispatchDensityKernel(fluid, densities, neighbor_counts,
+                        fluid_volume_gradient, fluid_volume_gradient_scale,
+                        boundary_volume_gradient, ParallelParticleLoop{},
+                        DFSPHFactorStage{factors});
 }
 
 void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,

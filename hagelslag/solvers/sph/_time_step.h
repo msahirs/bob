@@ -45,6 +45,26 @@ void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *fluid_volume_gradient_scale,
                                                Real *boundary_volume_gradient);
 
+// As computeDensitiesAndNeighborhoodData, but also assembles the DFSPH factor
+// for each particle inside the same traversal, reusing the neighbour row and
+// the boundary gradients the density pass has just touched rather than
+// streaming them a second time.
+//
+// This is an optimisation, not a new coupling: computeDFSPHFactor below is
+// unchanged and still callable on its own, and the density pass without a
+// factor is still the default. Legal because the factor reads only particle
+// i's own boundary gradient slots, which the density pass writes earlier in
+// the same iteration, and reads no neighbour-indexed value that the density
+// pass writes. It is therefore *not* legal when the RKPM gradient correction
+// is on, because that inserts a stage which reads fluid.densities[j] for
+// neighbours j -- the caller checks this.
+void computeDensitiesAndDFSPHFactor(const FluidModelView &fluid,
+                                    Real *densities, Real *neighbor_counts,
+                                    Real *fluid_volume_gradient,
+                                    Real *fluid_volume_gradient_scale,
+                                    Real *boundary_volume_gradient,
+                                    Real *factors);
+
 void computeNonPressureForces(const FluidModelView &fluid,
                               const SimulationParameters &parameters,
                               Real time_step_size, Real *velocities,

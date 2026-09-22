@@ -6,7 +6,6 @@
 #include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
-namespace {
 
 void computeDFSPHFactorForParticle(const FluidModelView &fluid,
                                    std::int64_t particle, Real *factors) {
@@ -74,8 +73,6 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
   factors[particle] =
       denominator > Real{1.0e-5} ? Real{1} / denominator : Real{0};
 }
-
-} // namespace
 
 void computeDFSPHFactor(const FluidModelView &fluid, Real *factors) {
 #pragma omp parallel
