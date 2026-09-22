@@ -85,9 +85,16 @@ Fusion is legal only when:
    reads `x[j]` for neighbours `j` and stage A writes `x[i]`, they must stay in
    separate passes with a barrier between them. This is why the two passes
    inside a DFSPH Jacobi iteration cannot be fused -- the second reads
-   `pressure_acceleration[j]` that the first writes. It is also why
-   density+factor fusion is **disabled** when the RKPM gradient correction is
-   on: the correction stage between them reads `fluid.densities[j]`.
+   `pressure_acceleration[j]` that the first writes.
+
+   Apply this to the two stages you are actually fusing, not to whatever
+   happens to sit between them in program order. The RKPM gradient correction
+   does read `fluid.densities[j]`, and it does sit between density and factor
+   -- but it is not downstream of the factor and the factor is not downstream
+   of it (the factor reads only the *uncorrected* boundary gradient cache and
+   its own row). So density+factor fusion is legal with the correction on, and
+   the correction simply runs after the fused pass. An earlier version of this
+   code gated the fusion off there and cost the RKPM path 7% for nothing.
 
 2. **Same-particle reads are fine, in tuple order.** Stages run in order within
    each particle, so a later stage may read what an earlier one wrote for that

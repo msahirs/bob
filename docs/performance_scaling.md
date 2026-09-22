@@ -226,6 +226,7 @@ removing one full walk of the neighbour rows per step (17 -> 16).
 |---|---|---|---|
 | 125k | 110.6 ms | **101.2 ms** | 8.5% |
 | 400k | 286.9 ms | **265.9 ms** | 7.3% |
+| 64k, RKPM on | 45.4 ms | **42.2 ms** | 7.2% |
 
 The interesting number is that `dens` barely moves at 125k -- 23.5 -> 22.9 ms
 -- while absorbing the entire factor pass. A bandwidth-bound stage that is
@@ -237,11 +238,14 @@ the fused and unfused builds agree with a position Chamfer distance of exactly
 0 over a 64000/64000 bijection, and max|diff| of exactly 0 on velocities,
 densities and pressure. The gradient-correction path is bit-identical too.
 
-Fusion is gated off when the RKPM gradient correction is on. That is a
-correctness gate: the correction stage sitting between density and factor
-reads `fluid.densities[j]` for *neighbours* j that the density pass writes,
-which is the dependency class fusion may never cross. See
-`docs/architecture.md` for the two rules and the composition seam.
+Fusion applies on the RKPM gradient-correction path too, at 45.44 -> 42.18 ms
+(7.2%) for 64k particles at t=8, also bit-identical. It was briefly gated off
+there on the grounds that the correction sits between density and factor and
+reads `fluid.densities[j]`. That was the wrong test: the correction is neither
+upstream nor downstream of the factor -- the factor reads only the
+*uncorrected* boundary gradient cache -- so the factor moves ahead of it and
+the correction follows unchanged. Apply the dependency rules to the stages
+being fused, not to whatever sits between them. See `docs/architecture.md`.
 
 Remaining from the list above: fusing further stage pairs that pass the same
 test, and whole-array mixed precision (which attacks the scattered gather, the
