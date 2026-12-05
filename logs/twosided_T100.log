@@ -1,0 +1,19 @@
+# twosided-T100: n=100 end_time=100.0 vorticity=liu2021 viscosity=weiler2018
+particles=10000 dt0=0.00396040
+step=   500 t=   1.979 dt=0.003960 |v|max=0.9727 rho=[993.1,1024.3] compress=0.1020% signed=0.1029% p_iter= 13 (4s)
+          err: mean=0.1029% p99.9=0.935% max=2.433%
+step=  1000 t=   3.957 dt=0.003960 |v|max=0.9886 rho=[993.7,1013.0] compress=0.1019% signed=0.1031% p_iter= 10 (9s)
+          err: mean=0.1031% p99.9=0.570% max=1.297%
+step=  1500 t=   5.936 dt=0.003960 |v|max=0.9978 rho=[979.2,1024.2] compress=0.1020% signed=0.1035% p_iter= 12 (13s)
+          err: mean=0.1035% p99.9=0.634% max=2.416%
+step=  2000 t=   7.913 dt=0.003960 |v|max=0.9921 rho=[994.2,1011.8] compress=0.1021% signed=0.1031% p_iter= 13 (19s)
+          err: mean=0.1031% p99.9=0.584% max=1.182%
+step=  2500 t=   9.891 dt=0.003960 |v|max=0.9691 rho=[994.3,1020.1] compress=0.1025% signed=0.1034% p_iter= 21 (23s)
+          err: mean=0.1034% p99.9=0.866% max=2.012%
+ABORT t=11.076 step=2800: boundary condition wrong -- lid normal velocity 0.0235 > 0.02
+  lowest  rho: (0.066,0.980)=988 (0.992,0.985)=992 (0.041,0.988)=996 (0.275,0.992)=997 (0.880,0.992)=997 (0.445,0.992)=997
+  highest rho: (0.072,0.987)=1010 (0.026,0.979)=1010 (0.057,0.981)=1010 (0.062,0.990)=1011 (0.962,0.978)=1012 (0.051,0.992)=1015
+  rho 0-1d     n=  308 mean= 1001.30 min=  992.09 max= 1014.65
+  rho 1-2d     n=  247 mean= 1001.13 min=  996.14 max= 1010.24
+  rho interior n= 9445 mean= 1001.00 min=  987.55 max= 1011.92
+  wall check: lid normal velocity 0.0235 > 0.02

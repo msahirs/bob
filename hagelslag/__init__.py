@@ -1,11 +1,25 @@
-from .runtime.config import DamBreakConfig
-from .runtime.state import SimulationState
-from .simulation import Simulation
-from .solvers.dfsph import DFSPH
+from .config import (
+    BooleanFluidGeometry,
+    BoxFluidGeometry,
+    BoxGeometry,
+    CylinderFluidGeometry,
+    DamBreakConfig,
+    RigidBodyDefinition,
+    SampledVolumeGeometry,
+    SphereFluidGeometry,
+)
+from .simulation import DFSPH
+from .state import SimulationState
 
 __all__ = [
+    "BooleanFluidGeometry",
+    "BoxFluidGeometry",
+    "BoxGeometry",
+    "CylinderFluidGeometry",
     "DamBreakConfig",
     "DFSPH",
-    "Simulation",
+    "RigidBodyDefinition",
+    "SampledVolumeGeometry",
     "SimulationState",
+    "SphereFluidGeometry",
 ]

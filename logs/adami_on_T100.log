@@ -1,0 +1,2 @@
+# adami-on: n=100 end_time=100.0 vorticity=none viscosity=standard
+particles=10000 dt0=0.00396040

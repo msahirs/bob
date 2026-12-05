@@ -1,0 +1,48 @@
+# Spectral-accuracy reference solution for the 2-D lid-driven cavity at Re = 1000.
+# u-velocity along the vertical centre line x = 0.5.
+#
+# PROVENANCE -- read before citing.
+# These digits are from Table 4 (column x = 0.5) of
+#   Y. Papadopoulos, "2-D Lid-Driven Square Cavity Flow Benchmark, Re = 1000",
+#   www.acenumerics.com/the-benchmarks.html
+# which is an INDEPENDENT computation, not a transcription of
+#   O. Botella & R. Peyret, "Benchmark spectral results on the lid-driven
+#   cavity flow", Computers & Fluids 27(4):421-433, 1998
+# (Chebyshev collocation, polynomial degree N = 128 and N = 160).
+# Papadopoulos states his Re = 1000 result is "of the same accuracy as the
+# spectral solution of Botella & Peyret (converged to 7 digits for the
+# velocities)", and the two agree to all 7 digits at every extremum Botella &
+# Peyret published:
+#     u_min = -0.3885698 @ y = 0.1716968
+#     v_max =  0.3769447 @ x = 0.1578365
+#     v_min = -0.5270773 @ x = 0.9092470
+# The Botella & Peyret paper itself is paywalled (ScienceDirect
+# S0045793098000024); if you have access, substitute their Table 9 verbatim.
+#
+# Stations 0.9766 ... 0.0547 are Ghia et al.'s, so the rows line up with
+# data/ghia1982_u_centreline.txt; the rest are additional.
+#
+#    y            u
+1.0000     1.0000000
+0.9900     0.8489396
+0.9800     0.7070189
+0.9766     0.6644227
+0.9688     0.5808359
+0.9609     0.5169277
+0.9531     0.4723329
+0.8516     0.3372212
+0.7344     0.1886747
+0.6172     0.0570178
+0.5000    -0.0620561
+0.4531    -0.1081999
+0.2813    -0.2803696
+0.1719    -0.3885690
+0.1016    -0.3004561
+0.0703    -0.2228955
+0.0625    -0.2023300
+0.0547    -0.1812881
+0.0400    -0.1396601
+0.0300    -0.1090870
+0.0200    -0.0759628
+0.0100    -0.0397486
+0.0000     0.0000000

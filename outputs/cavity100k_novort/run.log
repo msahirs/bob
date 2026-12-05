@@ -1,0 +1,50 @@
+# cavity Re=1000  n=316 (99856 particles)  T=100.0  d=0.003155  h=2d=0.006309  vorticity=none  viscosity=weiler2018
+# lid stations y=[0.9766 0.9688 0.9609 0.9531]  Ghia u=[0.6593 0.5749 0.5112 0.466 ]  (depth below lid in d: [ 7.4  9.9 12.4 14.9])
+particles=99856 dt0=0.00126183
+t=   2.522 step=   2000 dt=0.001258 p_iter=  5.4(max 100) |v|max=1.0112 rho: comp=0.0999% mean|e|=0.1003% p99.9=0.479% max=2.92% | u@lid err=[-0.129 -0.167 -0.199 -0.237] | 2min eta 79min
+t=   5.043 step=   4000 dt=0.001262 p_iter=  6.4(max  10) |v|max=0.9999 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.574% max=3.67% | u@lid err=[-0.113 -0.147 -0.179 -0.210] | 4min eta 78min
+t=   7.564 step=   6000 dt=0.001262 p_iter=  6.0(max   9) |v|max=0.9939 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.558% max=2.83% | u@lid err=[-0.107 -0.135 -0.165 -0.188] | 6min eta 75min
+t=  10.085 step=   8000 dt=0.001262 p_iter=  5.6(max   9) |v|max=0.9989 rho: comp=0.0996% mean|e|=0.1001% p99.9=0.678% max=2.40% | u@lid err=[-0.098 -0.123 -0.149 -0.166] | 8min eta 72min
+t=  12.606 step=  10000 dt=0.001262 p_iter=  5.4(max   8) |v|max=0.9980 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.630% max=3.54% | u@lid err=[-0.087 -0.110 -0.129 -0.143] | 10min eta 69min
+    GHIA t=  12.606 rms=0.1159 (u=0.1119 v=0.1198) u_min=-0.3044@y=0.265 v_min=-0.4284 v_max=+0.2756 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  15.126 step=  12000 dt=0.001262 p_iter=  5.3(max   8) |v|max=0.9994 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.583% max=2.98% | u@lid err=[-0.081 -0.099 -0.114 -0.126] | 12min eta 67min
+t=  17.646 step=  14000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0035 rho: comp=0.0996% mean|e|=0.1001% p99.9=0.726% max=3.80% | u@lid err=[-0.075 -0.090 -0.104 -0.111] | 14min eta 64min
+t=  20.167 step=  16000 dt=0.001245 p_iter=  5.2(max   8) |v|max=1.0057 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.724% max=2.21% | u@lid err=[-0.069 -0.082 -0.088 -0.096] | 16min eta 62min
+t=  22.687 step=  18000 dt=0.001253 p_iter=  5.1(max   8) |v|max=1.0128 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.786% max=3.62% | u@lid err=[-0.062 -0.074 -0.083 -0.091] | 18min eta 60min
+t=  25.207 step=  20000 dt=0.001262 p_iter=  5.1(max   8) |v|max=0.9973 rho: comp=0.0995% mean|e|=0.1001% p99.9=0.716% max=2.98% | u@lid err=[-0.061 -0.073 -0.080 -0.085] | 19min eta 58min
+    GHIA t=  25.207 rms=0.0290 (u=0.0261 v=0.0316) u_min=-0.3460@y=0.170 v_min=-0.4817 v_max=+0.3303 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  27.728 step=  22000 dt=0.001262 p_iter=  5.1(max   8) |v|max=0.9996 rho: comp=0.0994% mean|e|=0.1001% p99.9=0.777% max=2.51% | u@lid err=[-0.058 -0.070 -0.078 -0.080] | 21min eta 56min
+t=  30.248 step=  24000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0033 rho: comp=0.0997% mean|e|=0.1000% p99.9=0.757% max=3.80% | u@lid err=[-0.054 -0.067 -0.073 -0.075] | 23min eta 54min
+t=  32.767 step=  26000 dt=0.001262 p_iter=  5.1(max   8) |v|max=0.9984 rho: comp=0.0996% mean|e|=0.1002% p99.9=0.821% max=3.31% | u@lid err=[-0.057 -0.068 -0.073 -0.073] | 25min eta 52min
+t=  35.289 step=  28000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0368 rho: comp=0.0996% mean|e|=0.1001% p99.9=0.687% max=3.02% | u@lid err=[-0.055 -0.067 -0.074 -0.077] | 27min eta 50min
+t=  37.809 step=  30000 dt=0.001262 p_iter=  5.1(max   9) |v|max=0.9997 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.757% max=4.21% | u@lid err=[-0.053 -0.062 -0.068 -0.072] | 29min eta 48min
+    GHIA t=  37.809 rms=0.0205 (u=0.0187 v=0.0220) u_min=-0.3495@y=0.155 v_min=-0.4926 v_max=+0.3424 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  40.329 step=  32000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0065 rho: comp=0.0993% mean|e|=0.1001% p99.9=0.812% max=2.80% | u@lid err=[-0.054 -0.065 -0.067 -0.071] | 31min eta 46min
+t=  42.848 step=  34000 dt=0.001261 p_iter=  5.1(max   8) |v|max=1.0226 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.875% max=3.85% | u@lid err=[-0.048 -0.061 -0.071 -0.074] | 33min eta 44min
+t=  45.369 step=  36000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0092 rho: comp=0.0995% mean|e|=0.1000% p99.9=0.723% max=4.03% | u@lid err=[-0.054 -0.065 -0.067 -0.071] | 35min eta 42min
+t=  47.889 step=  38000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0036 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.747% max=2.42% | u@lid err=[-0.054 -0.063 -0.070 -0.072] | 37min eta 40min
+t=  50.409 step=  40000 dt=0.001243 p_iter=  5.1(max   8) |v|max=1.0338 rho: comp=0.0992% mean|e|=0.1001% p99.9=0.786% max=3.08% | u@lid err=[-0.059 -0.063 -0.071 -0.072] | 38min eta 38min
+    GHIA t=  50.409 rms=0.0211 (u=0.0193 v=0.0227) u_min=-0.3555@y=0.155 v_min=-0.4854 v_max=+0.3422 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  52.928 step=  42000 dt=0.001262 p_iter=  5.2(max   9) |v|max=1.0067 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.675% max=2.77% | u@lid err=[-0.057 -0.061 -0.071 -0.072] | 40min eta 36min
+t=  55.448 step=  44000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0075 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.693% max=4.66% | u@lid err=[-0.056 -0.066 -0.070 -0.072] | 42min eta 34min
+t=  57.968 step=  46000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0061 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.815% max=2.71% | u@lid err=[-0.052 -0.064 -0.068 -0.074] | 44min eta 32min
+t=  60.488 step=  48000 dt=0.001262 p_iter=  5.1(max   8) |v|max=1.0021 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.717% max=3.15% | u@lid err=[-0.056 -0.063 -0.071 -0.072] | 46min eta 30min
+t=  63.009 step=  50000 dt=0.001262 p_iter=  5.1(max   8) |v|max=0.9989 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.737% max=3.48% | u@lid err=[-0.055 -0.064 -0.070 -0.072] | 48min eta 28min
+    GHIA t=  63.009 rms=0.0189 (u=0.0173 v=0.0205) u_min=-0.3527@y=0.165 v_min=-0.4928 v_max=+0.3412 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  65.528 step=  52000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0029 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.746% max=2.31% | u@lid err=[-0.054 -0.058 -0.065 -0.070] | 50min eta 26min
+t=  68.048 step=  54000 dt=0.001262 p_iter=  5.1(max   8) |v|max=0.9966 rho: comp=0.0994% mean|e|=0.1000% p99.9=0.676% max=3.54% | u@lid err=[-0.051 -0.063 -0.070 -0.070] | 52min eta 24min
+t=  70.569 step=  56000 dt=0.001221 p_iter=  5.2(max   8) |v|max=1.0620 rho: comp=0.0998% mean|e|=0.1001% p99.9=0.710% max=2.32% | u@lid err=[-0.053 -0.059 -0.070 -0.071] | 54min eta 22min
+t=  73.088 step=  58000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0029 rho: comp=0.0996% mean|e|=0.1002% p99.9=0.692% max=3.65% | u@lid err=[-0.055 -0.064 -0.069 -0.070] | 56min eta 20min
+t=  75.608 step=  60000 dt=0.001258 p_iter=  5.1(max   8) |v|max=1.0210 rho: comp=0.0996% mean|e|=0.1002% p99.9=0.750% max=2.66% | u@lid err=[-0.057 -0.062 -0.071 -0.074] | 57min eta 19min
+    GHIA t=  75.608 rms=0.0198 (u=0.0182 v=0.0213) u_min=-0.3535@y=0.160 v_min=-0.4972 v_max=+0.3428 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  78.129 step=  62000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0054 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.691% max=2.66% | u@lid err=[-0.053 -0.063 -0.071 -0.072] | 59min eta 17min
+t=  80.648 step=  64000 dt=0.001262 p_iter=  5.2(max   8) |v|max=0.9972 rho: comp=0.0995% mean|e|=0.1001% p99.9=0.684% max=3.14% | u@lid err=[-0.055 -0.063 -0.068 -0.072] | 61min eta 15min
+t=  83.168 step=  66000 dt=0.001233 p_iter=  5.2(max   8) |v|max=1.0262 rho: comp=0.0997% mean|e|=0.1002% p99.9=0.880% max=2.61% | u@lid err=[-0.054 -0.061 -0.067 -0.071] | 63min eta 13min
+t=  85.687 step=  68000 dt=0.001260 p_iter=  5.2(max   9) |v|max=1.0290 rho: comp=0.0994% mean|e|=0.1000% p99.9=0.743% max=2.56% | u@lid err=[-0.059 -0.064 -0.071 -0.073] | 65min eta 11min
+t=  88.206 step=  70000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0077 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.809% max=2.09% | u@lid err=[-0.057 -0.066 -0.070 -0.072] | 67min eta 9min
+    GHIA t=  88.206 rms=0.0195 (u=0.0168 v=0.0218) u_min=-0.3515@y=0.160 v_min=-0.4875 v_max=+0.3435 [Ghia -0.3829@0.172 / -0.5150 / +0.3710]
+t=  90.727 step=  72000 dt=0.001260 p_iter=  5.2(max   8) |v|max=1.0004 rho: comp=0.0995% mean|e|=0.1000% p99.9=0.697% max=2.78% | u@lid err=[-0.055 -0.064 -0.069 -0.075] | 69min eta 7min
+t=  93.246 step=  74000 dt=0.001262 p_iter=  5.2(max   8) |v|max=0.9965 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.730% max=3.72% | u@lid err=[-0.050 -0.063 -0.070 -0.073] | 71min eta 5min
+t=  95.767 step=  76000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0098 rho: comp=0.0997% mean|e|=0.1001% p99.9=0.732% max=3.00% | u@lid err=[-0.058 -0.061 -0.068 -0.068] | 74min eta 3min
+t=  98.287 step=  78000 dt=0.001262 p_iter=  5.2(max   8) |v|max=1.0034 rho: comp=0.0998% mean|e|=0.1002% p99.9=0.578% max=2.41% | u@lid err=[-0.049 -0.061 -0.067 -0.069] | 76min eta 1min
+DONE steps=79360 p_iter mean=5.23 median=5 max=100  wall=77.0min

@@ -1,0 +1,12 @@
+# twosided: n=100 end_time=60.0 vorticity=liu2021 viscosity=weiler2018
+particles=10000 dt0=0.00396040
+step=    50 t=   0.198 dt=0.003960 |v|max=0.9093 rho=[990.2,1032.7] compress=0.1015% signed=0.1045% p_iter= 19 (2s)
+step=   100 t=   0.396 dt=0.003960 |v|max=0.9343 rho=[992.6,1012.1] compress=0.1023% signed=0.1039% p_iter=  9 (3s)
+step=   150 t=   0.594 dt=0.003960 |v|max=0.9869 rho=[994.8,1058.0] compress=0.1026% signed=0.1042% p_iter= 10 (4s)
+ABORT t=0.594 step=150: worst particle density error 5.80% exceeds 5.0% (rho range 994.8..1058.0)
+  lowest  rho: (0.378,0.982)=995 (0.870,0.973)=995 (0.101,0.977)=996 (0.216,0.993)=996 (0.574,0.979)=996 (0.484,0.975)=996
+  highest rho: (0.626,0.992)=1008 (0.970,0.958)=1009 (0.967,0.984)=1010 (0.970,0.972)=1011 (0.989,0.954)=1011 (0.012,0.991)=1058
+  rho 0-1d     n=  301 mean= 1001.40 min=  996.00 max= 1058.02
+  rho 1-2d     n=  184 mean= 1001.38 min=  994.81 max= 1011.19
+  rho interior n= 9515 mean= 1000.99 min=  995.20 max= 1011.05
+  wall check: lid slip 0.2088 > 0.1

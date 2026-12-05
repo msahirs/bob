@@ -1,0 +1,10 @@
+# adami-weiler-vort: n=100 end_time=60.0 vorticity=liu2021 viscosity=weiler2018
+particles=10000 dt0=0.00396040
+step=    50 t=   0.198 dt=0.003960 |v|max=0.9003 rho=[722.2,1015.4] compress=0.0996% signed=0.1351% p_iter=  3 (1s)
+ABORT t=0.198 step=50: worst particle density error 27.78% exceeds 5.0% (rho range 722.2..1015.4)
+  lowest  rho: (0.025,0.984)=722 (0.073,0.984)=732 (0.041,0.986)=763 (0.099,0.981)=779 (0.084,0.983)=801 (0.054,0.984)=805
+  highest rho: (0.976,0.927)=1007 (0.609,0.991)=1008 (0.956,0.988)=1008 (0.977,0.948)=1008 (0.972,0.963)=1009 (0.988,0.991)=1015
+  rho 0-1d     n=  274 mean=  998.76 min=  827.72 max= 1015.45
+  rho 1-2d     n=  181 mean=  991.77 min=  722.16 max= 1008.05
+  rho interior n= 9545 mean= 1000.86 min=  850.07 max= 1008.72
+  wall check: lid slip 0.1844 > 0.1

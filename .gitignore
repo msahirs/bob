@@ -1,6 +1,14 @@
 __pycache__
-.cache
+*cache*
 .venv
+.toolchains/
+build/
 *.npz
 *.png
+hagelslag/sim/_native_*.so
+outputs/rigid_blocks/
 examples/
+*.bgeo
+*.vtk
+*.sphraw
+outputs/
