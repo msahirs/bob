@@ -87,12 +87,13 @@ void computeBenderBoundaryStateBatchedReplay(
     Real *boundary_velocities, Real *boundary_surface_distances,
     Real *diagnostics);
 
-// The faces of a container near x, one per axis along which grad(lambda) points
-// at a closed face. Returns 0 for every other body.
-int containerWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
-                       const Real *x, const Real *gradient, WallFace *faces);
-int containerWallFaces(const BenderBoundaryView &boundary, int64_t body,
-                       const Real *x, const Real *gradient, WallFace *faces);
+// The faces of a box near x: for a container one per axis along which
+// grad(lambda) points at a closed face, for a solid box one with the normal from
+// its closest point. Returns 0 for every other shape and inside a solid box.
+int boxWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
+                 const Real *x, const Real *gradient, WallFace *faces);
+int boxWallFaces(const BenderBoundaryView &boundary, int64_t body,
+                 const Real *x, const Real *gradient, WallFace *faces);
 
 // A box wall is impermeable: no particle is moved closer to it than the
 // particle's own radius. The density constraint cannot ensure that, because a

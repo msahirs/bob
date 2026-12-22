@@ -127,9 +127,10 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
 int BoundaryModelAkinci2012::wallFaces(std::int64_t body, const Real *x,
                                        const Real *gradient,
                                        WallFace *faces) const {
-  if (contact_geometry_kinds_[body] != kContainerBox)
+  const std::int32_t kind = contact_geometry_kinds_[body];
+  if (kind != kContainerBox && kind != kSolidBox)
     return 0;
-  // A sampled container is still a box, so its walls are known planes.
+  // A sampled box is still a box, so its walls are known planes.
   BenderBoundaryView box;
   box.rigid_position = body_positions_.data() + 3 * body;
   box.rigid_rotation = body_rotations_.data() + 9 * body;
@@ -138,7 +139,8 @@ int BoundaryModelAkinci2012::wallFaces(std::int64_t body, const Real *x,
   std::copy_n(closed_faces_.data() + 6 * body, 6, box.closed_faces);
   box.support_radius = support_radius_;
   box.analytic_box = true;
-  return containerWallFaces(box, body, x, gradient, faces);
+  box.solid_inside = kind == kSolidBox;
+  return boxWallFaces(box, body, x, gradient, faces);
 }
 
 void BoundaryModelAkinci2012::updateBoundaryParticles() {

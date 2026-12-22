@@ -16,6 +16,7 @@
 #include "hagelslag/boundaries/_boundary_model_akinci2012.h"
 #include "hagelslag/boundaries/_boundary_no_slip.h"
 #include "hagelslag/boundaries/_rigid_contact_solver.h"
+#include "hagelslag/boundaries/_wall_face.h"
 #include "hagelslag/forces/viscosity/_viscosity_bender2017.h"
 #include "hagelslag/forces/viscosity/_viscosity_takahashi2015.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
@@ -1258,8 +1259,43 @@ void testRigidContactAtCenterDoesNotRotate() {
 
 } // namespace
 
+// A plate sliding along its face must not push the water beside it, also near
+// its edge, where the gradient of the kernel integral tilts.
+void testSolidBoxWallNormalIsFromTheClosestPoint() {
+  const Real position[3] = {}, rotation[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  const Real box_min[3] = {Real{0}, Real{0}, Real{-1}};
+  const Real box_max[3] = {Real{1}, Real{4}, Real{1}};
+  hagelslag::BenderBoundaryView plate;
+  plate.rigid_position = position;
+  plate.rigid_rotation = rotation;
+  plate.box_min = box_min;
+  plate.box_max = box_max;
+  plate.support_radius = Real{0.2};
+  plate.solid_inside = true;
+  plate.analytic_box = true;
+  const Real tilted[3] = {Real{3}, Real{1}, Real{0}}; // into the solid
+
+  hagelslag::WallFace faces[3];
+  const Real beside[3] = {Real{-0.05}, Real{0.02}, Real{0}};
+  require(hagelslag::boxWallFaces(plate, 0, beside, tilted, faces) == 1,
+          "a particle beside a plate touches one face");
+  requireNear(faces[0].normal[0], Real{-1}, Real{1.0e-6}, "face normal x");
+  requireNear(faces[0].normal[1], Real{0}, Real{1.0e-6}, "face normal y");
+  requireNear(faces[0].flux, Real{3}, Real{1.0e-6}, "flux along the normal");
+  requireNear(faces[0].distance, Real{0.05}, Real{1.0e-6}, "face distance");
+
+  // Past the edge the closest point is the edge itself.
+  const Real below[3] = {Real{-0.03}, Real{-0.04}, Real{0}};
+  require(hagelslag::boxWallFaces(plate, 0, below, tilted, faces) == 1,
+          "a particle past an edge touches it");
+  requireNear(faces[0].normal[0], Real{-0.6}, Real{1.0e-6}, "edge normal x");
+  requireNear(faces[0].normal[1], Real{-0.8}, Real{1.0e-6}, "edge normal y");
+  requireNear(faces[0].distance, Real{0.05}, Real{1.0e-6}, "edge distance");
+}
+
 int main() {
   try {
+    testSolidBoxWallNormalIsFromTheClosestPoint();
     testCubicKernel();
     testSignedDistanceGeometry();
     testAkinciVolumes();

@@ -533,17 +533,37 @@ void computeBenderBoundaryStateBatchedReplay(
   diagnostics[23] = static_cast<Real>(tunneled_count);
 }
 
-int containerWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
-                       const Real *x, const Real *gradient, WallFace *faces) {
-  return containerWallFaces(ViewForBody(batch, body), body, x, gradient, faces);
+int boxWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
+                 const Real *x, const Real *gradient, WallFace *faces) {
+  return boxWallFaces(ViewForBody(batch, body), body, x, gradient, faces);
 }
 
-int containerWallFaces(const BenderBoundaryView &boundary, int64_t body,
-                       const Real *x, const Real *gradient, WallFace *faces) {
-  if (!boundary.analytic_box || boundary.solid_inside)
+int boxWallFaces(const BenderBoundaryView &boundary, int64_t body,
+                 const Real *x, const Real *gradient, WallFace *faces) {
+  if (!boundary.analytic_box)
     return 0;
   Real local[3];
   WorldToLocal(x, boundary.rigid_position, boundary.rigid_rotation, local);
+  if (boundary.solid_inside) {
+    // The wall is where the box is closest. The gradient of the kernel integral
+    // tilts away from that direction near an edge, and a box that slides along
+    // its face would then seem to move towards the water beside it.
+    Real local_normal[3], normal[3];
+    const Real distance = BoxSignedDistance(boundary, local, local_normal);
+    if (!(distance > Real{0}))
+      return 0;
+    RotateToWorld(local_normal, boundary.rigid_rotation, normal);
+    const Real flux = -Dot3(gradient, normal);
+    if (!(flux > Real{0}))
+      return 0;
+    WallFace &result = faces[0];
+    for (int c = 0; c < 3; ++c)
+      result.normal[c] = normal[c];
+    result.flux = flux;
+    result.distance = distance;
+    result.body = body;
+    return 1;
+  }
   int count = 0;
   for (int axis = 0; axis < 3; ++axis) {
     // Body axes are the columns of the rotation.

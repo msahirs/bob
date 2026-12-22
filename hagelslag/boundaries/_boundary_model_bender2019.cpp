@@ -136,7 +136,7 @@ void BoundaryModelBender2019::limitWallApproach(const FluidModelView &fluid,
 int BoundaryModelBender2019::wallFaces(std::int64_t body, const Real *x,
                                        const Real *gradient,
                                        WallFace *faces) const {
-  return containerWallFaces(boundaryBatchView(), body, x, gradient, faces);
+  return boxWallFaces(boundaryBatchView(), body, x, gradient, faces);
 }
 
 Real BoundaryModelBender2019::maximumPointVelocitySquared() const {
