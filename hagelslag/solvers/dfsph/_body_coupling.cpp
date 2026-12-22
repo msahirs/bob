@@ -1,7 +1,5 @@
 #include "hagelslag/solvers/dfsph/_body_coupling.h"
 
-#include <algorithm>
-
 #include "hagelslag/boundaries/_wall_face.h"
 
 namespace hagelslag {

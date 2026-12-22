@@ -607,7 +607,7 @@ void TimeStepDFSPH::stepDivergenceFree() {
   diagnostics[9] =
       position_result.mean_error * dt * dt * model.restDensity();
 
-  // 4. Move. Both the velocity and the displacement respect the walls. The
+  // 4. Move. No particle may come closer to a wall than its radius. The
   // displacement carries no momentum, so it has no reaction on bodies.
   Real *positions = model.positions();
   work.travel.resize(3 * static_cast<std::size_t>(count));
@@ -642,8 +642,12 @@ void TimeStepDFSPH::stepDivergenceFree() {
 #pragma omp parallel for schedule(static)
     for (std::int64_t k = 0; k < 3 * count; ++k)
       velocities[k] += change[k];
+  } else {
+    // Water that hits a wall is stopped by it, an inelastic contact. Between
+    // walls nothing hits: there the wall is part of D v = 0 already, and a
+    // change of the projected velocity would only undo it and cost energy.
+    boundary_model.limitWallApproach(fluid, dt, velocities);
   }
-  boundary_model.limitWallApproach(fluid, dt, velocities);
   if (!body_change.empty())
     boundary_model.addBodyVelocities(body_change.data(), -dt);
   boundary_model.accumulateFluidReaction();

@@ -54,13 +54,12 @@ struct DFSPHParameters {
   Real projection_theta = Real{0.6};
 };
 
-// One particle's DFSPH factor. Exposed so the standalone pass below and the
+// One particle's DFSPH factor. Exposed so the replay below and the
 // fused density+factor traversal in solvers/sph/_time_step.cpp run the same
 // arithmetic rather than two copies of it that could drift apart.
 void computeDFSPHFactorForParticle(const FluidModelView &fluid,
                                    std::int64_t particle, Real *factors);
 
-void computeDFSPHFactor(const FluidModelView &fluid, Real *factors);
 void computeDFSPHFactorReplay(const FluidModelView &fluid, Real *factors);
 
 class TimeStepDFSPH final : public TimeStep {

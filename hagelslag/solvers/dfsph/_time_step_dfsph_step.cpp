@@ -205,6 +205,10 @@ std::unique_ptr<StepRecord> TimeStepDFSPH::recordStep() {
     throw std::logic_error(
         "record_step does not support viscosity_method='morris1997'");
   }
+  if (simulation_.parameters().gradient_correction_enabled) {
+    throw std::logic_error(
+        "record_step does not support gradient_correction");
+  }
   auto record = std::make_unique<DFSPHStepRecord>(
       simulation_.parameters(), parameters_, simulation_.timeStepSize());
   active_step_record_ = record.get();
@@ -242,10 +246,10 @@ bool TimeStepDFSPH::sortParticles() {
       simulation_.parameters().sort_interval, motion_since_sort_,
       simulation_.parameters().support_radius, model.positions(), scalar_fields,
       std::span<Real *const>(vector_fields.data(), vector_field_count));
-  if (sorted)
+  if (sorted) {
     motion_since_sort_ = Real{0};
-  if (sorted)
     simulation_data_.divergenceFreeWorkspace().projection.restart();
+  }
   return sorted;
 }
 
@@ -288,11 +292,10 @@ void TimeStepDFSPH::updateDensityAndFactor() {
   // gradient cache and its own fluid row, and the correction reads no factor,
   // so the two are independent and only their original program order made
   // them look otherwise. What the correction genuinely requires is that the
-  // whole density pass has finished, which the fused call satisfies exactly
-  // as the unfused one did.
+  // whole density pass has finished, which it has when the call returns.
   //
   // Sec. 5.1 corrects the boundary pressure force alone (Eq. 32 -> Eq. 34);
-  // computeDFSPHFactor and the density-change predictor stay on the
+  // the DFSPH factor and the density-change predictor stay on the
   // uncorrected gradient on purpose -- see NeighborhoodData for why feeding
   // the corrected gradient into the density-change predictor breaks the
   // solve.

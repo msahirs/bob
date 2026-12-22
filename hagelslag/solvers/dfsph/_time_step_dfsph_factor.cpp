@@ -1,9 +1,6 @@
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 
-#include <omp.h>
-
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
-#include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 
@@ -72,18 +69,6 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
                  gradient_sum[2] * gradient_sum[2];
   factors[particle] =
       denominator > Real{1.0e-5} ? Real{1} / denominator : Real{0};
-}
-
-void computeDFSPHFactor(const FluidModelView &fluid, Real *factors) {
-#pragma omp parallel
-  {
-    const ParticleRange range =
-        neighborBalancedParticleRange(fluid.neighborhood, fluid.active_count);
-    for (std::int64_t particle = range.begin; particle < range.end;
-         ++particle) {
-      computeDFSPHFactorForParticle(fluid, particle, factors);
-    }
-  }
 }
 
 void computeDFSPHFactorReplay(const FluidModelView &fluid, Real *factors) {

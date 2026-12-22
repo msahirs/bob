@@ -49,7 +49,9 @@ viscosity model and has no calibrated coefficient.
   a function of time, for gates and paddles.
 - **Walls.** The fluid is mirrored at each flat wall face, including the
   hydrostatic pressure difference over the wall distance. Corners shared by two
-  bodies are marked `2` in `closed_faces`, so they are counted once.
+  bodies are marked `2` in `closed_faces`, so they are counted once. With a free
+  surface, water that hits a wall is stopped one particle radius from it. In a
+  closed domain nothing changes the velocity after the projection.
 
 The code is in `_body_coupling`, `_face_areas`, `_corrected_projection` and
 `_time_step_divergence_free` in `solvers/dfsph/`.
@@ -70,10 +72,13 @@ to `t = 70`, on 4 cores.
 
 | particles | vs Ghia et al. (1982) | vs Botella & Peyret (1998) | time |
 |---|---|---|---|
-| 70 x 70 | 0.0356 | 0.0351 | |
-| 100 x 100 | 0.0227 | 0.0216 | |
-| 141 x 141 | 0.0158 | 0.0142 | 12 min |
-| 200 x 200 | 0.0125 | 0.0102 | 33 min |
+| 70 x 70, to `t = 50` | 0.0344 | 0.0337 | |
+| 100 x 100 (*) | 0.0227 | 0.0216 | |
+| 141 x 141 (*) | 0.0158 | 0.0142 | 12 min |
+| 200 x 200 (*) | 0.0125 | 0.0102 | 33 min |
+
+(*) Measured when velocities next to a wall were still limited after the
+projection, which cost energy; 70 x 70 gave 0.0356 then.
 
 Earlier `dfsph` runs recorded in `outputs/`: 0.0342 against Ghia at 141 x 141
 with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
@@ -85,9 +90,8 @@ with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
 
 | particles | numerical viscosity | relative L2 velocity error |
 |---|---|---|
-| 50 x 50 | 2.4e-4 | 0.0150 |
-| 100 x 100 | 8.3e-5 | 0.0055 |
-| 200 x 200 | 1.7e-5 | 0.0022 |
+| 50 x 50 | 5.1e-5 | 0.0073 |
+| 100 x 100 | 2.7e-5 | 0.0050 |
 
 ### Dam break of Lobovsky et al. (2014), `H = 300 mm`
 

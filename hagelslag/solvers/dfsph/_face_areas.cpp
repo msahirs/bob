@@ -1,10 +1,7 @@
 #include "hagelslag/solvers/dfsph/_face_areas.h"
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
-
-#include <omp.h>
 
 #include "hagelslag/boundaries/_wall_face.h"
 #include "hagelslag/solvers/sph/_parallel.h"

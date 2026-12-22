@@ -640,16 +640,18 @@ def test_divergence_free_vortex_keeps_energy_and_density() -> None:
     assert 930.0 < densities.min() and densities.max() < 1070.0
 
 
-def test_numerical_viscosity_falls_with_resolution() -> None:
+def test_vortex_decays_at_the_viscous_rate() -> None:
     def numerical_viscosity(particles):
         energy, error, _, time = _taylor_green(particles, 1.0e-3, 1.0)
         return -np.log(energy) / (4.0 * np.pi**2 * time) - 1.0e-3, error
 
     coarse, coarse_error = numerical_viscosity(40)
     fine, fine_error = numerical_viscosity(80)
-    assert fine < 0.6 * coarse
-    assert fine < 2.0e-4
-    assert fine_error < 0.6 * coarse_error
+    # At both resolutions a few percent of the real viscosity, 1e-3.
+    assert abs(coarse) < 5.0e-5
+    assert abs(fine) < 5.0e-5
+    assert coarse_error < 0.008
+    assert fine_error < 0.8 * coarse_error
 
 
 @pytest.mark.parametrize("dimension", [2, 3])
