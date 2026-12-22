@@ -26,6 +26,10 @@ transition calls shared simulation, boundary, force, and kernel modules.
 
 Topology construction remains a discrete operation. Enzyme differentiates the
 fixed-topology numerical transition, including Bender boundary-map evaluation.
-The public pullback currently returns derivatives for particle positions,
-velocities, volumes, viscosity, and gravity. Neighbour membership and adaptive
+The public pullback returns derivatives for the particle and boundary state, the
+rigid-body state, the solver warm starts, the boundary-map nodes and the scalar
+parameters; `sim/_step_record_bindings.cpp` lists them. A recorded step is
+differentiated with the plain kernel gradients even when `gradient_correction`
+is on.
+Neighbour membership and adaptive
 iteration counts are held at the values recorded by the forward step.

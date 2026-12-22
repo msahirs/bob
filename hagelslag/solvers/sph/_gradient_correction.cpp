@@ -3,8 +3,6 @@
 #include <cmath>
 #include <cstring>
 
-#include <omp.h>
-
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 
 namespace hagelslag {
@@ -80,16 +78,20 @@ void computeGradientCorrectionMatrixForParticle(const FluidModelView &fluid,
                     fluid.volumes[neighbor] * w);
   }
 
-  forEachBoundaryNeighbor(
-      fluid, particle, [&](std::int64_t slot, std::int64_t /*body*/) {
-        Real disp[3];
-        boundaryDisplacement(fluid, particle, slot, disp);
-        const Real w = SimulationKernel::W(
-            std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]),
-            fluid.support_radius, fluid.sim2d, fluid.kernel_method);
-        accumulateOuter(disp, fluid.boundary_volumes[slot] * w,
-                        fluid.boundary_volumes[slot] * w);
-      });
+  const std::int64_t contacts = boundaryNeighborCount(fluid, particle);
+  for (std::int64_t ordinal = 0; ordinal < contacts; ++ordinal) {
+    std::int64_t slot = 0;
+    std::int64_t body = 0;
+    if (!boundaryNeighbor(fluid, particle, ordinal, slot, body))
+      continue;
+    Real disp[3];
+    boundaryDisplacement(fluid, particle, slot, disp);
+    const Real w = SimulationKernel::W(
+        std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]),
+        fluid.support_radius, fluid.sim2d, fluid.kernel_method);
+    accumulateOuter(disp, fluid.boundary_volumes[slot] * w,
+                    fluid.boundary_volumes[slot] * w);
+  }
 
   // 2-D simulations never populate the z-row/column above (all displacements
   // have z == 0), which would otherwise leave the z-diagonal exactly zero and
@@ -151,10 +153,6 @@ void computeGradientCorrectionMatricesReplay(const FluidModelView &fluid,
   }
 }
 
-// Eq. (34): grad Phi_k(x_i) for every boundary contact, written to its own
-// buffer. It replaces V_k grad W_ik in the boundary pressure force and nowhere
-// else -- in particular not in the density-change predictor, which has to keep
-// matching the density the plain kernel sum measures.
 void correctBoundaryVolumeGradients(const FluidModelView &fluid,
                                     const Real *correction_matrices,
                                     Real *boundary_volume_gradient_corrected) {
@@ -180,11 +178,7 @@ void correctBoundaryVolumeGradients(const FluidModelView &fluid,
           std::sqrt(disp[0] * disp[0] + disp[1] * disp[1] + disp[2] * disp[2]);
       const Real kernel_value = SimulationKernel::W(
           distance, fluid.support_radius, fluid.sim2d, fluid.kernel_method);
-      // Same slot indexing the density pass used for the plain cache.
-      const std::int64_t index =
-          hasVolumeMapBoundary(fluid)
-              ? slot
-              : fluid.neighborhood.boundary_neighbor_offsets[i] + ordinal;
+      const std::int64_t index = boundaryContactIndex(fluid, i, ordinal, slot);
       correctedVolumeGradientAtI(matrix, disp, kernel_value,
                                  fluid.boundary_volumes[slot],
                                  boundary_volume_gradient_corrected + 3 * index);

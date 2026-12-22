@@ -3,14 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
-#include <omp.h>
-
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
 #include "hagelslag/forces/vorticity/_vorticity_state.h"
+#include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_parallel.h"
-#include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
 #include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
@@ -49,13 +47,9 @@ template <KernelMethod Method, bool Simulation2D> struct SelectedKernel {
 // boundary contacts the density pass has just pulled into cache instead of
 // re-streaming them in a pass of its own.
 //
-// The default does nothing, so an unfused density pass compiles to exactly
-// what it did before. A caller fuses by passing a stage; nothing here knows
-// which stage that is, and the stage's own unfused entry point keeps working,
-// so this is a composition rather than a hardcoded pairing. See
-// solvers/sph/_fused_gather.h for the two rules that say when it is legal --
-// a trailing stage may read what the density pass wrote *for the same
-// particle i*, and may not read anything it wrote for a neighbour j.
+// The stage may read what the density pass wrote *for the same particle i*, and
+// may not read anything it wrote for a neighbour j. The replay runs its stages
+// one at a time and passes none.
 struct NoTrailingStage {
   void operator()(const FluidModelView &, std::int64_t) const {}
 };
@@ -94,9 +88,9 @@ void computeDensitiesAndNeighborhoodDataWith(
           fluid.neighborhood.fluid_neighbor_indices + row_begin;
 #pragma omp simd reduction(+ : rho_sum, count)
       for (std::int64_t k = 0; k < row_size; ++k) {
-        // CompactNSearch produces indices into the active prefix. Inactive
-        // particles within that prefix contribute zero without introducing
-        // control flow into this gather-heavy SIMD loop.
+        // The neighbour lists index the active prefix. Inactive particles
+        // within that prefix contribute zero without introducing control flow
+        // into this gather-heavy SIMD loop.
         const std::int64_t j = static_cast<std::int64_t>(neighbor_index_row[k]);
         const Real neighbor_volume =
             fluid.active[j] ? fluid.volumes[j] : Real{0};
@@ -117,37 +111,32 @@ void computeDensitiesAndNeighborhoodDataWith(
         count += fluid.active[j] ? Real{1} : Real{0};
       }
     }
-    if (fluid.active[i]) {
-      const std::int64_t boundary_neighbor_count =
-          boundaryNeighborCount(fluid, i);
-      for (std::int64_t ordinal = 0; ordinal < boundary_neighbor_count;
-           ++ordinal) {
-        std::int64_t j = 0;
-        std::int64_t body = 0;
-        if (!boundaryNeighbor(fluid, i, ordinal, j, body))
-          continue;
-        Real dx[3], grad[3];
-        boundaryDisplacement(fluid, i, j, dx);
-        const Real kernel_value =
-            SelectedKernel<Method, Simulation2D>::WAndGrad(
-                dx, fluid.support_radius, grad);
-        rho_sum += fluid.boundary_volumes[j] * kernel_value;
-        // Cache V_b * grad W for the solver iterations, exactly as the fluid
-        // loop above does. The slot index is the contact's own, so this works
-        // for a neighbour list and a volume map alike.
-        if (boundary_volume_gradient != nullptr) {
-          const std::int64_t slot =
-              hasVolumeMapBoundary(fluid)
-                  ? j
-                  : fluid.neighborhood.boundary_neighbor_offsets[i] + ordinal;
-          Real *out = boundary_volume_gradient + 3 * slot;
-          out[0] = fluid.boundary_volumes[j] * grad[0];
-          out[1] = fluid.boundary_volumes[j] * grad[1];
-          out[2] = fluid.boundary_volumes[j] * grad[2];
-        }
-        if (boundaryNeighborsCountForDeficiency(fluid))
-          count += Real{1.0};
+    const std::int64_t boundary_neighbor_count =
+        boundaryNeighborCount(fluid, i);
+    for (std::int64_t ordinal = 0; ordinal < boundary_neighbor_count;
+         ++ordinal) {
+      std::int64_t j = 0;
+      std::int64_t body = 0;
+      if (!boundaryNeighbor(fluid, i, ordinal, j, body))
+        continue;
+      Real dx[3], grad[3];
+      boundaryDisplacement(fluid, i, j, dx);
+      const Real kernel_value =
+          SelectedKernel<Method, Simulation2D>::WAndGrad(
+              dx, fluid.support_radius, grad);
+      rho_sum += fluid.boundary_volumes[j] * kernel_value;
+      // Cache V_b * grad W for the solver iterations, exactly as the fluid
+      // loop above does. The slot index is the contact's own, so this works
+      // for a neighbour list and a volume map alike.
+      if (boundary_volume_gradient != nullptr) {
+        Real *out = boundary_volume_gradient +
+                    3 * boundaryContactIndex(fluid, i, ordinal, j);
+        out[0] = fluid.boundary_volumes[j] * grad[0];
+        out[1] = fluid.boundary_volumes[j] * grad[1];
+        out[2] = fluid.boundary_volumes[j] * grad[2];
       }
+      if (hasParticleSampleBoundary(fluid))
+        count += Real{1.0};
     }
     densities[i] = fluid.density0 * rho_sum;
     neighbor_counts[i] = count;
@@ -200,19 +189,9 @@ void dispatchDensityKernel(const FluidModelView &fluid, Real *densities,
 
 } // namespace
 
-void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
-                                         Real *densities, Real *neighbor_counts,
-                                         Real *fluid_volume_gradient,
-                                         Real *fluid_volume_gradient_scale,
-                                         Real *boundary_volume_gradient) {
-  dispatchDensityKernel(fluid, densities, neighbor_counts,
-                        fluid_volume_gradient, fluid_volume_gradient_scale,
-                        boundary_volume_gradient, ParallelParticleLoop{});
-}
-
 // The DFSPH factor as a trailing stage. It holds only the output pointer; all
 // the arithmetic is computeDFSPHFactorForParticle, the same function the
-// standalone pass calls.
+// replay calls.
 namespace {
 struct DFSPHFactorStage {
   Real *factors;
@@ -367,7 +346,6 @@ void computeNonPressureForces(const FluidModelView &fluid,
                               VorticityState &vorticity_state,
                               ViscosityState &viscosity_state,
                               Real *accelerations, Real *diagnostics) {
-  const int64_t n = fluid.active_count;
   applySelectedVorticity(fluid, parameters.vorticity, time_step_size,
                          velocities, vorticity_state);
   FluidModelView refined_fluid = fluid;
@@ -375,15 +353,8 @@ void computeNonPressureForces(const FluidModelView &fluid,
   // Reset accelerations: gravity for active particles, zero otherwise (mirrors
   // SPlisHSPlasH clearAccelerations). Selected force modules then accumulate.
 #pragma omp parallel for schedule(static)
-  for (int64_t i = 0; i < n; ++i) {
+  for (int64_t i = 0; i < fluid.capacity; ++i)
     initializeAcceleration(fluid, parameters, i, accelerations);
-  }
-  if (fluid.capacity > n) {
-#pragma omp parallel for schedule(static)
-    for (int64_t i = n; i < fluid.capacity; ++i) {
-      initializeAcceleration(fluid, parameters, i, accelerations);
-    }
-  }
   diagnostics[6] = static_cast<Real>(
       applySelectedViscosity(refined_fluid, parameters, time_step_size,
                              viscosity_state, accelerations));
@@ -392,7 +363,7 @@ void computeNonPressureForces(const FluidModelView &fluid,
                                ParallelParticleLoop{});
   if (fluid.sim2d) {
 #pragma omp parallel for schedule(static)
-    for (int64_t i = 0; i < n; ++i)
+    for (int64_t i = 0; i < fluid.active_count; ++i)
       accelerations[3 * i + 2] = Real{0};
   }
 }
@@ -481,15 +452,11 @@ void integrate(const Real *positions, const Real *velocities,
                Real *positions_out, Real *velocities_out, Real *densities_out,
                Real *volumes_out, bool *active_out, Real *diagnostics,
                bool sim2d) {
-  // positions/velocities (and the other buffers below) may alias their _out
-  // counterparts. Copy3/Copy1 skip same-buffer
-  // copies; the integration loop below reads each particle's own inputs into
-  // locals before writing its output, so it is correct under aliasing
-  // regardless of that skip -- unlike a direct positions_out[i] =
-  // positions[i] + ... expression, which would silently depend on the loop
-  // never reading data another iteration already overwrote.
-  copyVectorField(positions, positions_out, capacity);
-  copyVectorField(velocities, velocities_out, capacity);
+  // The inputs may alias their _out counterparts: copyParticleField skips
+  // same-buffer copies, and integrateParticle writes only particle i's own
+  // entries, each from that same entry.
+  copyParticleField(positions, positions_out, 3 * capacity);
+  copyParticleField(velocities, velocities_out, 3 * capacity);
   copyParticleField(densities, densities_out, capacity);
   copyParticleField(volumes, volumes_out, capacity);
   copyParticleField(active, active_out, capacity);

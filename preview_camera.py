@@ -7,8 +7,16 @@ import numpy as np
 import vtk
 from vtk.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray
 
-from render_plotoptix import ParticleSurfaceExtractor, PlotOptiXRenderOptions
-from hagelslag.rendering import CameraState, DiffuseState, FluidConfig, classify_whitewater_fast, load_frame_by_step
+from hagelslag.rendering import (
+    CameraState,
+    DiffuseState,
+    FluidConfig,
+    classify_whitewater_fast,
+    load_frame,
+    load_frame_positions,
+    snapshot_path,
+)
+from render_plotoptix import DensitySurfaceExtractor, PlotOptiXRenderOptions
 
 
 def mesh_to_polydata(vertices: np.ndarray, faces: np.ndarray, normals: np.ndarray | None) -> vtk.vtkPolyData:
@@ -237,7 +245,7 @@ def apply_camera(renderer: vtk.vtkRenderer, camera_json: Path) -> None:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Interactive camera preview and saver.")
-    parser.add_argument("--input-dir", type=Path, default=Path("outputs/dambreak_dt0002_64000p_2500steps_nu1em3"))
+    parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--camera-json", type=Path, default=Path("outputs/render_test_camera.json"))
     parser.add_argument("--step", type=int, default=500)
     parser.add_argument("--width", type=int, default=1440)
@@ -249,14 +257,15 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     config = FluidConfig.from_json(args.input_dir / "config.json")
-    frame = load_frame_by_step(args.input_dir, args.step)
+    path = snapshot_path(args.input_dir, args.step)
 
     if args.diffuse_mode == "fast":
+        frame = load_frame(path)
         surface_positions, diffuse = classify_whitewater_fast(frame, config)
     else:
-        surface_positions, diffuse = frame.positions, DiffuseState()
+        surface_positions, diffuse = load_frame_positions(path).positions, DiffuseState()
 
-    extractor = ParticleSurfaceExtractor(config, PlotOptiXRenderOptions())
+    extractor = DensitySurfaceExtractor(config, PlotOptiXRenderOptions())
     mesh = extractor.extract(surface_positions)
     poly = mesh_to_polydata(mesh.vertices, mesh.faces, mesh.normals)
 

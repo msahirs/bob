@@ -33,7 +33,11 @@ from pathlib import Path
 import numpy as np
 
 from ..config import BoxGeometry, DamBreakConfig, RigidBodyDefinition
+from ..report import DFSPHStepReport
 from ..simulation import DFSPH
+
+# Side of the cubic fluid block of the reference run.
+FLUID_SIDE = 0.7175
 
 # Container extent as multiples of the fluid-block side. The reference
 # DamBreakModel.json uses 4:3:1.5; the height is trimmed to 2.5 here so the fluid
@@ -44,8 +48,8 @@ DOMAIN_EXTENT = (4.0, 2.5, 1.5)
 CUBE_SIZE = (0.15, 0.15, 0.15)
 # Rests on the floor at 60% along x, centered in z; density < water (1000) so
 # it floats once the wave reaches it.
-CUBE_CENTER = (0.60 * (DOMAIN_EXTENT[0] * 0.7175), 0.5 * CUBE_SIZE[1],
-               0.5 * (DOMAIN_EXTENT[2] * 0.7175))
+CUBE_CENTER = (0.60 * (DOMAIN_EXTENT[0] * FLUID_SIDE), 0.5 * CUBE_SIZE[1],
+               0.5 * (DOMAIN_EXTENT[2] * FLUID_SIDE))
 CUBE_DENSITY = 500.0
 
 
@@ -54,17 +58,14 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
                  viscosity_method: str = "weiler2018") -> DamBreakConfig:
     """Build the source-aligned dam break with exactly count³ particles.
 
-    ``0.7175`` is the fluid-block side used by the requested reference run.
-    The container dimensions are the SPlisHSPlasH scene dimensions scaled by
-    that side.  Boundary-map resolution is intentionally left at the existing
-    configuration default; this scene builder does not change it.
+    The container dimensions are ``DOMAIN_EXTENT`` scaled by the fluid-block
+    side.  Boundary-map resolution is left at the configuration default.
     """
     if particle_count <= 0:
         raise ValueError("particle_count must be positive")
 
-    fluid_side = 0.7175
-    particle_diameter = fluid_side / (particle_count + 1)
-    domain_max = tuple(k * fluid_side for k in DOMAIN_EXTENT)
+    particle_diameter = FLUID_SIDE / (particle_count + 1)
+    domain_max = tuple(k * FLUID_SIDE for k in DOMAIN_EXTENT)
     # SPlisHSPlasH creates particles one diameter inside the FluidBlock.  With
     # this run's unchanged 20³ volume map, place the block three diameters from
     # the x/y walls so the first centres are 4d from them.  A source-style 2d
@@ -75,7 +76,7 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         3.0 * particle_diameter,
         5.0 * particle_diameter,
     )
-    fluid_max = tuple(fluid_min[axis] + fluid_side for axis in range(3))
+    fluid_max = tuple(fluid_min[axis] + FLUID_SIDE for axis in range(3))
     fluid_counts = (particle_count, particle_count, particle_count)
     rigid_bodies = (
         (RigidBodyDefinition(BoxGeometry(CUBE_SIZE), CUBE_CENTER, CUBE_DENSITY),)
@@ -90,8 +91,7 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         fluid_counts=fluid_counts,
         boundary_method="bender2019",
         # Weiler et al. (2018), the implicit Laplacian model, is the benchmark
-        # configuration. The scene previously left this unset and so inherited
-        # the config default of "standard" (Mueller 2003, explicit).
+        # configuration.
         viscosity_method=viscosity_method,
         density0=1000.0,
         dt=dt,
@@ -103,12 +103,8 @@ def build_config(output_dir: str, dt: float, particle_count: int, with_cube: boo
         cfl_factor=1.0,
         cfl_min_time_step_size=0.0001,
         cfl_max_time_step_size=dt,
-        # Matched to the supplied DamBreakModel.json.  Every one of these was
-        # previously set harder than the reference scene, which is what drove the
-        # pressure solve to its iteration cap:
-        #   bnd. viscosity 1e-6  -> 0.0    (m_boundaryViscosity defaults to 0)
-        #   maxError       0.01% -> 0.05%  (scene "maxError": 0.05)
-        #   maxIterations  32    -> 100    (scene "maxIterations": 100)
+        # Boundary viscosity 0, density error 0.05% and 100 iterations match the
+        # supplied DamBreakModel.json.
         #
         # viscosity is deliberately kept at 1e-3 rather than the reference
         # scene's 1e-2: this is an XSPH damping constant, not a kinematic
@@ -151,16 +147,13 @@ def run(
                           viscosity_method)
 
     sim = DFSPH(config, precision=precision)
-    # DFSPH used to delegate to a separate time-step object; the per-step
-    # report, dt and rigid-body state all live on the simulation itself now.
-    time_step = sim
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(asdict(config), indent=2))
 
     cube_index = 1 if with_cube else None  # body 0 is the container, body 1 is the cube.
-    n_particles = len(time_step.positions)
+    n_particles = len(sim.positions)
     target = f"T={end_time:.3f}s" if end_time is not None else f"steps={steps}"
     print(
         f"particles={n_particles} {target} dt_max={dt} precision={precision} "
@@ -179,24 +172,24 @@ def run(
         is_final_time_step = False
         if end_time is not None:
             remaining = end_time - sim_time
-            next_dt = float(np.asarray(time_step.dt))
+            next_dt = sim.dt
             if remaining <= next_dt:
                 # Preserve adaptive CFL stepping while making the final step
                 # exactly reach the requested physical end time.
-                time_step.dt = remaining
+                sim.dt = remaining
                 is_final_time_step = True
         step += 1
         state = sim.step()
-        report = time_step.last_step_report
-        if timing and time_step.last_step_stats is not None:
-            timing_samples.append(dict(time_step.last_step_stats))
-        dt_used = report.dt_used if report is not None else float(state.time)
+        report = sim.last_step_report
+        if timing:
+            timing_samples.append(dict(sim.last_step_stats))
+        dt_used = report.dt_used
         sim_time += dt_used
 
         cube_pos = cube_rot = None
         if cube_index is not None:
-            cube_pos = np.asarray(time_step.rigid_body_positions[cube_index], dtype=np.float32)
-            cube_rot = np.asarray(time_step.rigid_body_rotations[cube_index], dtype=np.float32)
+            cube_pos = np.asarray(sim.rigid_body_positions[cube_index], dtype=np.float32)
+            cube_rot = np.asarray(sim.rigid_body_rotations[cube_index], dtype=np.float32)
             cube_trajectory.append((step, sim_time, cube_pos.copy(), cube_rot.copy()))
 
         is_final_step = is_final_time_step or (steps is not None and step == steps)
@@ -221,7 +214,6 @@ def run(
 
         if log_every > 0 and (step % log_every == 0 or step == 1 or is_final_step):
             elapsed = time.perf_counter() - sim_wall_t0
-            max_v = float(report.max_velocity) if report is not None else 0.0
             cube_info = (
                 f"cube=({cube_pos[0]:.3f},{cube_pos[1]:.3f},{cube_pos[2]:.3f})  "
                 if cube_pos is not None
@@ -236,18 +228,14 @@ def run(
                 f"p_err={report.pressure_actual_percent:.4f}% "
                 f"d_it={report.divergence.iterations:2d} "
                 f"d_err={report.divergence_actual_percent:.4f}%  "
-                if report is not None
-                else ""
             )
             print(
                 f"step {step:5d}  t={sim_time:6.3f}s  dt={dt_used:.5f}  {cube_info}"
-                f"{conv}max_v={max_v:.3f}  wall={elapsed:7.1f}s",
+                f"{conv}max_v={report.max_velocity:.3f}  wall={elapsed:7.1f}s",
                 flush=True,
             )
-            if timing and time_step.last_step_stats is not None:
-                from ..report import DFSPHStepReport
-
-                print(DFSPHStepReport.format_timing_line(time_step.last_step_stats), flush=True)
+            if timing:
+                print(DFSPHStepReport.format_timing_line(sim.last_step_stats), flush=True)
 
     if cube_trajectory:
         np.savez_compressed(
@@ -259,8 +247,6 @@ def run(
         )
 
     if timing_samples:
-        from ..report import DFSPHStepReport
-
         print(DFSPHStepReport.summarise_timing(timing_samples), flush=True)
 
     total_wall = time.perf_counter() - sim_wall_t0

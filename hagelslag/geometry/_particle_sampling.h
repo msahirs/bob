@@ -20,10 +20,7 @@ struct FluidBlock {
   std::array<Real, 3> spacing{Real{0}, Real{0}, Real{0}};
   // A zero count selects extent-derived placement on that axis.
   std::array<std::int32_t, 3> particle_counts{0, 0, 0};
-  std::array<Real, 3> initial_velocity{};
-  std::array<Real, 3> initial_angular_velocity{};
   Real particle_diameter = Real{0};
-  // Fraction of the particle's lattice cell that its mass represents.
   VolumeSamplingMode sampling_mode = VolumeSamplingMode::Cubic;
   bool simulation_2d = false;
 };

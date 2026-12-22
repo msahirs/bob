@@ -1,8 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,12 +93,6 @@ class RigidBodyDefinition:
     path: Callable[[float], tuple[float, float, float]] | None = None
 
 
-def _clean_path_string(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
-    return str(value).replace("\\", "/")
-
-
 @dataclass(slots=True)
 class DamBreakConfig:
     domain_min: tuple[float, float, float] = (0.0, 0.0, 0.0)
@@ -125,13 +118,11 @@ class DamBreakConfig:
     density0: float = 1000.0
     dt: float = 0.0015
     gravity: tuple[float, float, float] = (0.0, -9.81, 0.0)
-    # Standard (XSPH) artificial-viscosity coefficient. NOTE: this is a numerical
-    # damping constant, not water's physical kinematic viscosity (~1e-6 m^2/s) --
-    # the XSPH coefficient is only proportional to, not equal to, physical
-    # viscosity. boundary_viscosity drives the no-slip wall friction: it is
-    # applied via SPlisHSPlasH's tangential 4-sample volume-map formulation
-    # (Viscosity_Standard), which resists sliding along the wall. Set equal to the
-    # fluid viscosity for approximate no-slip.
+    # Kinematic viscosity, in m^2/s. The default is far above water's ~1e-6: at
+    # coarse resolution it acts as numerical damping.
+    # boundary_viscosity / viscosity scales the tangential wall coupling of
+    # "takahashi2015" and "morris1997": 1 is no-slip, 0 free-slip. "standard"
+    # and "weiler2018" hold no-slip at the fluid viscosity and ignore it.
     viscosity: float = 1.0e-2
     boundary_viscosity: float = 0.0
     viscosity_method: str = "standard"
@@ -141,10 +132,10 @@ class DamBreakConfig:
     kernel_method: str = "precomputed_cubic"
     # Linearized RKPM gradient correction (Westhofen, Jeske & Bender, SCA
     # 2023, "A comparison of linear consistent correction methods for
-    # first-order SPH derivatives", Eq. 29-31). Opt-in and off by default.
+    # first-order SPH derivatives", Eq. 29-34). Opt-in and off by default.
     # Corrects the neighborhood-deficiency error in the SPH gradient used by
-    # viscosity and vorticity (and the boundary contacts they read); the
-    # DFSPH pressure/divergence solve is unaffected regardless of this flag.
+    # viscosity, vorticity and the boundary pressure force; the fluid-fluid
+    # pressure force keeps the plain gradient.
     gradient_correction: bool = False
     max_viscosity_iterations: int = 100
     max_viscosity_error: float = 1.0e-2
@@ -282,8 +273,4 @@ class DamBreakConfig:
             raise ValueError("support_radius must be > 0")
         if self.boundary_sample_distance is not None and self.boundary_sample_distance <= 0.0:
             raise ValueError("boundary_sample_distance must be > 0")
-        self.output_dir = _clean_path_string(self.output_dir) or ""
-
-    @property
-    def output_path(self) -> Path:
-        return Path(self.output_dir)
+        self.output_dir = str(self.output_dir).replace("\\", "/")

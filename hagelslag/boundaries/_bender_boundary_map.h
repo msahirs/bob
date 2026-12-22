@@ -8,6 +8,13 @@
 
 namespace hagelslag {
 
+// How rigid contacts and the wall integral treat a body's surface.
+enum ContactGeometryKind : std::int32_t {
+  kSolidBox = 0,
+  kSampledShape = 1,
+  kContainerBox = 2,
+};
+
 struct BenderBoundaryMap {
   std::array<Real, 3> box_min{};
   std::array<Real, 3> box_max{};
@@ -24,7 +31,7 @@ struct BenderBoundaryMap {
   Real thickness = Real{0};
   bool solid_inside = false;
   std::array<std::int32_t, 6> closed_faces{1, 1, 1, 1, 1, 1};
-  std::int32_t contact_geometry_kind = 1;
+  std::int32_t contact_geometry_kind = kSampledShape;
   std::vector<Real> contact_local_points;
   std::vector<Real> contact_weights;
   std::vector<Real> pair_contact_local_points;

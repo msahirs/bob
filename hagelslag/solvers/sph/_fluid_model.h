@@ -74,10 +74,10 @@ struct FluidModelView {
   bool wall_hydrostatic_term = true;
 
   // Linearized RKPM gradient correction (see _gradient_correction.h), opt-in.
-  // When enabled, gradient_correction_matrices holds one row-major 3x3 J_i
-  // per particle [capacity, 9], refreshed every step alongside the kernel
-  // gradients. Null/false when the correction is off, which every consumer
-  // checks before touching the pointer.
+  // When enabled, gradient_correction_matrices holds two row-major 3x3
+  // matrices per particle [capacity, kCorrectionMatrixStride], refreshed every
+  // step alongside the kernel gradients. Null/false when the correction is off,
+  // which every consumer checks before touching the pointer.
   bool gradient_correction_enabled = false;
   const Real *gradient_correction_matrices = nullptr;
 
@@ -109,16 +109,6 @@ struct FluidModelView {
   // Element offset of the (body, thread) force/torque accumulator slot.
   inline int64_t bodyForceBase(int64_t body, int64_t thread) const {
     return (body * force_thread_stride + thread) * force_slot_reals;
-  }
-
-  // Offset (in elements) of body b's boundary volume for fluid particle i.
-  inline int64_t boundaryVolumeIndex(int64_t body, int64_t particle) const {
-    return body * boundary_count + particle;
-  }
-  // Offset (in elements) of body b's boundary position/velocity component 0
-  // for fluid particle i (add 0/1/2 for x/y/z).
-  inline int64_t boundaryVectorIndex(int64_t body, int64_t particle) const {
-    return (body * boundary_count + particle) * 3;
   }
 };
 

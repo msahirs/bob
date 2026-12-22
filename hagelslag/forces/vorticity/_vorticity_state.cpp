@@ -1,7 +1,6 @@
 #include "hagelslag/forces/vorticity/_vorticity_state.h"
 
 #include <cmath>
-#include <utility>
 #include <vector>
 
 #include "hagelslag/solvers/sph/_gradient_correction.h"

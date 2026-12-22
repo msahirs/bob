@@ -46,6 +46,8 @@ from ..simulation import DFSPH
 PARTICLES_PER_AXIS = 14
 CUBE_SIDE = 1.0
 OMEGA_Z = 10.0
+CENTER = 0.5 * np.array([CUBE_SIDE, CUBE_SIDE, CUBE_SIDE])
+OMEGA = np.array([0.0, 0.0, OMEGA_Z])
 
 
 def build_configuration(
@@ -55,7 +57,7 @@ def build_configuration(
     viscosity: float = 0.1,
     gradient_correction: bool = False,
 ) -> DamBreakConfig:
-    """Cube-shaped fluid block, no boundary, no gravity, Bender2017 viscosity.
+    """Cube-shaped fluid block, no boundary, no gravity, Takahashi2015 viscosity.
 
     The domain only needs to bound the fluid block's sampling; with no
     boundary body and no gravity nothing in the simulation ever reaches its
@@ -79,10 +81,10 @@ def build_configuration(
         # as it disperses and its dt shrinks, so equal step counts stop being
         # equal times and the two are no longer comparable.
         #
-        # 5e-4 sits 5x inside the advective bound 0.4*d/v_max = 2.5e-3 (d=1/21,
-        # v_max = omega*r_max = 7.5), and the viscosity is solved implicitly so
-        # it imposes no diffusive limit. The smaller step also shrinks the
-        # forward-Euler advection spiral, which goes as (omega*dt)^2 per step.
+        # At the default resolution 1.25e-3 sits 3x inside the advective bound
+        # 0.4*d/v_max = 3.8e-3 (d = 1/15, v_max = omega*r_max = 7.1), and the
+        # viscosity is solved implicitly so it imposes no diffusive limit. The
+        # forward-Euler advection spiral goes as (omega*dt)^2 per step.
         dt=1.25e-3,
         cfl_factor=0.5,
         cfl_min_time_step_size=1.25e-3,
@@ -139,21 +141,8 @@ def create_simulation(
     return simulation
 
 
-CENTER = 0.5 * np.array([CUBE_SIDE, CUBE_SIDE, CUBE_SIDE])
-OMEGA = np.array([0.0, 0.0, OMEGA_Z])
-
-
 def external_field(positions: np.ndarray) -> np.ndarray:
     return np.cross(OMEGA, positions - CENTER)
-
-
-def rotate_exactly(offset: np.ndarray, angle: float) -> np.ndarray:
-    cos_a, sin_a = np.cos(angle), np.sin(angle)
-    return np.column_stack((
-        cos_a * offset[:, 0] - sin_a * offset[:, 1],
-        sin_a * offset[:, 0] + cos_a * offset[:, 1],
-        offset[:, 2],
-    ))
 
 
 def step_on_exact_orbits(simulation) -> None:
@@ -184,7 +173,7 @@ def step_on_exact_orbits(simulation) -> None:
     dt = float(simulation.dt)
 
     velocity_view = simulation.velocities
-    velocity_view[:] = np.cross(OMEGA, positions - CENTER).astype(
+    velocity_view[:] = external_field(positions).astype(
         np.asarray(velocity_view).dtype
     )
 
@@ -224,14 +213,15 @@ def prescribe_external_field(simulation) -> None:
     and the cube spreads -- real physics, but not this experiment.
     """
     positions = np.asarray(simulation.positions, dtype=np.float64)
-    velocities = np.cross(OMEGA, positions - CENTER)
+    velocities = external_field(positions)
     view = simulation.velocities
     view[:] = velocities.astype(np.asarray(view).dtype)
 
 
 def angular_momentum(positions: np.ndarray, velocities: np.ndarray,
-                     mass: float, center: np.ndarray) -> np.ndarray:
-    r = positions - center
+                     mass: float) -> np.ndarray:
+    """About the cube's centre."""
+    r = positions - CENTER
     return mass * np.sum(np.cross(r, velocities), axis=0)
 
 
@@ -310,10 +300,9 @@ def main() -> None:
     )
 
     mass = configuration.density0 * configuration.particle_diameter ** 3
-    center = 0.5 * np.array([CUBE_SIDE, CUBE_SIDE, CUBE_SIDE])
     positions0 = np.asarray(simulation.positions, dtype=np.float64).copy()
     velocities0 = np.asarray(simulation.velocities, dtype=np.float64).copy()
-    l0 = angular_momentum(positions0, velocities0, mass, center)
+    l0 = angular_momentum(positions0, velocities0, mass)
     l0_norm = float(np.linalg.norm(l0))
 
     print(
@@ -330,7 +319,7 @@ def main() -> None:
         densities = np.asarray(simulation.densities, dtype=np.float32)
         l_now = angular_momentum(
             positions.astype(np.float64), velocities.astype(np.float64),
-            mass, center,
+            mass,
         )
         np.savez_compressed(
             output_directory / f"snapshot_{step:05d}.npz",
@@ -361,21 +350,20 @@ def main() -> None:
         ):
             positions = np.asarray(simulation.positions, dtype=np.float64)
             velocities = np.asarray(simulation.velocities, dtype=np.float64)
-            l_now = angular_momentum(positions, velocities, mass, center)
+            l_now = angular_momentum(positions, velocities, mass)
             l_norm = float(np.linalg.norm(l_now))
             drift_percent = (
                 100.0 * abs(l_norm - l0_norm) / l0_norm if l0_norm > 0 else 0.0
             )
             deviation = shape_error(positions, positions0)
             report = simulation.last_step_report
-            max_v = float(report.max_velocity) if report is not None else 0.0
             print(
                 f"step={step:5d} time={state.time:.6f} "
                 f"|L|={l_norm:.6f} L_drift={drift_percent:.4f}% "
                 f"shape_rms={deviation:.3e} "
-                f"max_v={max_v:.4f} "
-                f"p_iter={report.pressure.iterations if report else -1} "
-                f"visc_iter={simulation.last_step_stats.get('viscosity_iterations', -1):.0f}",
+                f"max_v={report.max_velocity:.4f} "
+                f"p_iter={report.pressure.iterations} "
+                f"visc_iter={simulation.last_step_stats['viscosity_iterations']:.0f}",
                 flush=True,
             )
 

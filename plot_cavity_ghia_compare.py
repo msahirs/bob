@@ -7,7 +7,10 @@ the reference in a single figure.
     python plot_cavity_ghia_compare.py \
         "Implicit volume map BC, 20k=outputs/cav20k_bender/snapshot_0038587.npz" \
         "Particle BC, 2 layers, 20k=outputs/cav20k_akinci/snapshot_0035560.npz" \
-        --particles-per-axis 141 --out outputs/cavity_ghia_compare.png
+        --out outputs/cavity_ghia_compare.png
+
+Each run's particle diameter is read from the config.json beside its snapshot;
+pass --particle-diameter for snapshots without one.
 """
 
 from __future__ import annotations
@@ -20,10 +23,15 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot_cavity_ghia import profile
+from cavity_reference import (
+    centreline_profiles,
+    combined_rms,
+    ghia_profile,
+    rms_error,
+    spectral_profile,
+)
+from plot_cavity_streamlines import resolve_particle_diameter
 
-DATA = Path(__file__).parent / "data"
-RE_COLUMN = {100: 1, 400: 2, 1000: 3, 3200: 4, 5000: 5, 7500: 6, 10000: 7}
 GHIA_LABEL = "Ghia et al, FDM"
 SPECTRAL_LABEL = "Botella and Peyret, SEM"
 COLOURS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e"]
@@ -34,28 +42,26 @@ def main() -> None:
     ap.add_argument("runs", nargs="+", metavar="LABEL=STATE.npz",
                     help="legend label and .npz, e.g. 'Particle BC, 20k=run.npz'")
     ap.add_argument("--reynolds", type=int, default=1000)
-    ap.add_argument("--particles-per-axis", type=int, default=141)
+    ap.add_argument("--particle-diameter", type=float)
     ap.add_argument("--out", type=Path, default=Path("cavity_ghia_compare.png"))
     ap.add_argument("--no-spectral", action="store_true",
                     help="omit the spectral reference curve (Re = 1000 only)")
     args = ap.parse_args()
 
-    support_radius = 2.0 / (args.particles_per_axis + 1)
-    column = RE_COLUMN[args.reynolds]
-    gu = np.loadtxt(DATA / "ghia1982_u_centreline.txt", comments="#")
-    gv = np.loadtxt(DATA / "ghia1982_v_centreline.txt", comments="#")
+    ghia_u = ghia_profile("u", args.reynolds)
+    ghia_v = ghia_profile("v", args.reynolds)
 
     spectral = args.reynolds == 1000 and not args.no_spectral
     if spectral:
-        su = np.loadtxt(DATA / "spectral_re1000_u_centreline.txt", comments="#")
-        sv = np.loadtxt(DATA / "spectral_re1000_v_centreline.txt", comments="#")
+        spectral_u = spectral_profile("u")
+        spectral_v = spectral_profile("v")
 
     figure, axes = plt.subplots(1, 2, figsize=(11.5, 5.0))
 
     if spectral:
-        axes[0].plot(su[:, 1], su[:, 0], "x", ms=6, mew=1.4, color="0.35",
+        axes[0].plot(spectral_u[1], spectral_u[0], "x", ms=6, mew=1.4, color="0.35",
                      ls="none", zorder=6, label=SPECTRAL_LABEL)
-        axes[1].plot(sv[:, 0], sv[:, 1], "x", ms=6, mew=1.4, color="0.35",
+        axes[1].plot(spectral_v[0], spectral_v[1], "x", ms=6, mew=1.4, color="0.35",
                      ls="none", zorder=6, label=SPECTRAL_LABEL)
 
     for index, entry in enumerate(args.runs):
@@ -66,35 +72,31 @@ def main() -> None:
         positions = np.asarray(state["positions"])[:, :2]
         velocities = np.asarray(state["velocities"])[:, :2]
 
-        y_axis, u_profile, _ = profile(
-            positions, velocities, support_radius, 1, 0.5)
-        x_axis, _, v_profile = profile(
-            positions, velocities, support_radius, 0, 0.5)
+        support_radius = 2.0 * resolve_particle_diameter(
+            Path(path), args.particle_diameter)
 
-        rms_u = np.sqrt(np.mean(
-            (np.interp(gu[:, 0], y_axis, u_profile) - gu[:, column]) ** 2))
-        rms_v = np.sqrt(np.mean(
-            (np.interp(gv[:, 0], x_axis, v_profile) - gv[:, column]) ** 2))
-        rms = np.sqrt((rms_u ** 2 + rms_v ** 2) / 2)
+        line, u_profile, v_profile = centreline_profiles(
+            positions, velocities, support_radius)
+        rms_u = rms_error(ghia_u, line, u_profile)
+        rms_v = rms_error(ghia_v, line, v_profile)
+        rms = combined_rms(rms_u, rms_v)
         if spectral:
-            su_rms = np.sqrt(np.mean(
-                (np.interp(su[:, 0], y_axis, u_profile) - su[:, 1]) ** 2))
-            sv_rms = np.sqrt(np.mean(
-                (np.interp(sv[:, 0], x_axis, v_profile) - sv[:, 1]) ** 2))
-            spectral_rms = np.sqrt((su_rms ** 2 + sv_rms ** 2) / 2)
+            su_rms = rms_error(spectral_u, line, u_profile)
+            sv_rms = rms_error(spectral_v, line, v_profile)
+            spectral_rms = combined_rms(su_rms, sv_rms)
 
         colour = COLOURS[index % len(COLOURS)]
-        axes[0].plot(u_profile, y_axis, color=colour, lw=2, label=label)
-        axes[1].plot(x_axis, v_profile, color=colour, lw=2, label=label)
+        axes[0].plot(u_profile, line, color=colour, lw=2, label=label)
+        axes[1].plot(line, v_profile, color=colour, lw=2, label=label)
         message = f"{label}: vs Ghia  RMS u={rms_u:.4f} v={rms_v:.4f} combined={rms:.4f}"
         if spectral:
             message += (f"   |  vs spectral  RMS u={su_rms:.4f} "
                         f"v={sv_rms:.4f} combined={spectral_rms:.4f}")
         print(message)
 
-    axes[0].plot(gu[:, column], gu[:, 0], "o", ms=6, mfc="none", mew=1.4,
+    axes[0].plot(ghia_u[1], ghia_u[0], "o", ms=6, mfc="none", mew=1.4,
                  color="k", label=GHIA_LABEL, zorder=5)
-    axes[1].plot(gv[:, 0], gv[:, column], "o", ms=6, mfc="none", mew=1.4,
+    axes[1].plot(ghia_v[0], ghia_v[1], "o", ms=6, mfc="none", mew=1.4,
                  color="k", label=GHIA_LABEL, zorder=5)
 
     axes[0].set_xlabel("$u$"), axes[0].set_ylabel("$y$")

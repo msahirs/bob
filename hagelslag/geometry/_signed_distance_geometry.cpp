@@ -6,166 +6,40 @@
 #include <stdexcept>
 #include <utility>
 
+#include "hagelslag/geometry/_cubic_lagrange.h"
+
 namespace hagelslag {
 namespace {
 
-struct Dual3 {
-  Real value;
-  Real derivative[3];
-};
-
-Dual3 constant(Real value) { return {value, {Real{0}, Real{0}, Real{0}}}; }
-
-Dual3 variable(Real value, int axis) {
-  Dual3 result = constant(value);
-  result.derivative[axis] = Real{1};
-  return result;
-}
-
-Dual3 operator+(const Dual3 &first, const Dual3 &second) {
-  return {first.value + second.value,
-          {first.derivative[0] + second.derivative[0],
-           first.derivative[1] + second.derivative[1],
-           first.derivative[2] + second.derivative[2]}};
-}
-
-Dual3 operator-(const Dual3 &first, const Dual3 &second) {
-  return {first.value - second.value,
-          {first.derivative[0] - second.derivative[0],
-           first.derivative[1] - second.derivative[1],
-           first.derivative[2] - second.derivative[2]}};
-}
-
-Dual3 operator*(const Dual3 &first, const Dual3 &second) {
-  return {
-      first.value * second.value,
-      {first.derivative[0] * second.value + first.value * second.derivative[0],
-       first.derivative[1] * second.value + first.value * second.derivative[1],
-       first.derivative[2] * second.value +
-           first.value * second.derivative[2]}};
-}
-
-Dual3 operator/(const Dual3 &value, Real divisor) {
-  return {value.value / divisor,
-          {value.derivative[0] / divisor, value.derivative[1] / divisor,
-           value.derivative[2] / divisor}};
-}
-
-Dual3 cubicShapeFunction(int index, const Dual3 &x, const Dual3 &y,
-                         const Dual3 &z) {
-  const Dual3 one = constant(Real{1});
-  const Dual3 x_squared = x * x;
-  const Dual3 y_squared = y * y;
-  const Dual3 z_squared = z * z;
-  const Dual3 one_minus_x = one - x;
-  const Dual3 one_plus_x = one + x;
-  const Dual3 one_minus_y = one - y;
-  const Dual3 one_plus_y = one + y;
-  const Dual3 one_minus_z = one - z;
-  const Dual3 one_plus_z = one + z;
-  const Dual3 one_minus_3x = one - constant(Real{3}) * x;
-  const Dual3 one_plus_3x = one + constant(Real{3}) * x;
-  const Dual3 one_minus_3y = one - constant(Real{3}) * y;
-  const Dual3 one_plus_3y = one + constant(Real{3}) * y;
-  const Dual3 one_minus_3z = one - constant(Real{3}) * z;
-  const Dual3 one_plus_3z = one + constant(Real{3}) * z;
-  const Dual3 one_minus_x_squared = one - x_squared;
-  const Dual3 one_minus_y_squared = one - y_squared;
-  const Dual3 one_minus_z_squared = one - z_squared;
-  const Dual3 corner =
-      (constant(Real{9}) * (x_squared + y_squared + z_squared) -
-       constant(Real{19})) /
-      Real{64};
-  switch (index) {
-  case 0:
-    return corner * one_minus_x * one_minus_y * one_minus_z;
-  case 1:
-    return corner * one_plus_x * one_minus_y * one_minus_z;
-  case 2:
-    return corner * one_minus_x * one_plus_y * one_minus_z;
-  case 3:
-    return corner * one_plus_x * one_plus_y * one_minus_z;
-  case 4:
-    return corner * one_minus_x * one_minus_y * one_plus_z;
-  case 5:
-    return corner * one_plus_x * one_minus_y * one_plus_z;
-  case 6:
-    return corner * one_minus_x * one_plus_y * one_plus_z;
-  case 7:
-    return corner * one_plus_x * one_plus_y * one_plus_z;
-  case 8:
-    return constant(Real{9}) * one_minus_x_squared * one_minus_3x *
-           one_minus_y * one_minus_z / Real{64};
-  case 9:
-    return constant(Real{9}) * one_minus_x_squared * one_plus_3x * one_minus_y *
-           one_minus_z / Real{64};
-  case 10:
-    return constant(Real{9}) * one_minus_x_squared * one_minus_3x *
-           one_minus_y * one_plus_z / Real{64};
-  case 11:
-    return constant(Real{9}) * one_minus_x_squared * one_plus_3x * one_minus_y *
-           one_plus_z / Real{64};
-  case 12:
-    return constant(Real{9}) * one_minus_x_squared * one_minus_3x * one_plus_y *
-           one_minus_z / Real{64};
-  case 13:
-    return constant(Real{9}) * one_minus_x_squared * one_plus_3x * one_plus_y *
-           one_minus_z / Real{64};
-  case 14:
-    return constant(Real{9}) * one_minus_x_squared * one_minus_3x * one_plus_y *
-           one_plus_z / Real{64};
-  case 15:
-    return constant(Real{9}) * one_minus_x_squared * one_plus_3x * one_plus_y *
-           one_plus_z / Real{64};
-  case 16:
-    return constant(Real{9}) * one_minus_y_squared * one_minus_3y *
-           one_minus_x * one_minus_z / Real{64};
-  case 17:
-    return constant(Real{9}) * one_minus_y_squared * one_plus_3y * one_minus_x *
-           one_minus_z / Real{64};
-  case 18:
-    return constant(Real{9}) * one_minus_y_squared * one_minus_3y * one_plus_x *
-           one_minus_z / Real{64};
-  case 19:
-    return constant(Real{9}) * one_minus_y_squared * one_plus_3y * one_plus_x *
-           one_minus_z / Real{64};
-  case 20:
-    return constant(Real{9}) * one_minus_y_squared * one_minus_3y *
-           one_minus_x * one_plus_z / Real{64};
-  case 21:
-    return constant(Real{9}) * one_minus_y_squared * one_plus_3y * one_minus_x *
-           one_plus_z / Real{64};
-  case 22:
-    return constant(Real{9}) * one_minus_y_squared * one_minus_3y * one_plus_x *
-           one_plus_z / Real{64};
-  case 23:
-    return constant(Real{9}) * one_minus_y_squared * one_plus_3y * one_plus_x *
-           one_plus_z / Real{64};
-  case 24:
-    return constant(Real{9}) * one_minus_z_squared * one_minus_3z *
-           one_minus_x * one_minus_y / Real{64};
-  case 25:
-    return constant(Real{9}) * one_minus_z_squared * one_plus_3z * one_minus_x *
-           one_minus_y / Real{64};
-  case 26:
-    return constant(Real{9}) * one_minus_z_squared * one_minus_3z *
-           one_minus_x * one_plus_y / Real{64};
-  case 27:
-    return constant(Real{9}) * one_minus_z_squared * one_plus_3z * one_minus_x *
-           one_plus_y / Real{64};
-  case 28:
-    return constant(Real{9}) * one_minus_z_squared * one_minus_3z * one_plus_x *
-           one_minus_y / Real{64};
-  case 29:
-    return constant(Real{9}) * one_minus_z_squared * one_plus_3z * one_plus_x *
-           one_minus_y / Real{64};
-  case 30:
-    return constant(Real{9}) * one_minus_z_squared * one_minus_3z * one_plus_x *
-           one_plus_y / Real{64};
-  default:
-    return constant(Real{9}) * one_minus_z_squared * one_plus_3z * one_plus_x *
-           one_plus_y / Real{64};
+// Distance to an axis-aligned box over the first `dimension` axes.
+Real boxSignedDistance(const AxisAlignedBoundingBox &box, const Real *point,
+                       int dimension) {
+  Real outside_squared = Real{0};
+  Real maximum_inside_distance = -std::numeric_limits<Real>::infinity();
+  for (int axis = 0; axis < dimension; ++axis) {
+    const Real center = Real{0.5} * (box.minimum[axis] + box.maximum[axis]);
+    const Real half_extent =
+        Real{0.5} * (box.maximum[axis] - box.minimum[axis]);
+    const Real distance = std::abs(point[axis] - center) - half_extent;
+    outside_squared +=
+        std::max(distance, Real{0}) * std::max(distance, Real{0});
+    maximum_inside_distance = std::max(maximum_inside_distance, distance);
   }
+  return std::sqrt(outside_squared) +
+         std::min(maximum_inside_distance, Real{0});
+}
+
+Real combine(BooleanOperation operation, Real first_distance,
+             Real second_distance) {
+  switch (operation) {
+  case BooleanOperation::Union:
+    return std::min(first_distance, second_distance);
+  case BooleanOperation::Intersection:
+    return std::max(first_distance, second_distance);
+  case BooleanOperation::Difference:
+    return std::max(first_distance, -second_distance);
+  }
+  __builtin_unreachable();
 }
 
 } // namespace
@@ -181,37 +55,11 @@ BoxGeometry::BoxGeometry(const std::array<Real, 3> &minimum,
 }
 
 Real BoxGeometry::signedDistance(const Real *point) const {
-  Real outside_squared = Real{0};
-  Real maximum_inside_distance = -std::numeric_limits<Real>::infinity();
-  for (int axis = 0; axis < 3; ++axis) {
-    const Real center =
-        Real{0.5} * (bounds_.minimum[axis] + bounds_.maximum[axis]);
-    const Real half_extent =
-        Real{0.5} * (bounds_.maximum[axis] - bounds_.minimum[axis]);
-    const Real distance = std::abs(point[axis] - center) - half_extent;
-    outside_squared +=
-        std::max(distance, Real{0}) * std::max(distance, Real{0});
-    maximum_inside_distance = std::max(maximum_inside_distance, distance);
-  }
-  return std::sqrt(outside_squared) +
-         std::min(maximum_inside_distance, Real{0});
+  return boxSignedDistance(bounds_, point, 3);
 }
 
 Real BoxGeometry::signedDistance2D(const Real *point) const {
-  Real outside_squared = Real{0};
-  Real maximum_inside_distance = -std::numeric_limits<Real>::infinity();
-  for (int axis = 0; axis < 2; ++axis) {
-    const Real center =
-        Real{0.5} * (bounds_.minimum[axis] + bounds_.maximum[axis]);
-    const Real half_extent =
-        Real{0.5} * (bounds_.maximum[axis] - bounds_.minimum[axis]);
-    const Real distance = std::abs(point[axis] - center) - half_extent;
-    outside_squared +=
-        std::max(distance, Real{0}) * std::max(distance, Real{0});
-    maximum_inside_distance = std::max(maximum_inside_distance, distance);
-  }
-  return std::sqrt(outside_squared) +
-         std::min(maximum_inside_distance, Real{0});
+  return boxSignedDistance(bounds_, point, 2);
 }
 
 SphereGeometry::SphereGeometry(const std::array<Real, 3> &center, Real radius)
@@ -322,13 +170,12 @@ bool CubicLagrangeGridView::interpolate(const Real *point, Real *value,
           (cell_index[1] +
            static_cast<std::int64_t>(resolution[1]) * cell_index[2]);
   const std::int32_t *cell = cells + 32 * cell_id;
-  const Dual3 x = variable(local_coordinates[0], 0);
-  const Dual3 y = variable(local_coordinates[1], 1);
-  const Dual3 z = variable(local_coordinates[2], 2);
-  Dual3 field = constant(Real{0});
+  const ShapeCoordinate x = ShapeCoordinate::Seed(local_coordinates[0], 0);
+  const ShapeCoordinate y = ShapeCoordinate::Seed(local_coordinates[1], 1);
+  const ShapeCoordinate z = ShapeCoordinate::Seed(local_coordinates[2], 2);
+  ShapeCoordinate field;
   for (int node = 0; node < 32; ++node) {
-    field =
-        field + constant(nodes[cell[node]]) * cubicShapeFunction(node, x, y, z);
+    field = field + nodes[cell[node]] * ShapeValue(node, x, y, z);
   }
   *value = field.value;
   if (gradient != nullptr) {
@@ -376,31 +223,13 @@ BooleanGeometry::BooleanGeometry(
 }
 
 Real BooleanGeometry::signedDistance(const Real *point) const {
-  const Real first_distance = first_->signedDistance(point);
-  const Real second_distance = second_->signedDistance(point);
-  switch (operation_) {
-  case BooleanOperation::Union:
-    return std::min(first_distance, second_distance);
-  case BooleanOperation::Intersection:
-    return std::max(first_distance, second_distance);
-  case BooleanOperation::Difference:
-    return std::max(first_distance, -second_distance);
-  }
-  __builtin_unreachable();
+  return combine(operation_, first_->signedDistance(point),
+                 second_->signedDistance(point));
 }
 
 Real BooleanGeometry::signedDistance2D(const Real *point) const {
-  const Real first_distance = first_->signedDistance2D(point);
-  const Real second_distance = second_->signedDistance2D(point);
-  switch (operation_) {
-  case BooleanOperation::Union:
-    return std::min(first_distance, second_distance);
-  case BooleanOperation::Intersection:
-    return std::max(first_distance, second_distance);
-  case BooleanOperation::Difference:
-    return std::max(first_distance, -second_distance);
-  }
-  __builtin_unreachable();
+  return combine(operation_, first_->signedDistance2D(point),
+                 second_->signedDistance2D(point));
 }
 
 AxisAlignedBoundingBox BooleanGeometry::bounds() const {

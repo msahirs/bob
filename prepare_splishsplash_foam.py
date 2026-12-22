@@ -11,27 +11,18 @@ the trapped-air, wave-crest, and vorticity potentials from this simulation.
 
 import argparse
 import json
-import shutil
 import struct
 import subprocess
+import sys
 from pathlib import Path
 
 import numpy as np
 
-from hagelslag.rendering import FluidConfig, load_frames_from_paths
+from hagelslag.rendering import FluidConfig, load_frame, snapshot_paths
 
 _RAW_MAGIC = b"SPHRAW01"
 _RAW_VERSION = 1
-
-
-def _snapshot_paths(input_dir: Path) -> list[Path]:
-    paths = sorted(input_dir.glob("snapshot_*.npz"))
-    if paths:
-        return paths
-    paths = sorted((input_dir / "data").glob("snapshot_*.npz"))
-    if paths:
-        return paths
-    raise FileNotFoundError(f"No snapshot_*.npz files found in {input_dir}")
+_EXECUTABLE_SUFFIX = ".exe" if sys.platform == "win32" else ""
 
 
 def _default_splishsplash_root() -> Path:
@@ -95,10 +86,10 @@ def main() -> None:
 
     input_dir = args.input_dir.resolve()
     config = FluidConfig.from_json(input_dir / "config.json")
-    source_paths = _snapshot_paths(input_dir)[:: args.frame_stride]
+    source_paths = snapshot_paths(input_dir)[:: args.frame_stride]
     if args.max_frames:
         source_paths = source_paths[: args.max_frames]
-    frames = load_frames_from_paths(source_paths)
+    frames = [load_frame(path) for path in source_paths]
     if len(frames) < 2:
         raise ValueError("FoamGenerator requires at least two uniformly spaced frames.")
     time_steps = np.diff(np.asarray([frame.time for frame in frames], dtype=np.float64))
@@ -107,8 +98,8 @@ def main() -> None:
         raise ValueError("Selected snapshots are not uniformly time-spaced.")
 
     splishsplash_root = args.splishsplash_root.resolve()
-    raw_to_partio = (args.raw_to_partio or splishsplash_root / "bin" / "RawToPartio.exe").resolve()
-    foam_generator = (args.foam_generator or splishsplash_root / "bin" / "FoamGenerator.exe").resolve()
+    raw_to_partio = (args.raw_to_partio or splishsplash_root / "bin" / f"RawToPartio{_EXECUTABLE_SUFFIX}").resolve()
+    foam_generator = (args.foam_generator or splishsplash_root / "bin" / f"FoamGenerator{_EXECUTABLE_SUFFIX}").resolve()
     for executable in (raw_to_partio, foam_generator):
         if not executable.is_file():
             raise FileNotFoundError(f"Required executable is missing: {executable}")

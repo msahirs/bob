@@ -63,8 +63,8 @@ struct BenderBoundaryBatchView {
   const Real *map_thickness = nullptr;         // [B]
   const int32_t *solid_inside = nullptr;       // [B]
   const int32_t *closed_faces = nullptr;       // [B,6]
-  // [B]; 0 solid box, 1 sampled shape, 2 container box. Boxes use the exact
-  // wall integral, which needs buildBoxWallTables() to have run.
+  // [B], ContactGeometryKind. Boxes use the exact wall integral, which needs
+  // buildBoxWallTables() to have run.
   const int32_t *contact_geometry_kinds = nullptr;
   bool simulation_2d = false;
 };
@@ -87,13 +87,6 @@ void computeBenderBoundaryStateBatchedReplay(
     Real *boundary_velocities, Real *boundary_surface_distances,
     Real *diagnostics);
 
-// A box wall is impermeable: no particle is moved closer to it than the
-// particle's own radius. The density constraint cannot ensure that, because a
-// splash particle with few neighbours is below rest density even when it
-// touches a wall. Only the part of the normal velocity (relative to the wall)
-// that would cross that distance within dt is removed: no bounce, no
-// tangential change. Dynamic bodies receive the reaction. Sampled shapes are
-// left alone. `parallel` is false for the differentiable replay.
 // The faces of a container near x, one per axis along which grad(lambda) points
 // at a closed face. Returns 0 for every other body.
 int containerWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
@@ -101,6 +94,13 @@ int containerWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
 int containerWallFaces(const BenderBoundaryView &boundary, int64_t body,
                        const Real *x, const Real *gradient, WallFace *faces);
 
+// A box wall is impermeable: no particle is moved closer to it than the
+// particle's own radius. The density constraint cannot ensure that, because a
+// splash particle with few neighbours is below rest density even when it
+// touches a wall. Only the part of the normal velocity (relative to the wall)
+// that would cross that distance within dt is removed: no bounce, no
+// tangential change. Dynamic bodies receive the reaction. Sampled shapes are
+// left alone. `parallel` is false for the differentiable replay.
 void limitWallApproach(const BenderBoundaryBatchView &batch,
                        const FluidModelView &fluid, Real time_step_size,
                        Real *velocities, bool parallel);

@@ -14,18 +14,23 @@ boundary condition.
 from __future__ import annotations
 
 import argparse
-import sys
+import json
 import time
+from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).parent))
+from cavity_reference import (
+    centreline_profiles,
+    combined_rms,
+    ghia_profile,
+    rms_error,
+    velocity_at,
+)
 from hagelslag.scenes.lid_driven_cavity import create_simulation, particle_spacing
-from plot_cavity_streamlines import cubic_kernel_2d
 
-DATA = Path(__file__).parent / "data"
-RE_COLUMN = {100: 1, 400: 2, 1000: 3, 3200: 4, 5000: 5, 7500: 6, 10000: 7}
+REYNOLDS = 1000
 
 
 def main() -> None:
@@ -52,33 +57,16 @@ def main() -> None:
     diameter = particle_spacing(args.particles_per_axis, args.boundary)
     support_radius = 2.0 * diameter
 
-    ghia_u = np.loadtxt(DATA / "ghia1982_u_centreline.txt", comments="#")
-    ghia_u = ghia_u[np.argsort(ghia_u[:, 0])]
-    ghia_v = np.loadtxt(DATA / "ghia1982_v_centreline.txt", comments="#")
-    ghia_v = ghia_v[np.argsort(ghia_v[:, 0])]
-    lid_y, lid_u = ghia_u[-5:-1, 0][::-1], ghia_u[-5:-1, RE_COLUMN[1000]][::-1]
+    ghia_u = ghia_profile("u", REYNOLDS)
+    ghia_v = ghia_profile("v", REYNOLDS)
+    # The four stations below the lid itself, nearest first.
+    lid_y, lid_u = (column[-5:-1][::-1] for column in ghia_u)
+    ghia_extrema = (
+        f"[Ghia {ghia_u[1].min():+.4f}@{ghia_u[0][ghia_u[1].argmin()]:.3f} "
+        f"/ {ghia_v[1].min():+.4f} / {ghia_v[1].max():+.4f}]"
+    )
 
-    def probe(positions, velocities, x, y):
-        offset = positions - np.array([x, y])
-        radius = np.hypot(offset[:, 0], offset[:, 1])
-        near = radius < support_radius
-        if not near.any():
-            return np.nan, np.nan
-        weight = cubic_kernel_2d(radius[near], support_radius)
-        total = weight.sum()
-        return ((weight @ velocities[near, 0]) / total,
-                (weight @ velocities[near, 1]) / total)
-
-    def centreline(positions, velocities, along, fixed, samples=201):
-        axis = np.linspace(0.0, 1.0, samples)
-        u = np.zeros(samples)
-        v = np.zeros(samples)
-        for i, a in enumerate(axis):
-            x, y = (a, fixed) if along == 0 else (fixed, a)
-            u[i], v[i] = probe(positions, velocities, x, y)
-        return axis, u, v
-
-    say(f"# cavity Re=1000  n={args.particles_per_axis} "
+    say(f"# cavity Re={REYNOLDS}  n={args.particles_per_axis} "
         f"({args.particles_per_axis ** 2} particles)  T={args.end_time}  "
         f"d={diameter:.6f}  h=2d={support_radius:.6f}  "
         f"vorticity={args.vorticity}  viscosity={args.viscosity_model}")
@@ -96,6 +84,10 @@ def main() -> None:
         boundary_method=args.boundary,
         scheme=args.scheme,
     ) as simulation:
+        (args.output_dir / "config.json").write_text(
+            json.dumps(asdict(simulation.config), indent=2)
+        )
+        density0 = simulation.config.density0
         say(f"particles={len(simulation.positions)} dt0={simulation.dt:.8f}")
         start = time.time()
         iterations: list[int] = []
@@ -131,13 +123,15 @@ def main() -> None:
                     snapshot()
                     raise SystemExit(2)
 
-                error = np.abs(density / 1000.0 - 1.0) * 100
-                compression = np.maximum(density / 1000.0 - 1.0, 0.0).mean() * 100
+                error = np.abs(density / density0 - 1.0) * 100
+                compression = np.maximum(density / density0 - 1.0, 0.0).mean() * 100
                 recent = np.array(iterations[-args.log_every:], dtype=float)
                 xs = np.linspace(0.25, 0.75, 11)
                 near_lid = np.array([
-                    np.nanmean([probe(positions, velocities, x, y)[0]
-                                for x in xs])
+                    np.nanmean([
+                        velocity_at(positions, velocities, support_radius,
+                                    (x, y))[0]
+                        for x in xs])
                     for y in lid_y
                 ])
                 elapsed = time.time() - start
@@ -160,20 +154,16 @@ def main() -> None:
                 snapshot()
                 positions = np.asarray(simulation.positions)[:, :2]
                 velocities = np.asarray(simulation.velocities)[:, :2]
-                y_axis, u_profile, _ = centreline(positions, velocities, 1, 0.5)
-                x_axis, _, v_profile = centreline(positions, velocities, 0, 0.5)
-                rms_u = np.sqrt(np.mean((
-                    np.interp(ghia_u[:, 0], y_axis, u_profile)
-                    - ghia_u[:, RE_COLUMN[1000]]) ** 2))
-                rms_v = np.sqrt(np.mean((
-                    np.interp(ghia_v[:, 0], x_axis, v_profile)
-                    - ghia_v[:, RE_COLUMN[1000]]) ** 2))
+                line, u_profile, v_profile = centreline_profiles(
+                    positions, velocities, support_radius)
+                rms_u = rms_error(ghia_u, line, u_profile)
+                rms_v = rms_error(ghia_v, line, v_profile)
                 say(f"    GHIA t={simulation._time:8.3f} "
-                    f"rms={np.sqrt((rms_u ** 2 + rms_v ** 2) / 2):.4f} "
+                    f"rms={combined_rms(rms_u, rms_v):.4f} "
                     f"(u={rms_u:.4f} v={rms_v:.4f}) "
-                    f"u_min={u_profile.min():+.4f}@y={y_axis[u_profile.argmin()]:.3f} "
+                    f"u_min={u_profile.min():+.4f}@y={line[u_profile.argmin()]:.3f} "
                     f"v_min={v_profile.min():+.4f} v_max={v_profile.max():+.4f} "
-                    f"[Ghia -0.3829@0.172 / -0.5150 / +0.3710]")
+                    f"{ghia_extrema}")
 
         snapshot()
         counts = np.array(iterations, dtype=float)

@@ -2,7 +2,21 @@
 
 from __future__ import annotations
 
+import statistics
 from dataclasses import dataclass
+
+# (label, key in last_step_stats) of every natively timed phase.
+_PHASES = (
+    ("search", "native_search_s"),
+    ("bndry", "native_bender_boundary_s"),
+    ("dens", "native_density_s"),
+    ("div", "native_divergence_s"),
+    ("npf", "native_nonpressure_s"),
+    ("cfl", "native_cfl_s"),
+    ("press", "native_pressure_s"),
+    ("integ", "native_integrate_s"),
+    ("sort", "native_sort_s"),
+)
 
 
 @dataclass(slots=True)
@@ -75,18 +89,7 @@ class DFSPHStepReport:
         wall time, so a large gap indicates host synchronization, Python, or
         other uninstrumented work.
         """
-        phases = (
-            ("search", "native_search_s"),
-            ("bndry", "native_bender_boundary_s"),
-            ("dens", "native_density_s"),
-            ("div", "native_divergence_s"),
-            ("npf", "native_nonpressure_s"),
-            ("cfl", "native_cfl_s"),
-            ("press", "native_pressure_s"),
-            ("integ", "native_integrate_s"),
-            ("sort", "native_sort_s"),
-        )
-        vals = [(name, float(stats.get(key, 0.0))) for name, key in phases]
+        vals = [(name, float(stats.get(key, 0.0))) for name, key in _PHASES]
         total = sum(v for _, v in vals) or 1.0
         wall = float(stats.get("elapsed_s", 0.0))
         threads = int(stats.get("native_omp_max_threads", 0))
@@ -107,23 +110,14 @@ class DFSPHStepReport:
         change to a code edit rather than to scheduling noise.  The first
         `warmup` steps are dropped (first-touch page faults and cold caches).
         """
-        import statistics
-
         rows = samples[warmup:] or samples
-        phases = [
-            ("search", "native_search_s"), ("bndry", "native_bender_boundary_s"),
-            ("dens", "native_density_s"), ("div", "native_divergence_s"),
-            ("npf", "native_nonpressure_s"), ("cfl", "native_cfl_s"),
-            ("press", "native_pressure_s"), ("integ", "native_integrate_s"),
-            ("sort", "native_sort_s"),
-        ]
-        med = {n: statistics.median([float(r.get(k, 0.0)) for r in rows]) for n, k in phases}
+        med = {n: statistics.median([float(r.get(k, 0.0)) for r in rows]) for n, k in _PHASES}
         tot = sum(med.values()) or 1.0
         wall = statistics.median([float(r.get("elapsed_s", 0.0)) for r in rows])
-        nz = {n: sum(1 for r in rows if float(r.get(k, 0.0)) > 0) for n, k in phases}
+        nz = {n: sum(1 for r in rows if float(r.get(k, 0.0)) > 0) for n, k in _PHASES}
         out = [f"\n=== per-phase median over {len(rows)} steps (warmup {warmup} dropped) ==="]
         out.append(f"{'phase':>8} {'median ms':>11} {'share':>7} {'steps>0':>9}")
-        for n, _ in phases:
+        for n, _ in _PHASES:
             out.append(f"{n:>8} {1e3*med[n]:11.2f} {100*med[n]/tot:6.1f}% {nz[n]:9d}")
         out.append(f"{'TOTAL':>8} {1e3*tot:11.2f}   median wall {1e3*wall:.2f} ms")
         return "\n".join(out)

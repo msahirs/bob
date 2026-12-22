@@ -6,14 +6,8 @@
 
 namespace hagelslag {
 
-enum class NativeContactGeometryKind : int32_t {
-  kBox = 0,
-  kCubicSignedDistance = 1,
-  kInteriorBox = 2,
-};
-
 struct NativeContactGeometryView {
-  NativeContactGeometryKind kind;
+  int32_t kind; // ContactGeometryKind
   const Real *local_min;
   const Real *local_max;
   const int32_t *closed_faces;

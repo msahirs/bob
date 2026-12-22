@@ -1,11 +1,10 @@
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 
-#include "hagelslag/boundaries/_box_wall_integral.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <utility>
 
+#include "hagelslag/boundaries/_box_wall_integral.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 
 namespace hagelslag {
@@ -64,11 +63,7 @@ Real cubicExtension(Real distance, Real support_radius, bool simulation_2d,
         simulation_2d ? Real{40} / (Real{7} * kPi) : Real{8} / kPi;
     return Real{0.5} * (table[index] + table[index + 1]) / normalization;
   }
-  if (q <= Real{0.5}) {
-    return Real{6} * q * q * q - Real{6} * q * q + Real{1};
-  }
-  const Real remainder = Real{1} - q;
-  return Real{2} * remainder * remainder * remainder;
+  return CubicKernelShape(q);
 }
 
 void gaussLegendre(int order, std::vector<Real> &nodes,
@@ -78,8 +73,7 @@ void gaussLegendre(int order, std::vector<Real> &nodes,
   const Real tolerance =
       sizeof(Real) == sizeof(float) ? Real{1.0e-7} : Real{1.0e-14};
   for (int root = 0; root < order / 2; ++root) {
-    Real x = std::cos(Real{3.14159265358979323846} *
-                      (static_cast<Real>(root) + Real{0.75}) /
+    Real x = std::cos(kPi * (static_cast<Real>(root) + Real{0.75}) /
                       (static_cast<Real>(order) + Real{0.5}));
     Real previous;
     Real derivative = Real{0};
@@ -169,7 +163,7 @@ createBoxBoundaryMap(const std::array<Real, 3> &box_min,
   result.thickness = thickness;
   result.solid_inside = solid_inside;
   result.closed_faces = active_faces;
-  result.contact_geometry_kind = solid_inside ? 0 : 2;
+  result.contact_geometry_kind = solid_inside ? kSolidBox : kContainerBox;
   std::vector<Real> contact_nodes;
   std::vector<Real> contact_line_weights;
   gaussLegendre(8, contact_nodes, contact_line_weights);

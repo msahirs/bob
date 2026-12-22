@@ -21,7 +21,7 @@ void applyWith(const FluidModelView &fluid, /* ... */, Loop loop) {
   sees one trace and the summation order is reproducible.
 
 Both live in [`solvers/sph/_particle_loop.h`](../hagelslag/solvers/sph/_particle_loop.h).
-Do not declare a private copy; that is what the cleanup removed.
+Do not declare a private copy.
 
 Pick the call shape by what the stage does:
 
@@ -36,13 +36,15 @@ Callbacks are always `fn(particle, thread)`. Ignore `thread` if unused.
 ## Adding a viscosity model
 
 1. Write `_viscosity_<name>.{h,cpp}` with an `applyWith<Loop>` and the two
-   thin wrappers that instantiate it (see `_viscosity_takahashi2015.cpp`, the
-   smallest example).
+   thin wrappers that instantiate it (see `_viscosity_standard.cpp`).
 2. Add the enum value in `solvers/sph/_types.h`.
 3. Add the two `case` arms in `forces/viscosity/_viscosity_state.cpp` --
-   allocation and dispatch. This is the **only** file that switches on the
-   enum; the time step never learns the model exists.
+   allocation and dispatch. The time step never learns the model exists.
 4. Add the source to `HAGELSLAG_NATIVE_CORE_SOURCES` in `CMakeLists.txt`.
+5. Expose it to Python: the enum value in `sim/_bindings.cpp`, its name in
+   `DFSPH._simulation_parameters` (`simulation.py`) and in the check in
+   `DamBreakConfig` (`config.py`).
+6. If it has no replay, reject it in `TimeStepDFSPH::recordStep`.
 
 Per-model state is hidden behind `ViscosityState`'s pimpl, so nothing above it
 needs a new header.
@@ -51,12 +53,17 @@ needs a new header.
 
 Boundary representation is already polymorphic behind the helpers in
 [`solvers/sph/_neighbor_iteration.h`](../hagelslag/solvers/sph/_neighbor_iteration.h)
--- `forEachBoundaryNeighbor`, `boundaryNeighborCount`, `boundaryVolumeGradient`.
+-- `boundaryNeighborCount`, `boundaryNeighbor`, `boundaryVolumeGradient`.
 A kernel written against those works for particle-sample walls and volume maps
 alike, because the two differ only in how a contact is addressed
 (`[body, particle]` vs a neighbour-list edge). Use them rather than indexing
 boundary buffers directly, and a new representation stays a change to those
 helpers instead of a change to every kernel.
+
+Rigid-body state, its integration and the reaction forces are the same for
+every representation and live in
+[`boundaries/_rigid_boundary_model.h`](../hagelslag/boundaries/_rigid_boundary_model.h).
+Derive from it and implement only how the boundary is sampled.
 
 ## Fusing stages that share a traversal
 
@@ -65,17 +72,12 @@ are, the solver runs at ~85% of peak DRAM bandwidth -- the only way to make it
 faster is to touch fewer bytes. Two stages walking the *same* neighbour rows
 can share one traversal.
 
-The seam is [`solvers/sph/_fused_gather.h`](../hagelslag/solvers/sph/_fused_gather.h).
-A stage exposes `begin`/`edge`/`finish`, and `fusedGather` runs any number of
-them over a single walk. Simpler cases use a *trailing stage*: a callable run
-at the end of each particle's work, which is how the DFSPH factor joins the
-density pass.
-
-**Fusion is opt-in and never removes the unfused path.** The density kernel's
-`TrailingStage` defaults to a no-op, so an unfused pass compiles to exactly
-what it did before, and `computeDFSPHFactor` is still callable standalone. The
-shared arithmetic lives in one function (`computeDFSPHFactorForParticle`) that
-both paths call, so they cannot drift apart. No combination is hardcoded.
+The seam is a *trailing stage* of the density pass in
+[`solvers/sph/_time_step.cpp`](../hagelslag/solvers/sph/_time_step.cpp): a
+callable run at the end of each particle's work. The forward step passes the
+DFSPH factor; the replay passes none and runs its stages one at a time. The
+arithmetic lives in one function (`computeDFSPHFactorForParticle`) that both
+call, so they cannot drift apart.
 
 ### The two rules
 
@@ -93,10 +95,9 @@ Fusion is legal only when:
    -- but it is not downstream of the factor and the factor is not downstream
    of it (the factor reads only the *uncorrected* boundary gradient cache and
    its own row). So density+factor fusion is legal with the correction on, and
-   the correction simply runs after the fused pass. An earlier version of this
-   code gated the fusion off there and cost the RKPM path 7% for nothing.
+   the correction simply runs after the fused pass.
 
-2. **Same-particle reads are fine, in tuple order.** Stages run in order within
+2. **Same-particle reads are fine, in order.** Stages run in order within
    each particle, so a later stage may read what an earlier one wrote for that
    same `i`. The factor reads the boundary gradient slots density just wrote
    for `i`, which is legal and order-dependent.
@@ -108,7 +109,7 @@ fusion relies on at the call site.
 
 Three things, in order:
 
-1. `./build/<dir>/hagelslag_native_tests` and `pytest tests/` -- 13 tests,
+1. `./build/<dir>/hagelslag_native_tests` and `pytest tests/`,
    including `test_bender_step_pullback_matches_finite_difference`, which
    compares Enzyme's pullback against a central difference at eps=1e-6. Any
    change to numeric *storage* can break this even when the forward physics is

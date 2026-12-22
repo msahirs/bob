@@ -1,24 +1,14 @@
 #include "hagelslag/solvers/dfsph/_time_step_dfsph.h"
-#include "hagelslag/solvers/dfsph/_projection_dfsph.h"
-
-#include <algorithm>
-#include <cmath>
-#include <limits>
 
 #include <omp.h>
 
+#include "hagelslag/solvers/dfsph/_projection_dfsph.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_parallel.h"
 
 namespace hagelslag {
 namespace dfsph_detail {
-
-inline void crossProduct(const Real *a, const Real *b, Real *result) {
-  result[0] = a[1] * b[2] - a[2] * b[1];
-  result[1] = a[2] * b[0] - a[0] * b[2];
-  result[2] = a[0] * b[1] - a[1] * b[0];
-}
 
 void clearBoundaryForces(const FluidModelView &fluid) {
   if (fluid.body_force == nullptr || fluid.body_torque == nullptr)
@@ -42,8 +32,8 @@ bool hasDynamicBoundary(const FluidModelView &fluid) {
   return false;
 }
 
-// Computes the pressure acceleration for every fluid particle. When
-// apply_boundary_forces is true and fluid.body_force/body_torque are provided,
+// Computes the pressure acceleration of one fluid particle. When
+// accumulate_forces is true and fluid.body_force/body_torque are provided,
 // the reaction force -m_i*a_boundary is accumulated onto each dynamic rigid
 // body at the boundary contact point (mirrors SPlisHSPlasH addForce in
 // TimeStepDFSPH::computePressureAccel with applyBoundaryForces=true).
@@ -172,28 +162,6 @@ void computeProjectionAccelerationForParticle(const FluidModelView &fluid,
       Real{0});
 }
 
-void computePressureAcceleration(const FluidModelView &fluid,
-                                 const Real *pressure, Real *accel,
-                                 bool apply_boundary_forces = false,
-                                 Real *velocities_out = nullptr,
-                                 Real velocity_step = Real{0}) {
-  const int64_t n = fluid.active_count;
-  const bool accumulate_forces = apply_boundary_forces &&
-                                 fluid.body_force != nullptr &&
-                                 fluid.body_torque != nullptr;
-#pragma omp parallel
-  {
-    const int thread_index = omp_get_thread_num();
-    const ParticleRange range =
-        neighborBalancedParticleRange(fluid.neighborhood, n);
-    for (int64_t i = range.begin; i < range.end; ++i) {
-      computePressureAccelerationForParticle(fluid, pressure, accel,
-                                             accumulate_forces, i, thread_index,
-                                             velocities_out, velocity_step);
-    }
-  }
-}
-
 void computePressureAccelerationReplay(const FluidModelView &fluid,
                                        const Real *pressure, Real *acceleration,
                                        bool apply_boundary_forces = false,
@@ -220,10 +188,7 @@ Real computeDensityChangeForParticle(const FluidModelView &fluid,
   const std::int64_t row_end =
       fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
   // See NeighborhoodData::fluid_volume_gradient_scale.
-  const Real *scale_row =
-      fluid.neighborhood.fluid_volume_gradient_scale != nullptr
-          ? fluid.neighborhood.fluid_volume_gradient_scale
-          : nullptr;
+  const Real *scale_row = fluid.neighborhood.fluid_volume_gradient_scale;
   if (scale_row != nullptr) {
     const Real xi = fluid.positions[3 * particle + 0];
     const Real yi = fluid.positions[3 * particle + 1];
@@ -283,18 +248,6 @@ Real computeDensityChangeForParticle(const FluidModelView &fluid,
   return change;
 }
 
-void computeDensityChange(const FluidModelView &fluid, const Real *velocities,
-                          Real *out) {
-  const int64_t n = fluid.active_count;
-#pragma omp parallel firstprivate(fluid)
-  {
-    const ParticleRange range =
-        neighborBalancedParticleRange(fluid.neighborhood, n);
-    for (int64_t i = range.begin; i < range.end; ++i)
-      out[i] = computeDensityChangeForParticle(fluid, velocities, i);
-  }
-}
-
 void computeDensityChangeReplay(const FluidModelView &fluid,
                                 const Real *velocities, Real *density_change) {
   for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
@@ -312,7 +265,7 @@ Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
         fluid.neighborhood.fluid_neighbor_offsets[i + 1] - row_begin;
     const unsigned int *ids =
         fluid.neighborhood.fluid_neighbor_indices + row_begin;
-    // See computePressureAccelerationForParticle above.
+    // See NeighborhoodData::fluid_volume_gradient_scale.
     const Real *scale_row =
         fluid.neighborhood.fluid_volume_gradient_scale != nullptr
             ? fluid.neighborhood.fluid_volume_gradient_scale + row_begin

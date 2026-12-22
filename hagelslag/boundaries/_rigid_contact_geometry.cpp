@@ -1,10 +1,11 @@
 #include "hagelslag/boundaries/_rigid_contact_geometry.h"
 
-#include "hagelslag/boundaries/_box_wall_integral.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
+#include "hagelslag/boundaries/_bender_boundary_map.h"
+#include "hagelslag/boundaries/_box_wall_integral.h"
 #include "hagelslag/boundaries/_rigid_vec3.h"
 #include "hagelslag/geometry/_signed_distance_geometry.h"
 
@@ -349,12 +350,12 @@ bool QuerySignedDistanceAndNormal(const NativeContactGeometryView &geometry,
                                   Real normal_tolerance, Real *distance,
                                   Real *normal_local) {
   switch (geometry.kind) {
-  case NativeContactGeometryKind::kBox:
+  case kSolidBox:
     return QueryBox(geometry, local_point, preferred_normal_local,
                     normal_tolerance, distance, normal_local);
-  case NativeContactGeometryKind::kCubicSignedDistance:
+  case kSampledShape:
     return QueryCubicGrid(geometry, local_point, distance, normal_local);
-  case NativeContactGeometryKind::kInteriorBox:
+  case kContainerBox:
     return QueryInteriorBox(geometry, local_point, distance, normal_local);
   }
   return false;
@@ -367,8 +368,8 @@ bool QueryPrimitivePair(const NativeContactGeometryView &source,
                         const Real *target_position,
                         const Real *target_rotation,
                         NativePairContact *result) {
-  if (source.kind == NativeContactGeometryKind::kBox &&
-      target.kind == NativeContactGeometryKind::kBox) {
+  if (source.kind == kSolidBox &&
+      target.kind == kSolidBox) {
     return QueryBoxPair(source, target, source_position, source_rotation,
                         target_position, target_rotation, result);
   }

@@ -4,8 +4,7 @@
 #include <cmath>
 #include <limits>
 
-#include <omp.h>
-
+#include "hagelslag/forces/viscosity/_wall_velocity.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
 #include "hagelslag/solvers/sph/_particle_loop.h"
@@ -24,7 +23,7 @@ namespace {
 // threads, the slowest thread did 2.03x the mean thread's work and just over
 // half the parallel window was spent waiting at the barrier.
 //
-// Interleaving fixed 256-particle blocks round-robin averages the wall shell
+// Interleaving fixed kParticleChunk blocks round-robin averages the wall shell
 // over all threads while keeping each block contiguous enough to stay
 // gather-friendly. It is deterministic, unlike guided/dynamic, which matters
 // because the PCG reductions below must not vary run to run. Measured on the
@@ -34,12 +33,10 @@ namespace {
 // neighborBalancedParticleRange (solvers/sph/_parallel.h) is not used here:
 // its cost model is linear in a particle's edge count, which is exactly the
 // term that does *not* capture this model's boundary-sample cost.
-constexpr std::int64_t kViscosityChunk = 256;
-
+//
 // The two loop policies every stage in this file is instantiated with: the
 // parallel one for the forward solve, the serial one for the differentiable
-// replay. Both now come from solvers/sph/_particle_loop.h so that all models
-// share one definition instead of each carrying a private copy.
+// replay.
 using ParallelLoop = ParallelParticleLoop;
 using DifferentiableLoop = DifferentiableParticleLoop;
 
@@ -118,69 +115,21 @@ inline std::int64_t viscosityBoundarySampleCount(const FluidModelView &fluid,
   return (fluid.sim2d ? 2 : 4) * contacts;
 }
 
-// Dynamic viscosity the wall couples with. When the boundary model supplies
-// mirrored wall velocities the wall is the Adami, Hu & Adams (2012) no-slip
-// wall: it couples at the fluid viscosity, exactly as a fluid neighbour does,
-// and the mirror carries the wall shear -- no free parameter. A volume map has
-// no samples to mirror and keeps SPlisHSPlasH's explicit boundary
-// coefficient, which is zero (free-slip) unless the scene sets it.
+// A boundary that holds no-slip is the Adami, Hu & Adams (2012) wall: it couples
+// at the fluid viscosity, exactly as a fluid neighbour does, and the mirrored
+// velocity carries the wall shear -- no free parameter. Particle samples get
+// the mirror from boundary_noslip_velocities; a volume map builds it per
+// contact. Both boundary models set the flag, so boundary_viscosity only acts
+// on a view without no-slip data.
 inline bool usesNoSlipWall(const FluidModelView &fluid) {
   return fluid.boundary_no_slip;
 }
 
-// A volume map couples tangentially through the boundary viscosity mu_B, using
-// the four tangential surface points of Bender et al. 2020 (TVCG),
-// "Implicit Frictional Boundary Handling for SPH", Sec. 4.4: the samples sit
-// at x* +/- 0.5 r along two tangents, each carries 0.25 V_B, and each takes the
-// rigid body's own velocity (their Eq. 17) -- not a mirrored one. mu_B is a
-// material coefficient of the fluid-solid pair there, not a derived quantity.
 inline Real wallDynamicViscosity(const FluidModelView &fluid,
                                  const SimulationParameters &parameters) {
   if (!usesNoSlipWall(fluid))
     return parameters.boundary_viscosity * fluid.density0;
   return parameters.viscosity * fluid.density0;
-}
-
-// Shepard interpolation of the fluid velocity at an arbitrary point, over the
-// fluid neighbours of `particle` (and the particle itself). This is the
-// vtilde of Adami, Hu & Adams (2012); mirroring it about the wall is what
-// turns a friction force into a boundary condition, because it makes the
-// interpolated velocity *at the wall surface* equal the wall velocity to
-// first order. Falls back to the particle's own velocity where no neighbour
-// carries weight, which mirrors to exactly the wall velocity.
-inline void shepardFluidVelocity(const FluidModelView &fluid,
-                                 std::int64_t particle, const Real *point,
-                                 Real *result) {
-  Real weight_sum = Real{0};
-  Real weighted[3] = {Real{0}, Real{0}, Real{0}};
-  const auto accumulate = [&](std::int64_t j) {
-    const Real dx[3] = {point[0] - fluid.positions[3 * j + 0],
-                        point[1] - fluid.positions[3 * j + 1],
-                        point[2] - fluid.positions[3 * j + 2]};
-    const Real distance =
-        std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
-    const Real weight = SimulationKernel::W(distance, fluid.support_radius,
-                                            fluid.sim2d, fluid.kernel_method);
-    if (weight <= Real{0})
-      return;
-    weight_sum += weight;
-    for (int c = 0; c < 3; ++c)
-      weighted[c] += weight * fluid.velocities[3 * j + c];
-  };
-  accumulate(particle);
-  const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[particle];
-  const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
-  for (std::int64_t edge = begin; edge < end; ++edge)
-    accumulate(static_cast<std::int64_t>(
-        fluid.neighborhood.fluid_neighbor_indices[edge]));
-  if (!(weight_sum > Real{0})) {
-    for (int c = 0; c < 3; ++c)
-      result[c] = fluid.velocities[3 * particle + c];
-    return;
-  }
-  const Real inverse = Real{1} / weight_sum;
-  for (int c = 0; c < 3; ++c)
-    result[c] = weighted[c] * inverse;
 }
 
 template <bool ComputeVelocity>
@@ -412,7 +361,7 @@ Real matrixVectorProductAndInputProduct(
     Real dt, const Real *input, Real *output, Loop) {
   Real product = Real{0};
   if constexpr (Loop::parallel) {
-#pragma omp parallel for reduction(+ : product) schedule(static, kViscosityChunk)
+#pragma omp parallel for reduction(+ : product) schedule(static, kParticleChunk)
     for (std::int64_t i = 0; i < fluid.active_count; ++i)
       product +=
           matrixVectorProductForParticle<true>(fluid, parameters, dt, input,
@@ -564,7 +513,7 @@ ResidualProducts initializeResidualAndNorms(
   Real rhs_squared = Real{0};
   if constexpr (Loop::parallel) {
 #pragma omp parallel for reduction(+ : residual_squared, rhs_squared)            \
-    schedule(static, kViscosityChunk)
+    schedule(static, kParticleChunk)
     for (std::int64_t particle = 0; particle < particle_count; ++particle) {
       for (int component = 0; component < 3; ++component) {
         const std::int64_t index = 3 * particle + component;
@@ -603,7 +552,7 @@ Real initializePreconditionedResidual(const Real *inverse_diagonal_blocks,
                                       std::int64_t particle_count, Loop) {
   Real product = Real{0};
   if constexpr (Loop::parallel) {
-#pragma omp parallel for reduction(+ : product) schedule(static, kViscosityChunk)
+#pragma omp parallel for reduction(+ : product) schedule(static, kParticleChunk)
     for (std::int64_t particle = 0; particle < particle_count; ++particle) {
       for (int row = 0; row < 3; ++row) {
         const std::int64_t index = 3 * particle + row;
@@ -641,7 +590,7 @@ ResidualProducts updateSolutionResidualAndProducts(
   Real preconditioned = Real{0};
   if constexpr (Loop::parallel) {
 #pragma omp parallel for reduction(+ : squared_norm, preconditioned)            \
-    schedule(static, kViscosityChunk)
+    schedule(static, kParticleChunk)
     for (std::int64_t particle = 0; particle < particle_count; ++particle) {
       for (int component = 0; component < 3; ++component) {
         const std::int64_t index = 3 * particle + component;

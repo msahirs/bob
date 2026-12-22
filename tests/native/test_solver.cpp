@@ -28,6 +28,7 @@
 #include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
+#include "hagelslag/solvers/sph/_parallel.h"
 #include "hagelslag/solvers/sph/_time_step.h"
 
 namespace {
@@ -1237,8 +1238,6 @@ void testRigidContactAtCenterDoesNotRotate() {
   const std::int32_t body_a[1] = {0};
   const std::int32_t body_b[1] = {-1};
   const Real position[3] = {Real{0}, Real{0}, Real{0}};
-  const Real rotation[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
-                            Real{0}, Real{0}, Real{0}, Real{1}};
   const Real inverse_mass[1] = {Real{1}};
   const Real inverse_inertia[9] = {Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
                                    Real{0}, Real{0}, Real{0}, Real{1}};
@@ -1247,7 +1246,7 @@ void testRigidContactAtCenterDoesNotRotate() {
   Real diagnostics[32] = {};
   const int iterations = hagelslag::solveRigidContactsBatched(
       contact_point, contact_normal, gap, weight, nullptr, nullptr, body_a,
-      body_b, 1, 1, position, rotation, inverse_mass, inverse_inertia, velocity,
+      body_b, 1, 1, position, inverse_mass, inverse_inertia, velocity,
       angular_velocity, Real{0.01}, Real{1.0e-6}, 100, diagnostics);
   require(iterations > 0 && velocity[1] > Real{0},
           "penetrating contact must produce a separating velocity");

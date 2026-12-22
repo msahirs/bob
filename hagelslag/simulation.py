@@ -101,20 +101,24 @@ class DFSPH:
     """Thin owner of the native C++ DFSPH simulation."""
 
     def __init__(self, config: DamBreakConfig, *, precision: str = "f32"):
-        self.config = replace(config)
-        self._native = _load_native_solver(precision)
-        scene = self._scene_parameters()
-        resolved_scene = self._native.resolve_dam_break_scene(scene)
-        dynamic_bodies = self._dynamic_bodies(resolved_scene)
+        scene = self._prepare(config, precision)
+        dynamic_bodies = self._dynamic_bodies(self._resolved_scene)
         self._simulation = self._native.create_dfsph_simulation(
             scene, dynamic_bodies, self._dfsph_parameters()
         )
-        self._resolved_scene = resolved_scene
+
+    def _prepare(self, config: DamBreakConfig, precision: str):
+        """Everything both constructors share; returns the native scene."""
+        self.config = replace(config)
+        self._native = _load_native_solver(precision)
+        scene = self._scene_parameters()
+        self._resolved_scene = self._native.resolve_dam_break_scene(scene)
         self.last_step_report: DFSPHStepReport | None = None
         self.last_step_stats: dict[str, float] = {}
+        self._paths = {}
         self._time = 0.0
-        self._step_offset = 0
         self._closed = False
+        return scene
 
     @classmethod
     def create_with_boundary_bodies(
@@ -130,10 +134,7 @@ class DFSPH:
         It performs scene composition only; sampling and numerics remain C++.
         """
         instance = cls.__new__(cls)
-        instance.config = replace(config)
-        instance._native = _load_native_solver(precision)
-        scene = instance._scene_parameters()
-        instance._resolved_scene = instance._native.resolve_dam_break_scene(scene)
+        scene = instance._prepare(config, precision)
         boundary_bodies = boundary_body_builder(
             instance._native, instance._resolved_scene
         )
@@ -142,16 +143,6 @@ class DFSPH:
                 scene, boundary_bodies, instance._dfsph_parameters()
             )
         )
-        instance.last_step_report = None
-        instance.last_step_stats = {}
-        instance._time = 0.0
-        instance._paths = {}
-        # __new__ bypasses __init__, so every field __init__ establishes has to
-        # be set here too. step_index subtracts this, so leaving it unset makes
-        # the property raise for any scene built this way that skips the
-        # rest-state relaxation (which is what otherwise assigns it).
-        instance._step_offset = 0
-        instance._closed = False
         return instance
 
     def _simulation_parameters(self):
@@ -403,9 +394,7 @@ class DFSPH:
 
     @property
     def step_index(self) -> int:
-        # Setup passes (rest-state relaxation) advance the native counter but
-        # are not part of the simulated run, so they are subtracted out.
-        return int(self._simulation.step_index) - self._step_offset
+        return int(self._simulation.step_index)
 
     @property
     def resolved_particle_diameter(self) -> float:
@@ -415,30 +404,31 @@ class DFSPH:
     def resolved_support_radius(self) -> float:
         return float(self._resolved_scene.simulation_parameters.support_radius)
 
-    def record_step(self):
+    def _advance(self, native_step):
+        """Take one native step; returns (its result, dt used, wall seconds)."""
         time_step_size = self.dt
+        start = perf_counter()
         self._follow_paths(time_step_size)
-        record = self._simulation.record_step()
+        result = native_step()
+        elapsed_s = perf_counter() - start
         self._time += time_step_size
+        return result, time_step_size, elapsed_s
+
+    def record_step(self):
+        record, _, _ = self._advance(self._simulation.record_step)
         return record
 
-    def step(self, *, debug: bool = False) -> SimulationState:
-        return self.run_steps(1, debug=debug)
+    def step(self) -> SimulationState:
+        return self.run_steps(1)
 
-    def run_steps(self, steps: int, *, debug: bool = False) -> SimulationState:
-        del debug
+    def run_steps(self, steps: int) -> SimulationState:
         if steps <= 0:
             raise ValueError("steps must be positive")
-        last_dt_used = self.dt
         batch_start = perf_counter()
-        last_step_elapsed_s = 0.0
         for _ in range(steps):
-            last_dt_used = self.dt
-            step_start = perf_counter()
-            self._follow_paths(last_dt_used)
-            self._simulation.step()
-            last_step_elapsed_s = perf_counter() - step_start
-            self._time += last_dt_used
+            _, last_dt_used, last_step_elapsed_s = self._advance(
+                self._simulation.step
+            )
         batch_elapsed_s = perf_counter() - batch_start
         self._record_step_report(
             last_step_elapsed_s, last_dt_used, steps, batch_elapsed_s
@@ -514,13 +504,9 @@ class DFSPH:
     ) -> list[SimulationState]:
         states = []
         for step in range(1, steps + 1):
-            time_step_size = self.dt
-            step_start = perf_counter()
-            self._simulation.step()
-            elapsed_s = perf_counter() - step_start
-            self._time += time_step_size
+            _, time_step_size, elapsed_s = self._advance(self._simulation.step)
             self._record_step_report(elapsed_s, time_step_size, 1, elapsed_s)
-            if self.last_step_report is not None and log_every and step % log_every == 0:
+            if log_every and step % log_every == 0:
                 print(
                     self.last_step_report.format_log_line(step, steps, self._time),
                     flush=True,

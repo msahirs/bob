@@ -103,12 +103,10 @@ def build_configuration(
         # d = 2*(dim+2), so its coefficient is the kinematic viscosity itself.
         # Re = U*L/nu = 1000 at the default.
         viscosity=viscosity,
-        # Unused by an Akinci wall: that is the Adami et al. (2012) no-slip
-        # wall, which couples at the fluid nu with no free parameter. A
-        # volume-map wall has no samples to mirror and this coefficient is its
-        # only tangential coupling, so nu is forwarded for that path. It is
-        # not a knob -- there is nothing to tune in a defined benchmark -- so
-        # the scene does not expose it.
+        # Equal to nu, which is no-slip for the models that scale their
+        # tangential wall coupling by boundary_viscosity / viscosity. It is not
+        # a knob -- there is nothing to tune in a defined benchmark -- so the
+        # scene does not expose it.
         boundary_viscosity=viscosity,
         vorticity_method=vorticity_method,
         vorticity_kinematic_viscosity=vorticity_kinematic_viscosity,

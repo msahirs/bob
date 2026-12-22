@@ -3,9 +3,12 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
-import vtk
+
+if TYPE_CHECKING:
+    import vtk
 
 
 @dataclass(slots=True)
@@ -53,10 +56,7 @@ class CameraState:
 class FluidConfig:
     domain_min: np.ndarray
     domain_max: np.ndarray
-    fluid_min: np.ndarray
-    fluid_max: np.ndarray
     gravity: np.ndarray
-    dt: float
     particle_diameter: float
     support_radius: float
     density0: float
@@ -68,15 +68,15 @@ class FluidConfig:
     @classmethod
     def from_json(cls, path: Path) -> "FluidConfig":
         data = json.loads(path.read_text())
+        particle_diameter = float(data["particle_diameter"])
         return cls(
             domain_min=np.asarray(data["domain_min"], dtype=np.float32),
             domain_max=np.asarray(data["domain_max"], dtype=np.float32),
-            fluid_min=np.asarray(data["fluid_min"], dtype=np.float32),
-            fluid_max=np.asarray(data["fluid_max"], dtype=np.float32),
-            gravity=np.asarray(data["gravity"], dtype=np.float32),
-            dt=float(data["dt"]),
-            particle_diameter=float(data["particle_diameter"]),
-            support_radius=float(data["support_radius"]),
+            # grid_on_incline writes only the bounds and the diameter.
+            gravity=np.asarray(data.get("gravity", (0.0, -9.81, 0.0)), dtype=np.float32),
+            particle_diameter=particle_diameter,
+            # null means the solver's own default of two diameters.
+            support_radius=float(data.get("support_radius") or 2.0 * particle_diameter),
             density0=float(data.get("density0", 1000.0)),
         )
 
@@ -86,27 +86,38 @@ class FluidFrame:
     step: int
     time: float
     positions: np.ndarray
-    velocities: np.ndarray
-    densities: np.ndarray
-    pressure: np.ndarray | None = None
+    # Absent when loaded by load_frame_positions.
+    velocities: np.ndarray | None = None
+    densities: np.ndarray | None = None
 
 
-def _load_pressure(data) -> np.ndarray | None:
-    # Older snapshots (saved before pressure was recorded) have no "pressure"
-    # key -- treat that as absent rather than an error.
-    if "pressure" not in data:
-        return None
-    return data["pressure"].astype(np.float32)
+def snapshot_paths(input_dir: Path) -> list[Path]:
+    """Snapshots of a run in step order.
+
+    They sit in the run directory itself, or in its data/ subdirectory in older
+    runs. Sorted by step number: the names are zero-padded, but a long run
+    outgrows the padding.
+    """
+    paths = list(input_dir.glob("snapshot_*.npz")) or list(
+        (input_dir / "data").glob("snapshot_*.npz")
+    )
+    if not paths:
+        raise FileNotFoundError(f"No snapshot_*.npz files found in {input_dir}")
+    return sorted(paths, key=snapshot_step)
 
 
-def _snapshot_paths(input_dir: Path) -> list[Path]:
-    paths = sorted(input_dir.glob("snapshot_*.npz"))
-    if paths:
-        return paths
-    return sorted((input_dir / "data").glob("snapshot_*.npz"))
+def snapshot_step(path: Path) -> int:
+    return int(path.stem.split("_")[-1])
 
 
-def load_frame_path(path: Path) -> FluidFrame:
+def snapshot_path(input_dir: Path, step: int) -> Path:
+    for path in snapshot_paths(input_dir):
+        if snapshot_step(path) == step:
+            return path
+    raise FileNotFoundError(f"Snapshot step {step} not found in {input_dir}")
+
+
+def load_frame(path: Path) -> FluidFrame:
     with np.load(path) as data:
         return FluidFrame(
             step=int(data["step"]),
@@ -114,41 +125,14 @@ def load_frame_path(path: Path) -> FluidFrame:
             positions=data["positions"].astype(np.float32),
             velocities=data["velocities"].astype(np.float32),
             densities=data["densities"].astype(np.float32),
-            pressure=_load_pressure(data),
         )
 
 
-def load_frames_from_paths(paths: list[Path]) -> list[FluidFrame]:
-    if not paths:
-        raise ValueError("At least one snapshot path is required.")
-    return [load_frame_path(path) for path in paths]
-
-
-def load_frames(input_dir: Path, stride: int, max_frames: int) -> list[FluidFrame]:
-    snapshot_paths = _snapshot_paths(input_dir)
-    if stride > 1:
-        snapshot_paths = snapshot_paths[::stride]
-    if max_frames > 0:
-        snapshot_paths = snapshot_paths[:max_frames]
-    if not snapshot_paths:
-        raise FileNotFoundError(f"No snapshot_*.npz files found in {input_dir}")
-    return load_frames_from_paths(snapshot_paths)
-
-
-def load_frame_by_step(input_dir: Path, step: int) -> FluidFrame:
-    path = input_dir / f"snapshot_{step:05d}.npz"
-    if not path.exists():
-        path = input_dir / "data" / f"snapshot_{step:05d}.npz"
-    if not path.exists():
-        raise FileNotFoundError(f"Snapshot not found: {path}")
-    return load_frame_path(path)
-
-
-def load_frames_until_step(input_dir: Path, step: int) -> list[FluidFrame]:
-    snapshot_paths = [path for path in _snapshot_paths(input_dir) if int(path.stem.split("_")[1]) <= step]
-    if not snapshot_paths:
-        raise FileNotFoundError(f"No snapshots found up to step {step} in {input_dir}")
-    frames = load_frames_from_paths(snapshot_paths)
-    if frames[-1].step != step:
-        raise FileNotFoundError(f"Snapshot step {step} not found in {input_dir}")
-    return frames
+def load_frame_positions(path: Path) -> FluidFrame:
+    """Positions only, for renderers that take whitewater from elsewhere."""
+    with np.load(path) as data:
+        return FluidFrame(
+            step=int(data["step"]),
+            time=float(data["time"]),
+            positions=data["positions"].astype(np.float32),
+        )

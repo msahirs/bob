@@ -196,7 +196,7 @@ void describeContainer(const std::array<Real, 3> &domain_minimum,
   if (simulation_2d)
     map.closed_faces[4] = map.closed_faces[5] = 0;
   map.solid_inside = false;
-  map.contact_geometry_kind = 2;
+  map.contact_geometry_kind = kContainerBox;
 }
 
 } // namespace
@@ -265,9 +265,6 @@ SceneLoader::resolveDamBreakScene(const DamBreakSceneParameters &parameters) {
   fluid_block.particle_counts = parameters.has_fluid_particle_counts
                                     ? parameters.fluid_particle_counts
                                     : std::array<std::int32_t, 3>{0, 0, 0};
-  fluid_block.initial_velocity = parameters.initial_fluid_velocity;
-  fluid_block.initial_angular_velocity =
-      parameters.initial_fluid_angular_velocity;
   fluid_block.sampling_mode = parameters.volume_sampling_mode;
   fluid_block.simulation_2d = parameters.simulation_2d;
 
@@ -339,7 +336,6 @@ SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
   ResolvedDamBreakScene scene = resolveDamBreakScene(parameters);
   FluidInitialState fluid = sampleFluidBlock(scene.fluid_block);
   const std::int64_t fluid_particle_count = fluid.particleCount();
-  std::unique_ptr<BoundaryModel> boundary_model;
   for (const RigidBoundaryBody &body : dynamic_bodies) {
     requireBodyInsideDomain(body, scene.domain_minimum, scene.domain_maximum,
                             scene.simulation_2d);
@@ -358,26 +354,12 @@ SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
             scene.domain_minimum, scene.domain_maximum,
             scene.boundary_map_parameters, scene.closed_boundary_faces));
   }
-  boundary_model = createBoundaryModel(
+  std::unique_ptr<BoundaryModel> boundary_model = createBoundaryModel(
       scene.boundary_handling_method, std::move(dynamic_bodies),
       fluid_particle_count, scene.boundary_map_parameters);
   return createSimulation(std::move(fluid), std::move(boundary_model),
                           scene.simulation_parameters,
                           scene.initial_time_step_size, scene.simulation_2d);
-}
-
-std::unique_ptr<BoundaryModel> SceneLoader::createAkinciBoxBoundary(
-    const std::array<Real, 3> &domain_minimum,
-    const std::array<Real, 3> &domain_maximum, Real particle_spacing,
-    const BoundaryMapParameters &map_parameters,
-    const std::array<std::int32_t, 6> &closed_faces, KernelMethod kernel_method,
-    std::vector<RigidBoundaryBody> bodies) {
-  bodies.insert(bodies.begin(), createAkinciBoxBoundarySurface(
-                                  domain_minimum, domain_maximum,
-                                  particle_spacing, map_parameters,
-                                  closed_faces));
-  return createAkinciBoundary(std::move(bodies), map_parameters.support_radius,
-                              map_parameters.simulation_2d, kernel_method);
 }
 
 RigidBoundaryBody SceneLoader::createAkinciBoxLatticeWalls(
@@ -580,7 +562,7 @@ RigidBoundaryBody SceneLoader::createSampledRigidBoundaryBody(
     }
   }
   result.maximum_distance = std::sqrt(maximum_squared_distance);
-  result.bender_boundary_map.contact_geometry_kind = 1;
+  result.bender_boundary_map.contact_geometry_kind = kSampledShape;
   result.akinci_boundary_particles =
       result.bender_boundary_map.contact_local_points;
   return result;

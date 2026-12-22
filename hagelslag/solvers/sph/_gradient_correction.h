@@ -4,10 +4,10 @@
 // comparison of linear consistent correction methods for first-order SPH
 // derivatives", SCA 2023, Sec. 4.2.3, Eq. 29-31). Opt-in: only computed when
 // SimulationParameters::gradient_correction_enabled is set, and only consumed
-// by the non-pressure force modules (viscosity, vorticity, and the boundary
-// contacts they read) -- never by the DFSPH pressure/divergence solve, which
-// depends on the plain kernel gradient's antisymmetry (gradW_ij = -gradW_ji)
-// for its Jacobi iteration and momentum conservation.
+// by the non-pressure force modules (viscosity, vorticity) and by the boundary
+// pressure force of Eq. 34. The fluid-fluid pressure force, the DFSPH factor
+// and the density change keep the plain kernel gradient, whose antisymmetry
+// (gradW_ij = -gradW_ji) makes the pressure force conserve momentum.
 //
 // Per particle i, the correction matrix is
 //   J_i = [ sum_j V_j * W_ij * x_ij (x) x_ij ]^-1                  (Eq. 30)
@@ -62,38 +62,30 @@ inline constexpr std::int64_t kCorrectionRest = 9;
 // `correction_matrices` (kCorrectionMatrixStride Reals per particle, caller
 // sized to kCorrectionMatrixStride * fluid.capacity). Requires
 // fluid.neighborhood and boundary contacts to already be current (call after
-// computeDensitiesAndNeighborhoodData).
+// the density pass).
 void computeGradientCorrectionMatrices(const FluidModelView &fluid,
                                        Real *correction_matrices);
 void computeGradientCorrectionMatricesReplay(const FluidModelView &fluid,
                                              Real *correction_matrices);
 
-// Rewrites the cached V_k * gradW_ik for every boundary contact with the
-// corrected V_k * gradPhi_k(x_i) (Sec. 5.1, Eq. 32 -> Eq. 34).
-//
-// Applied to the cache rather than at each use so that the boundary pressure
-// force, the pressure operator that solves for it, the DFSPH factor and the
-// density change all see the same gradient -- correcting only the force would
-// leave the solve inconsistent with the force it is solving for.
-//
-// Only the boundary term is corrected. The fluid-fluid pressure gradient keeps
-// the plain kernel, whose exact antisymmetry gradW_ij = -gradW_ji is what makes
-// the pressure force conserve momentum; boundary samples are static and carry
-// no reaction pair, so correcting them does not disturb that.
+// Eq. 34: writes V_k * gradPhi_k(x_i) for every boundary contact into its own
+// buffer. It replaces V_k * gradW_ik in the boundary pressure force and nowhere
+// else -- in particular not in the density-change predictor, which has to keep
+// matching the density the plain kernel sum measures (see NeighborhoodData).
 void correctBoundaryVolumeGradients(const FluidModelView &fluid,
                                     const Real *correction_matrices,
-                                    Real *boundary_volume_gradient);
+                                    Real *boundary_volume_gradient_corrected);
 
-// gradPhi_j(x_i) = -J_i * x_ij * W_ij, without the volume factor (Eq. 31
-// divided by V_j / m_j*rho_j as needed by the caller). `disp` is x_i - x_j,
-// `matrix` is J_i (the 9-Real row-major matrix belonging to the particle at
-// the evaluation point, i.e. the first subscript's position).
 // Matrix of `particle` for the given weighting; `matrices` is the buffer.
 inline const Real *correctionMatrix(const Real *matrices, std::int64_t particle,
                                     std::int64_t which) {
   return matrices + kCorrectionMatrixStride * particle + which;
 }
 
+// gradPhi_j(x_i) = -J_i * x_ij * W_ij, without the volume factor (Eq. 31
+// divided by V_j / m_j*rho_j as needed by the caller). `disp` is x_i - x_j,
+// `matrix` is J_i (the 9-Real row-major matrix belonging to the particle at
+// the evaluation point, i.e. the first subscript's position).
 inline void correctedShapeGradient(const Real *matrix, const Real *disp,
                                    Real kernel_value, Real *out) {
   const Real scale = -kernel_value;

@@ -4,8 +4,6 @@
 #include <cmath>
 #include <limits>
 
-#include <omp.h>
-
 #include "hagelslag/solvers/sph/_gradient_correction.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
@@ -16,8 +14,7 @@ namespace {
 
 // The two loop policies every stage in this file is instantiated with: the
 // parallel one for the forward solve, the serial one for the differentiable
-// replay. Both now come from solvers/sph/_particle_loop.h so that all models
-// share one definition instead of each carrying a private copy.
+// replay.
 using ParallelLoop = ParallelParticleLoop;
 using DifferentiableLoop = DifferentiableParticleLoop;
 
@@ -44,18 +41,6 @@ inline void viscosityGradient(const FluidModelView &fluid, std::int64_t centre,
       disp, kernel_value, out);
 }
 
-// Pass 1, Eq. 37 uncorrected / Eq. 39 corrected:
-//   grad v_i = sum_j (m_j/rho_j) (v_j - v_i) gradPhi_j(x_i)^T
-// then E_i = rho0 * nu * (grad v + grad v^T), the viscous stress 2 mu E.
-//
-// Pass 2, Eq. 36 uncorrected / Eq. 38 corrected:
-//   a_i = sum_j m_j ( E_i/rho_i^2 gradPhi_j(x_i) - E_j/rho_j^2 gradPhi_i(x_j) )
-// Uncorrected, gradPhi_i(x_j) = gradW_ji = -gradW_ij, so the second term's
-// sign flips and this is exactly SPlisHSPlasH's
-// m_j (E_i/rho_i^2 + E_j/rho_j^2) gradW_ij. Corrected the two gradients are
-// independent (J_i != J_j) and both must appear, which is what keeps the
-// pairwise accelerations equal and opposite -- the paper's symmetric formula
-// (Eq. 16) and the reason this model conserves linear and angular momentum.
 // Wall contacts as a mirrored ghost state, p_b = p_i and v_b = 2 v_w - v_i, the
 // same state the projection uses (boundary_pressure_weight). `gradient` is
 // V_b gradW_ib, the particle's share of grad(lambda), and `slip` selects what

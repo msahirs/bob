@@ -55,7 +55,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-from dataclasses import asdict
 from pathlib import Path
 
 import numpy as np
@@ -267,13 +266,12 @@ def to_world(points: np.ndarray) -> np.ndarray:
     return out
 
 
-def flatness(positions: np.ndarray) -> float:
-    """RMS departure from the plane the grid started on (y = const)."""
-    return float(np.sqrt(np.mean((positions[:, 1] - positions[:, 1].mean()) ** 2)))
-
-
-def distortion(positions: np.ndarray, initial: np.ndarray) -> float:
+def distortion(
+    positions: np.ndarray, initial: np.ndarray
+) -> tuple[float, float, float]:
     """RMS departure from a rigid translation of the initial grid.
+
+    Returns (total, in-plane, normal).
 
     This is the quantity Fig. 5 is about, and the one an out-of-plane measure
     misses. A normal tilted by an angle a puts a tan(a) fraction of the

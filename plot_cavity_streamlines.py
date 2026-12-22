@@ -19,17 +19,14 @@ the snapshot; pass --particle-diameter for a snapshot without one.
 from __future__ import annotations
 
 import argparse
-import glob
 import json
-import shutil
-import subprocess
 from pathlib import Path
-
-import matplotlib
-
 
 import matplotlib.pyplot as plt
 import numpy as np
+
+from hagelslag.rendering import snapshot_paths
+from video_encoding import encode_frames, require_ffmpeg
 
 SPEED_RAMP = plt.get_cmap("turbo")
 
@@ -171,30 +168,12 @@ def draw_streamlines(ax, axis, u, v, norm, density) -> None:
     style_axes(ax)
 
 
-def snapshots_in(target: Path) -> list[Path]:
-    if target.is_dir():
-        found = sorted(
-            (Path(p) for p in glob.glob(str(target / "snapshot_*.npz"))),
-            key=lambda path: int(path.stem.split("_")[-1]),
-        )
-        if not found:
-            raise SystemExit(f"no snapshot_*.npz in {target}")
-        return found
-    return [target]
-
-
 def export_video(target: Path, path: Path, span: tuple[float, float] | None,
                  fps: int, grid: int, density: float, vmax: float,
                  diameter: float | None) -> None:
-    """Encode a streamline frame per snapshot within a simulation-time span.
-
-    Frames go to ffmpeg as raw RGB over stdin, so no encoder library is
-    needed -- but ffmpeg has to be on PATH.
-    """
-    if shutil.which("ffmpeg") is None:
-        raise SystemExit("ffmpeg not found on PATH; cannot write video")
-
-    frames = snapshots_in(target)
+    """Encode a streamline frame per snapshot within a simulation-time span."""
+    require_ffmpeg()
+    frames = snapshot_paths(target) if target.is_dir() else [target]
     # npz members decompress lazily, so this reads only the time array.
     times = np.array([float(np.load(p)["time"]) for p in frames])
     if span is not None:
@@ -211,23 +190,8 @@ def export_video(target: Path, path: Path, span: tuple[float, float] | None,
     norm = plt.Normalize(0.0, vmax)
     figure, ax = new_figure(norm)
 
-    figure.canvas.draw()
-    height, width = np.asarray(figure.canvas.buffer_rgba()).shape[:2]
-    width -= width % 2
-    height -= height % 2
-
-    print(f"encoding {len(frames)} frames (t = {times[0]:g}..{times[-1]:g}) "
-          f"at {width}x{height}, {fps} fps, vmax={vmax:g} -> {path}")
-    encoder = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "rawvideo", "-pix_fmt", "rgb24",
-         "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
-         "-an", "-vcodec", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
-         str(path)],
-        stdin=subprocess.PIPE,
-    )
-    try:
-        for count, frame in enumerate(frames, start=1):
+    def rendered():
+        for frame in frames:
             data = np.load(frame)
             axis, u, v = interpolate_velocity(
                 np.asarray(data["positions"])[:, :2],
@@ -237,17 +201,11 @@ def export_video(target: Path, path: Path, span: tuple[float, float] | None,
             ax.cla()
             draw_streamlines(ax, axis, u, v, norm, density)
             figure.canvas.draw()
-            image = np.asarray(figure.canvas.buffer_rgba())[:height, :width, :3]
-            encoder.stdin.write(np.ascontiguousarray(image).tobytes())
-            if count % 25 == 0:
-                print(f"  {count}/{len(frames)}", flush=True)
-    finally:
-        encoder.stdin.close()
-        encoder.wait()
+            yield np.asarray(figure.canvas.buffer_rgba())[:, :, :3]
+
+    print(f"t = {times[0]:g}..{times[-1]:g}, vmax={vmax:g}")
+    encode_frames(rendered(), path, fps, count=len(frames), report_every=25)
     plt.close(figure)
-    if encoder.returncode != 0:
-        raise SystemExit(f"ffmpeg exited with {encoder.returncode}")
-    print(f"wrote {path}")
 
 
 def main() -> None:
@@ -259,7 +217,6 @@ def main() -> None:
     parser.add_argument("--particle-diameter", type=float)
     parser.add_argument("--grid", type=int, default=250)
     parser.add_argument("--density", type=float, default=5)
-    parser.add_argument("--reynolds", default="1000")
     parser.add_argument("--lid-speed", type=float, default=1.0)
     parser.add_argument("--save-video", type=Path, metavar="PATH",
                         help="encode one frame per snapshot instead of a PNG")
@@ -294,33 +251,9 @@ def main() -> None:
     )
     speed = np.hypot(u, v)
 
-    figure, ax = plt.subplots(figsize=(7.2, 6.4), dpi=200)
-    figure.patch.set_facecolor("white")
-    ax.set_facecolor("white")
-
-    stream = ax.streamplot(
-        axis, axis, u, v,
-        color=speed, cmap=SPEED_RAMP, norm=plt.Normalize(0.0, speed.max()),
-        density=arguments.density, linewidth=1.0, arrowsize=0.75,
-    )
-
-    ax.add_patch(plt.Rectangle((0, 0), 1, 1, fill=False, lw=1.0))
-    # The lid is the only wall with prescribed motion.
-
-    bar = figure.colorbar(stream.lines, ax=ax, fraction=0.046, pad=0.03)
-    bar.set_label("|u| / U", fontsize=9.5)
-    bar.ax.tick_params(labelsize=8.5, length=3)
-    bar.outline.set_edgecolor("#d6dbe0")
-
-    ax.set_xlim(-0.01, 1.01)
-    ax.set_ylim(-0.01, 1.01)
-    ax.set_aspect("equal")
-    ax.set_xlabel("x / L", fontsize=9.5)
-    ax.set_ylabel("y / L", fontsize=9.5)
-    ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
-    ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
-    ax.tick_params(labelsize=8.5, length=3)
-
+    norm = plt.Normalize(0.0, speed.max())
+    figure, ax = new_figure(norm)
+    draw_streamlines(ax, axis, u, v, norm, arguments.density)
 
     output = arguments.output or arguments.snapshot.with_name(
         f"streamlines_{arguments.snapshot.stem}.png"

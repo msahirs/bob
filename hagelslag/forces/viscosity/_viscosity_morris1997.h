@@ -33,9 +33,11 @@ public:
          {&solution, &residual, &preconditioned, &direction, &product})
       field->resize(3 * static_cast<std::size_t>(particle_count));
     diagonal.resize(6 * static_cast<std::size_t>(particle_count));
+    pair_diagonal.resize(static_cast<std::size_t>(particle_count));
   }
   std::int64_t allocatedRealCount() const {
-    return static_cast<std::int64_t>(5 * solution.size() + diagonal.size());
+    return static_cast<std::int64_t>(5 * solution.size() + diagonal.size() +
+                                     pair_diagonal.size());
   }
   std::vector<Real> solution, residual, preconditioned, direction, product;
   std::vector<Real> diagonal; // wall blocks, xx yy zz xy xz yz

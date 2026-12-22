@@ -59,8 +59,6 @@ struct DamBreakSceneParameters {
   Real sampling_spacing = Real{0};
   bool has_sampling_spacing = false;
   VolumeSamplingMode volume_sampling_mode = VolumeSamplingMode::Cubic;
-  std::array<Real, 3> initial_fluid_velocity{};
-  std::array<Real, 3> initial_fluid_angular_velocity{};
   BoundaryHandlingMethod boundary_handling_method =
       BoundaryHandlingMethod::Bender2019;
   Real boundary_particle_spacing = Real{0};
@@ -96,15 +94,6 @@ public:
   static std::unique_ptr<Simulation>
   loadDamBreakScene(const DamBreakSceneParameters &parameters,
                     std::vector<RigidBoundaryBody> dynamic_bodies = {});
-
-  static std::unique_ptr<BoundaryModel>
-  createAkinciBoxBoundary(const std::array<Real, 3> &domain_minimum,
-                          const std::array<Real, 3> &domain_maximum,
-                          Real particle_spacing,
-                          const BoundaryMapParameters &map_parameters,
-                          const std::array<std::int32_t, 6> &closed_faces,
-                          KernelMethod kernel_method,
-                          std::vector<RigidBoundaryBody> dynamic_bodies = {});
 
   // Creates sampled Akinci boundary particles for selected faces of an
   // axis-aligned box. Scene code assigns prescribed or dynamic motion to the

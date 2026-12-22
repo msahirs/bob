@@ -4,7 +4,7 @@ Checks the things a converging solver can still get wrong -- mass conservation,
 whether the density field actually settles to rho0, hydrostatic balance at rest,
 and containment -- plus the throughput numbers.  Run against an output dir:
 
-    python tests/verify_dambreak_physics.py outputs/dambreak_T2
+    python tests/verify_dambreak_physics.py <output dir>
 """
 from __future__ import annotations
 
@@ -26,7 +26,9 @@ def load(out_dir: Path):
 
 
 def main() -> int:
-    out_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "outputs/dambreak_T2")
+    if len(sys.argv) != 2:
+        raise SystemExit(__doc__)
+    out_dir = Path(sys.argv[1])
     cfg, snaps = load(out_dir)
     rho0 = float(cfg["density0"])
     dmin = np.asarray(cfg["domain_min"], dtype=float)

@@ -23,27 +23,37 @@ from pathlib import Path
 import numpy as np
 from scipy.ndimage import gaussian_filter
 
+from hagelslag.rendering import (
+    CameraState,
+    DiffuseOptions,
+    DiffuseState,
+    FluidConfig,
+    SPlisWhitewaterSimulator,
+    classify_whitewater_fast,
+    load_frame,
+    load_frame_positions,
+    snapshot_path,
+    snapshot_paths,
+    snapshot_step,
+)
+from video_encoding import encode_image_sequence
+
 _PLOTOPTIX_WORKER_ENV = "PLOTOPTIX_INTERNAL_WORKER"
 _PLOTOPTIX_SUCCESS_MARKER_ENV = "PLOTOPTIX_SUCCESS_MARKER"
 
-# Keep the ray-traced renderer on the same visual palette as render_vispy.py.
 # PlotOptiX applies these RGB values as primitive colours, while each material
 # below supplies the physical response appropriate to that particle type.
-VISPY_WATER_SHALLOW = (0.64, 0.84, 1.02)
-VISPY_WATER_DEEP = (0.34, 0.56, 0.72)
+WATER_ATTENUATION = (0.64, 0.84, 1.02)
 
-VISPY_SPRAY = (1.00, 1.00, 1.00)
-VISPY_FOAM = (1.00, 1.00, 1.00)
-VISPY_BUBBLES = (0.80, 0.88, 0.95)
+SPRAY_COLOR = (1.00, 1.00, 1.00)
+FOAM_COLOR = (1.00, 1.00, 1.00)
+BUBBLE_COLOR = (0.80, 0.88, 0.95)
 
 
 @dataclass(slots=True)
 class PlotOptiXRenderOptions:
     width: int = 1600
     height: int = 900
-    fps: int = 30
-    stride: int = 1
-    max_frames: int = 0
     accum_frames: int = 16
     # Samples per raytracing launch. Smaller launches keep each one under the
     # GPU driver watchdog on heavy frames; the accumulated result is identical.
@@ -68,13 +78,10 @@ class PlotOptiXRenderOptions:
     surface_iso_ratio: float = 0.22
     surface_iso_floor: float = 0.03
     surface_iso_peak_blend: float = 0.16
-    field_diffusion_iterations: int = 0
-    field_diffusion_factor: float = 0.16
-    field_diffusion_threshold: float = 1.4
     laplacian_iterations: int = 40  # raised from 12; see surface_sigma note above
     laplacian_relaxation: float = 0.2
     decimate_reduction: float = 0.00
-    water_attenuation: tuple[float, float, float] = VISPY_WATER_SHALLOW
+    water_attenuation: tuple[float, float, float] = WATER_ATTENUATION
     spray_radius_scale: float = 0.38*1.25
     foam_radius_scale: float = 0.32*1.25
     bubble_radius_scale: float = 0.24*1.25
@@ -85,81 +92,6 @@ class MeshData:
     vertices: np.ndarray
     faces: np.ndarray
     normals: np.ndarray | None
-    colors: np.ndarray | None = None
-
-
-@dataclass(slots=True)
-class CameraStateLite:
-    position: tuple[float, float, float]
-    focal_point: tuple[float, float, float]
-    view_up: tuple[float, float, float]
-
-    @classmethod
-    def from_json(cls, path: Path) -> "CameraStateLite":
-        data = json.loads(path.read_text())
-        return cls(
-            position=tuple(float(v) for v in data["position"]),
-            focal_point=tuple(float(v) for v in data["focal_point"]),
-            view_up=tuple(float(v) for v in data["view_up"]),
-        )
-
-
-@dataclass(slots=True)
-class FluidConfigLite:
-    domain_min: np.ndarray
-    domain_max: np.ndarray
-    particle_diameter: float
-
-    @property
-    def particle_radius(self) -> float:
-        return 0.5 * self.particle_diameter
-
-    @classmethod
-    def from_json(cls, path: Path) -> "FluidConfigLite":
-        data = json.loads(path.read_text())
-        return cls(
-            domain_min=np.asarray(data["domain_min"], dtype=np.float32),
-            domain_max=np.asarray(data["domain_max"], dtype=np.float32),
-            particle_diameter=float(data["particle_diameter"]),
-        )
-
-
-@dataclass(slots=True)
-class FluidFrameLite:
-    step: int
-    positions: np.ndarray
-
-
-@dataclass(slots=True)
-class DiffuseStateLite:
-    positions: np.ndarray
-    kinds: np.ndarray
-    ids: np.ndarray
-
-
-def _load_frame_by_step_lite(input_dir: Path, step: int) -> FluidFrameLite:
-    path = input_dir / f"snapshot_{step:05d}.npz"
-    if not path.exists():
-        path = input_dir / "data" / f"snapshot_{step:05d}.npz"
-    if not path.exists():
-        raise FileNotFoundError(f"Snapshot not found: {path}")
-    return _load_frame_path_lite(path)
-
-
-def _load_frame_path_lite(path: Path) -> FluidFrameLite:
-    with np.load(path) as data:
-        return FluidFrameLite(
-            step=int(data["step"]),
-            positions=data["positions"].astype(np.float32),
-        )
-
-
-def _empty_diffuse_state() -> DiffuseStateLite:
-    return DiffuseStateLite(
-        positions=np.empty((0, 3), dtype=np.float32),
-        kinds=np.empty((0,), dtype=np.uint8),
-        ids=np.empty((0,), dtype=np.uint32),
-    )
 
 
 def _is_cuda_device_error(exc: BaseException) -> bool:
@@ -196,25 +128,6 @@ def _require_plotoptix_scene(rt: object) -> None:
     raise _make_cuda_import_error(
         RuntimeError("PlotOptiX scene initialization failed before a usable CUDA device became available.")
     )
-
-
-def encode_mp4(frame_dir: Path, output_path: Path, fps: int) -> None:
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-framerate",
-        str(fps),
-        "-i",
-        str(frame_dir / "frame_%05d.png"),
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        "17",
-        str(output_path),
-    ]
-    subprocess.run(cmd, check=True)
 
 
 def make_environment_map(width: int = 512, height: int = 256) -> np.ndarray:
@@ -277,7 +190,7 @@ def make_domain_box_graph(domain_min: np.ndarray, domain_max: np.ndarray) -> tup
 
 
 class DensitySurfaceExtractor:
-    """Exact-grid particle density reconstruction shared by water and foam.
+    """Exact-grid particle density reconstruction of the water surface.
 
     Binning all particles into the target grid followed by a separable Gaussian
     convolution is equivalent to splatting a common kernel, but avoids VTK's
@@ -289,12 +202,7 @@ class DensitySurfaceExtractor:
         config: FluidConfig,
         options: PlotOptiXRenderOptions,
         *,
-        iso_ratio: float | None = None,
-        iso_floor: float | None = None,
         temporal_field_blend: float = 1.0,
-        keep_largest_region: bool = True,
-        clip_to_domain: bool = True,
-        field_sigma: float | None = None,
     ) -> None:
         import vtk
         from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy
@@ -304,11 +212,7 @@ class DensitySurfaceExtractor:
         self._vtk_to_numpy = vtk_to_numpy
         self.config = config
         self.options = options
-        self.iso_ratio = options.surface_iso_ratio if iso_ratio is None else iso_ratio
-        self.iso_floor = options.surface_iso_floor if iso_floor is None else iso_floor
         self.temporal_field_blend = temporal_field_blend
-        self.keep_largest_region = keep_largest_region
-        self.field_sigma = options.surface_sigma if field_sigma is None else field_sigma
         self._smoothed_field_peak: float | None = None
         pad = config.particle_diameter * options.surface_splat_scale * 2.0
         base_dims = np.asarray(options.surface_dims, dtype=np.int32)
@@ -342,20 +246,17 @@ class DensitySurfaceExtractor:
         # time drifts by tens of percent with GPU temperature, which can easily
         # be mistaken for an effect of a code change. Always A/B from the same
         # thermal baseline.
-        if clip_to_domain:
-            axis_coords = [
-                np.linspace(float(self.model_min[a]), float(self.model_max[a]), int(self.sample_dims[a]))
-                for a in range(3)
-            ]
-            inside = [
-                (axis_coords[a] >= float(config.domain_min[a])) & (axis_coords[a] <= float(config.domain_max[a]))
-                for a in range(3)
-            ]
-            self._domain_mask = (
-                inside[2][:, None, None] & inside[1][None, :, None] & inside[0][None, None, :]
-            ).astype(np.float32)
-        else:
-            self._domain_mask = None
+        axis_coords = [
+            np.linspace(float(self.model_min[a]), float(self.model_max[a]), int(self.sample_dims[a]))
+            for a in range(3)
+        ]
+        inside = [
+            (axis_coords[a] >= float(config.domain_min[a])) & (axis_coords[a] <= float(config.domain_max[a]))
+            for a in range(3)
+        ]
+        self._domain_mask = (
+            inside[2][:, None, None] & inside[1][None, :, None] & inside[0][None, None, :]
+        ).astype(np.float32)
 
         self.image = vtk.vtkImageData()
         self.image.SetDimensions(*self.sample_dims)
@@ -367,14 +268,11 @@ class DensitySurfaceExtractor:
 
         self.contour = vtk.vtkFlyingEdges3D()
         self.contour.SetInputConnection(self.field_source.GetOutputPort())
-        self.contour.SetValue(0, self.iso_floor)
+        self.contour.SetValue(0, options.surface_iso_floor)
 
         self.connectivity = vtk.vtkConnectivityFilter()
         self.connectivity.SetInputConnection(self.contour.GetOutputPort())
-        if keep_largest_region:
-            self.connectivity.SetExtractionModeToLargestRegion()
-        else:
-            self.connectivity.SetExtractionModeToAllRegions()
+        self.connectivity.SetExtractionModeToLargestRegion()
 
         self.triangles = vtk.vtkTriangleFilter()
         self.triangles.SetInputConnection(self.connectivity.GetOutputPort())
@@ -393,16 +291,12 @@ class DensitySurfaceExtractor:
         # No mesh-space clipping: update_density() has already masked the field
         # to the domain, so the contour comes out closed. See the note above.
         mesh_output = self.laplacian.GetOutputPort()
-        self.domain_clip = None
-        self.clip_surface = None
 
         if options.decimate_reduction > 0.0:
             self.decimate = vtk.vtkQuadricDecimation()
             self.decimate.SetInputConnection(mesh_output)
             self.decimate.SetTargetReduction(options.decimate_reduction)
             mesh_output = self.decimate.GetOutputPort()
-        else:
-            self.decimate = None
 
         self.normals = vtk.vtkPolyDataNormals()
         self.normals.SetInputConnection(mesh_output)
@@ -431,15 +325,14 @@ class DensitySurfaceExtractor:
         self._counts.reshape(-1)[:] = counts_flat
         gaussian_filter(
             self._counts,
-            sigma=(self.field_sigma,) * 3,
+            sigma=(self.options.surface_sigma,) * 3,
             output=self._density,
             mode="constant",
             truncate=2.5,
         )
-        if self._domain_mask is not None:
-            # Zero everything outside the domain box so the isosurface closes
-            # along the boundary instead of needing a mesh clip afterwards.
-            self._density *= self._domain_mask
+        # Zero everything outside the domain box so the isosurface closes along
+        # the boundary instead of needing a mesh clip afterwards.
+        self._density *= self._domain_mask
         if self._has_previous_density and self.temporal_field_blend < 1.0:
             blend = self.temporal_field_blend
             self._density *= blend
@@ -453,20 +346,6 @@ class DensitySurfaceExtractor:
             blend = self.options.surface_iso_peak_blend
             self._smoothed_field_peak = blend * peak + (1.0 - blend) * self._smoothed_field_peak
 
-    @property
-    def smoothed_peak(self) -> float:
-        if self._smoothed_field_peak is None:
-            raise RuntimeError("Density peak is unavailable before the first update.")
-        return self._smoothed_field_peak
-
-    def sample_density(self, points: np.ndarray) -> np.ndarray:
-        grid_points = np.rint((points - self.model_min) * self._grid_scale).astype(np.int32)
-        valid = np.all((grid_points >= 0) & (grid_points < np.asarray(self.sample_dims, dtype=np.int32)), axis=1)
-        values = np.zeros(points.shape[0], dtype=np.float32)
-        selected = grid_points[valid]
-        values[valid] = self._density[selected[:, 2], selected[:, 1], selected[:, 0]]
-        return values
-
     def extract(self, points: np.ndarray) -> MeshData:
         self.update_density(points)
 
@@ -476,7 +355,10 @@ class DensitySurfaceExtractor:
         self.image.Modified()
         self.field_source.Modified()
 
-        iso = max(self.iso_floor, self.iso_ratio * self._smoothed_field_peak)
+        iso = max(
+            self.options.surface_iso_floor,
+            self.options.surface_iso_ratio * self._smoothed_field_peak,
+        )
         self.contour.SetValue(0, iso)
 
         self.normals.Update()
@@ -618,7 +500,7 @@ class PlotOptiXRenderer:
         rt.setup_material("spray", spray)
         # Frosted glass frame: the rods holding the tank are solid glass, but
         # deliberately different from the water -- a distinctly higher refraction
-        # index (1.62, crystal/heavy-glass rather than water's 1.333) so it does
+        # index (1.5 rather than water's 1.333) so it does
         # not read as "more water", a moderate roughness so the surface is
         # frosted/satin rather than mirror-clear, and a little light_emission so
         # the frame itself glows and lifts the surrounding scene.
@@ -800,7 +682,7 @@ class PlotOptiXRenderer:
         # Every particle of a given kind is the same flat colour, so hand
         # PlotOptiX a single RGB triplet instead of allocating, copying and
         # uploading an (N, 3) array for up to ~800k particles every frame. This
-        # is the dominant cost in update_s (tens of seconds on heavy-foam
+        # is the dominant cost of an upload (tens of seconds on heavy-foam
         # frames) and the single colour is visually identical.
         colors = np.asarray(base_color, dtype=np.float32)
         return (
@@ -835,13 +717,13 @@ class PlotOptiXRenderer:
 
     def _set_or_create_diffuse(self, diffuse: DiffuseState, create: bool) -> None:
         spray, spray_radius, spray_color = self._particle_payload(
-            diffuse, 0, self.options.spray_radius_scale, VISPY_SPRAY
+            diffuse, 0, self.options.spray_radius_scale, SPRAY_COLOR
         )
         foam, foam_radius, foam_color = self._particle_payload(
-            diffuse, 1, self.options.foam_radius_scale, VISPY_FOAM
+            diffuse, 1, self.options.foam_radius_scale, FOAM_COLOR
         )
         bubbles, bubble_radius, bubble_color = self._particle_payload(
-            diffuse, 2, self.options.bubble_radius_scale, VISPY_BUBBLES
+            diffuse, 2, self.options.bubble_radius_scale, BUBBLE_COLOR
         )
 
         if create:
@@ -891,7 +773,7 @@ class PlotOptiXRenderer:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="PlotOptiX water renderer using particle-based surface reconstruction.")
-    parser.add_argument("--input-dir", type=Path, default=Path("outputs/dambreak_dt0002_64000p_2500steps_nu1em3"))
+    parser.add_argument("--input-dir", type=Path, required=True)
     parser.add_argument("--camera-json", type=Path, default=Path("outputs/render_test_camera.json"))
     parser.add_argument("--output-dir", type=Path, default=None)
     parser.add_argument("--width", type=int, default=1920)
@@ -983,10 +865,12 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.step is not None and args.snapshot_files is not None:
         parser.error("--step and --snapshot-files cannot be used together.")
+    if args.max_diffuse_particles is not None and args.max_diffuse_particles <= 0:
+        parser.error("--max-diffuse-particles must be positive.")
     return args
 
 
-def _load_splishsplash_diffuse(whitewater_root: Path, step: int) -> DiffuseStateLite:
+def load_splishsplash_diffuse(whitewater_root: Path, step: int) -> DiffuseState:
     """Load SPlisHSPlasH's split FoamGenerator output for one simulation step."""
     frame_map_path = whitewater_root / "frame_map.json"
     if not frame_map_path.is_file():
@@ -1005,7 +889,6 @@ def _load_splishsplash_diffuse(whitewater_root: Path, step: int) -> DiffuseState
     generator_frame = int(matching[0]["generator_frame"])
     parts: list[np.ndarray] = []
     kinds: list[np.ndarray] = []
-    ids: list[np.ndarray] = []
     for kind, suffix in enumerate(("spray", "foam", "bubbles")):
         path = whitewater_root / "whitewater" / f"whitewater_{generator_frame:05d}_{suffix}.vtk"
         if not path.is_file():
@@ -1018,19 +901,14 @@ def _load_splishsplash_diffuse(whitewater_root: Path, step: int) -> DiffuseState
         if points is None or points.GetNumberOfPoints() == 0:
             continue
         positions = np.ascontiguousarray(vtk_to_numpy(points.GetData()).astype(np.float32, copy=False))
-        id_array = output.GetPointData().GetArray("id")
-        if id_array is None:
-            raise RuntimeError(f"SPlisHSPlasH whitewater file has no particle IDs: {path}")
         parts.append(positions)
         kinds.append(np.full(positions.shape[0], kind, dtype=np.uint8))
-        ids.append(np.ascontiguousarray(vtk_to_numpy(id_array).astype(np.uint32, copy=False)))
 
     if not parts:
-        return _empty_diffuse_state()
-    return DiffuseStateLite(
+        return DiffuseState()
+    return DiffuseState(
         positions=np.concatenate(parts, axis=0),
         kinds=np.concatenate(kinds, axis=0),
-        ids=np.concatenate(ids, axis=0),
     )
 
 
@@ -1083,17 +961,12 @@ def run_parent_worker(args: argparse.Namespace) -> None:
         if marker_seen and marker.exists():
             marker.unlink()
 
-    return
-
 
 def run_render(args: argparse.Namespace) -> None:
     run_t0 = time.perf_counter()
     render_options = PlotOptiXRenderOptions(
         width=args.width,
         height=args.height,
-        fps=args.fps,
-        stride=args.stride,
-        max_frames=args.max_frames,
         accum_frames=args.spp,
         use_denoiser=not args.no_denoiser,
     )
@@ -1114,52 +987,43 @@ def run_render(args: argparse.Namespace) -> None:
     frame_dir.mkdir(parents=True, exist_ok=True)
 
     write_step_names = args.step is not None or args.snapshot_files is not None
-    if args.step is not None and args.diffuse_mode == "none":
-        config = FluidConfigLite.from_json(args.input_dir / "config.json")
-        camera = CameraStateLite.from_json(args.camera_json)
-        frames = [_load_frame_by_step_lite(args.input_dir, args.step)]
-        simulator = None
+    config = FluidConfig.from_json(args.input_dir / "config.json")
+    camera = CameraState.from_json(args.camera_json)
+    if args.snapshot_files is not None:
+        paths = args.snapshot_files
+    elif args.step is None:
+        paths = snapshot_paths(args.input_dir)[:: args.stride]
+        if args.max_frames > 0:
+            paths = paths[: args.max_frames]
+    elif args.diffuse_mode == "temporal":
+        # Whitewater is advected from frame to frame, so it needs the history.
+        last = snapshot_path(args.input_dir, args.step)
+        paths = [
+            path
+            for path in snapshot_paths(args.input_dir)
+            if snapshot_step(path) <= snapshot_step(last)
+        ]
     else:
-        from hagelslag.rendering import (
-            CameraState,
-            DiffuseOptions,
-            DiffuseState,
-            SPlisWhitewaterSimulator,
-            FluidConfig,
-            classify_whitewater_fast,
-            load_frame_by_step,
-            load_frames,
-            load_frames_from_paths,
-            load_frames_until_step,
-        )
+        paths = [snapshot_path(args.input_dir, args.step)]
+    # Only the whitewater models here read velocities and densities.
+    load = load_frame if args.diffuse_mode in ("fast", "temporal") else load_frame_positions
+    frames = [load(path) for path in paths]
 
-        config = FluidConfig.from_json(args.input_dir / "config.json")
-        camera = CameraState.from_json(args.camera_json)
+    simulator = None
+    if args.diffuse_mode == "temporal":
         diffuse_options = DiffuseOptions(frame_dt=1.0 / args.fps)
         if args.preview_fast:
             diffuse_options.max_particles = 100_000
         if args.max_diffuse_particles is not None:
-            if args.max_diffuse_particles <= 0:
-                raise ValueError("--max-diffuse-particles must be positive.")
-            diffuse_options.max_particles = int(args.max_diffuse_particles)
-        if args.snapshot_files is not None:
-            frames = load_frames_from_paths(args.snapshot_files)
-        elif args.step is not None:
-            if args.diffuse_mode == "temporal":
-                frames = load_frames_until_step(args.input_dir, args.step)
-            else:
-                frames = [load_frame_by_step(args.input_dir, args.step)]
-        else:
-            frames = load_frames(args.input_dir, args.stride, args.max_frames)
-        simulator = SPlisWhitewaterSimulator(config, diffuse_options) if args.diffuse_mode == "temporal" else None
-        if simulator is not None:
-            whitewater_t0 = time.perf_counter()
-            simulator.prepare(frames)
-            print(
-                f"whitewater_prepare_s={time.perf_counter() - whitewater_t0:.3f} "
-                f"frames={len(frames)}",
-                flush=True,
-            )
+            diffuse_options.max_particles = args.max_diffuse_particles
+        simulator = SPlisWhitewaterSimulator(config, diffuse_options)
+        whitewater_t0 = time.perf_counter()
+        simulator.prepare(frames)
+        print(
+            f"whitewater_prepare_s={time.perf_counter() - whitewater_t0:.3f} "
+            f"frames={len(frames)}",
+            flush=True,
+        )
 
     # Temporal density blending damps surface "boiling": each frame's density
     # field is an exponential moving average with the previous frame's, so the
@@ -1193,26 +1057,23 @@ def run_render(args: argparse.Namespace) -> None:
                 surface_positions, diffuse = frame.positions, simulator.step(frame)
             elif args.diffuse_mode == "splishsplash":
                 surface_positions = frame.positions
-                diffuse = _load_splishsplash_diffuse(args.splishsplash_dir or args.input_dir / "splishsplash_foam", frame.step)
+                diffuse = load_splishsplash_diffuse(args.splishsplash_dir or args.input_dir / "splishsplash_foam", frame.step)
             elif args.diffuse_mode == "fast":
                 surface_positions, diffuse = classify_whitewater_fast(frame, config)
             else:
-                surface_positions, diffuse = frame.positions, _empty_diffuse_state()
+                surface_positions, diffuse = frame.positions, DiffuseState()
             classify_dt = time.perf_counter() - classify_t0
 
             extract_t0 = time.perf_counter()
             mesh = extractor.extract(surface_positions)
             extract_dt = time.perf_counter() - extract_t0
 
-            update_dt = 0.0
             render_dt = 0.0
             should_write = True if args.snapshot_files is not None else (not write_step_names or frame_idx == len(frames) - 1)
             if should_write:
                 output_name = f"frame_{frame.step:05d}.png" if write_step_names else f"frame_{frame_idx:05d}.png"
                 render_t0 = time.perf_counter()
-                # Upload + accumulation + save all happen on the raytracing
-                # thread, so this single call covers what used to be split
-                # between update_s and render_s.
+                # Covers upload, accumulation and saving the image.
                 renderer.render_frame(mesh, diffuse, frame_dir / output_name)
                 render_dt = time.perf_counter() - render_t0
 
@@ -1223,7 +1084,7 @@ def run_render(args: argparse.Namespace) -> None:
                 f"surface={surface_positions.shape[0]} diffuse={diffuse.positions.shape[0]} "
                 f"verts={mesh.vertices.shape[0]} faces={mesh.faces.shape[0]} mode={args.diffuse_mode} "
                 f"classify_s={classify_dt:.3f} extract_s={extract_dt:.3f} "
-                f"update_s={update_dt:.3f} render_s={render_dt:.3f} total_s={frame_dt:.3f}",
+                f"render_s={render_dt:.3f} total_s={frame_dt:.3f}",
                 flush=True,
             )
     finally:
@@ -1234,7 +1095,7 @@ def run_render(args: argparse.Namespace) -> None:
 
     if (not args.no_video) and (not write_step_names):
         encode_t0 = time.perf_counter()
-        encode_mp4(frame_dir, output_dir / f"{args.input_dir.name}_plotoptix_diffuse.mp4", args.fps)
+        encode_image_sequence(frame_dir, output_dir / f"{args.input_dir.name}_plotoptix_diffuse.mp4", args.fps)
         print(f"encode_s={time.perf_counter() - encode_t0:.3f}", flush=True)
 
     success_marker = _success_marker_path()

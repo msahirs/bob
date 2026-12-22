@@ -106,13 +106,4 @@ inline void copyParticleField(const Value *source, Value *destination,
     destination[i] = source[i];
 }
 
-inline void copyVectorField(const Real *source, Real *destination,
-                            std::int64_t count) {
-  if (source == destination)
-    return;
-#pragma omp parallel for schedule(static)
-  for (std::int64_t i = 0; i < 3 * count; ++i)
-    destination[i] = source[i];
-}
-
 } // namespace hagelslag

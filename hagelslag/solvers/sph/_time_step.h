@@ -2,10 +2,8 @@
 
 #include <memory>
 
-#include "hagelslag/solvers/sph/_types.h"
-
 #include "hagelslag/solvers/sph/_fluid_model.h"
-#include "hagelslag/solvers/sph/_parallel.h"
+#include "hagelslag/solvers/sph/_types.h"
 
 namespace hagelslag {
 
@@ -32,12 +30,7 @@ protected:
 
 // Solver-independent stages corresponding to SPlisHSPlasH TimeStep and
 // Simulation. Pressure-method data is deliberately absent from this API.
-void computeDensitiesAndNeighborhoodData(const FluidModelView &fluid,
-                                         Real *densities, Real *neighbor_counts,
-                                         Real *fluid_volume_gradient,
-                                         Real *fluid_volume_gradient_scale,
-                                         Real *boundary_volume_gradient);
-
+// Density, neighbour count and the cached kernel gradients of every particle.
 void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *densities,
                                                Real *neighbor_counts,
@@ -45,19 +38,14 @@ void computeDensitiesAndNeighborhoodDataReplay(const FluidModelView &fluid,
                                                Real *fluid_volume_gradient_scale,
                                                Real *boundary_volume_gradient);
 
-// As computeDensitiesAndNeighborhoodData, but also assembles the DFSPH factor
-// for each particle inside the same traversal, reusing the neighbour row and
+// The forward pass: the same quantities plus the DFSPH factor, assembled for
+// each particle inside the same traversal so it reuses the neighbour row and
 // the boundary gradients the density pass has just touched rather than
 // streaming them a second time.
 //
-// This is an optimisation, not a new coupling: computeDFSPHFactor below is
-// unchanged and still callable on its own, and the density pass without a
-// factor is still the default. Legal because the factor reads only particle
-// i's own boundary gradient slots, which the density pass writes earlier in
-// the same iteration, and reads no neighbour-indexed value that the density
-// pass writes. It is therefore *not* legal when the RKPM gradient correction
-// is on, because that inserts a stage which reads fluid.densities[j] for
-// neighbours j -- the caller checks this.
+// Legal because the factor reads only particle i's own boundary gradient
+// slots, which the density pass writes earlier in the same iteration, and
+// reads no neighbour-indexed value that the density pass writes.
 void computeDensitiesAndDFSPHFactor(const FluidModelView &fluid,
                                     Real *densities, Real *neighbor_counts,
                                     Real *fluid_volume_gradient,

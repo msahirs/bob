@@ -17,12 +17,6 @@ namespace hagelslag {
 
 class Simulation final {
 public:
-  Simulation(const Real *positions, const Real *velocities, const Real *volumes,
-             std::int64_t particle_count,
-             std::unique_ptr<BoundaryModel> boundary_model,
-             const SimulationParameters &parameters,
-             Real initial_time_step_size, bool simulation_2d);
-
   Simulation(std::vector<Real> positions, std::vector<Real> velocities,
              std::vector<Real> volumes,
              std::unique_ptr<BoundaryModel> boundary_model,
@@ -52,9 +46,6 @@ public:
 
   BoundaryModel &boundaryModel() { return *boundary_model_; }
   const BoundaryModel &boundaryModel() const { return *boundary_model_; }
-  std::int64_t boundaryBodyCount() const {
-    return boundary_model_->bodyCount();
-  }
   ViscosityState &viscosityState() { return viscosity_state_; }
   const ViscosityState &viscosityState() const { return viscosity_state_; }
   VorticityState &vorticityState() { return vorticity_state_; }
@@ -64,8 +55,8 @@ public:
   // fluid_volume_gradient_scale.
   std::vector<Real> &kernelGradientScales() { return kernel_gradient_scales_; }
 
-  // Backing storage for the opt-in RKPM gradient-correction matrices (one 3x3
-  // per particle). Resized by the caller when
+  // Backing storage for the opt-in RKPM gradient-correction matrices
+  // (kCorrectionMatrixStride Reals per particle). Resized by the caller when
   // parameters().gradient_correction_enabled is set; empty otherwise, so the
   // allocation and the per-step computation both disappear when the feature
   // is off.

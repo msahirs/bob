@@ -7,7 +7,7 @@ readonly ENZYME_REVISION="5525ebadc8fd0ca92b3ccfbe51317b0da950bc12"
 readonly TOOLCHAIN_ROOT="${REPOSITORY_ROOT}/.toolchains"
 readonly LLVM_PREFIX="${TOOLCHAIN_ROOT}/llvm-${LLVM_VERSION}"
 readonly ENZYME_SOURCE="${TOOLCHAIN_ROOT}/enzyme-source-${ENZYME_REVISION}"
-readonly ENZYME_BUILD="${TOOLCHAIN_ROOT}/enzyme-${ENZYME_REVISION:0:12}-llvm21-bootstrap-build"
+readonly ENZYME_BUILD="${TOOLCHAIN_ROOT}/enzyme-${ENZYME_REVISION:0:12}-llvm21-build"
 readonly ENZYME_PLUGIN="${ENZYME_BUILD}/Enzyme/ClangEnzyme-21.so"
 
 mkdir -p "${TOOLCHAIN_ROOT}"
@@ -41,7 +41,7 @@ git -C "${ENZYME_SOURCE}" checkout --detach "${ENZYME_REVISION}"
   -DClang_DIR="${LLVM_PREFIX}/lib/cmake/clang" \
   -DENZYME_ENABLE_BENCHMARKS=OFF
 "${LLVM_PREFIX}/bin/cmake" --build "${ENZYME_BUILD}" \
-  --target LLVMEnzyme-21 ClangEnzyme-21 --parallel 8
+  --target LLVMEnzyme-21 ClangEnzyme-21 --parallel "$(nproc)"
 
 LD_LIBRARY_PATH="${LLVM_PREFIX}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
   "${LLVM_PREFIX}/bin/clang++" -O2 -fplugin="${ENZYME_PLUGIN}" \

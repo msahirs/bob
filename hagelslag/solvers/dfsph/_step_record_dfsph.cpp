@@ -1,16 +1,13 @@
 #include "hagelslag/solvers/dfsph/_step_record_dfsph.h"
 
-#include "hagelslag/boundaries/_boundary_no_slip.h"
-
 #include <algorithm>
 #include <cstring>
 #include <memory>
 #include <vector>
 
-#include <omp.h>
-
 #include "hagelslag/boundaries/_bender_boundary.h"
 #include "hagelslag/boundaries/_boundary_model.h"
+#include "hagelslag/boundaries/_boundary_no_slip.h"
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
 #include "hagelslag/forces/vorticity/_vorticity_state.h"
 #include "hagelslag/solvers/sph/_time_step.h"
@@ -512,8 +509,8 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       context->boundary_neighbor_offsets,
       context->boundary_neighbor_indices,
       state->boundary_volume_gradients,
-      // The replay reconstructs the RKPM boundary gradients itself where it
-      // needs them, so it carries no cache of its own here.
+      // The replay does not carry the RKPM gradient correction: a recorded
+      // step is differentiated with the plain kernel gradients.
       nullptr, particle_count};
   fluid.body_force = state->body_forces;
   fluid.body_torque = state->body_torques;

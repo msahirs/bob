@@ -1,6 +1,5 @@
 #include "hagelslag/forces/viscosity/_viscosity_state.h"
 
-#include <utility>
 #include <variant>
 
 #include "hagelslag/forces/viscosity/_viscosity_bender2017.h"

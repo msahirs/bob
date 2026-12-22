@@ -2,11 +2,9 @@
 
 #include <cmath>
 
-#include <omp.h>
-
+#include "hagelslag/forces/viscosity/_wall_velocity.h"
 #include "hagelslag/solvers/sph/_kernels.h"
 #include "hagelslag/solvers/sph/_neighbor_iteration.h"
-#include "hagelslag/solvers/sph/_parallel.h"
 #include "hagelslag/solvers/sph/_particle_loop.h"
 
 namespace hagelslag {
@@ -68,45 +66,6 @@ inline void orthogonalVectors(const Real *n, Real *x, Real *y) {
   y[2] *= yi;
 }
 
-// Shepard interpolation of the fluid velocity at a point, over the fluid
-// neighbours of `particle` and the particle itself. Mirroring this about the
-// wall (Adami, Hu & Adams 2012) is what makes no-slip a boundary condition
-// rather than a friction force with a tunable strength.
-inline void shepardFluidVelocity(const FluidModelView &fluid,
-                                 std::int64_t particle, const Real *point,
-                                 Real *result) {
-  Real weight_sum = Real{0};
-  Real weighted[3] = {Real{0}, Real{0}, Real{0}};
-  const auto accumulate = [&](std::int64_t j) {
-    const Real dx[3] = {point[0] - fluid.positions[3 * j + 0],
-                        point[1] - fluid.positions[3 * j + 1],
-                        point[2] - fluid.positions[3 * j + 2]};
-    const Real distance =
-        std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
-    const Real weight = SimulationKernel::W(distance, fluid.support_radius,
-                                            fluid.sim2d, fluid.kernel_method);
-    if (weight <= Real{0})
-      return;
-    weight_sum += weight;
-    for (int c = 0; c < 3; ++c)
-      weighted[c] += weight * fluid.velocities[3 * j + c];
-  };
-  accumulate(particle);
-  const std::int64_t begin = fluid.neighborhood.fluid_neighbor_offsets[particle];
-  const std::int64_t end = fluid.neighborhood.fluid_neighbor_offsets[particle + 1];
-  for (std::int64_t edge = begin; edge < end; ++edge)
-    accumulate(static_cast<std::int64_t>(
-        fluid.neighborhood.fluid_neighbor_indices[edge]));
-  if (!(weight_sum > Real{0})) {
-    for (int c = 0; c < 3; ++c)
-      result[c] = fluid.velocities[3 * particle + c];
-    return;
-  }
-  const Real inverse = Real{1} / weight_sum;
-  for (int c = 0; c < 3; ++c)
-    result[c] = weighted[c] * inverse;
-}
-
 // Standard viscosity from Ihmsen et al. [IOS+14], using the same stabilized
 // kernel-Laplacian approximation as SPlisHSPlasH Viscosity_Standard.
 template <typename ParticleLoop>
@@ -149,15 +108,11 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
       ay += coeff * vg[1];
       az += coeff * vg[2];
     }
-    // Wall coupling. When the boundary model supplies mirrored wall
-    // velocities the wall is the Adami, Hu & Adams (2012) no-slip wall: its
-    // samples couple with the *fluid* viscosity, exactly as fluid neighbours
-    // do, and the mirror v_b = 2 v_wall - vtilde_b supplies the wall shear.
-    // That is parameter-free and is what actually holds no-slip.
-    //
-    // A volume map has no samples to mirror, so it keeps SPlisHSPlasH's
-    // behaviour: coupling only through the explicit boundary-viscosity
-    // coefficient, which is zero (free-slip) unless the scene sets it.
+    // Wall coupling. A boundary that holds no-slip is the Adami, Hu & Adams
+    // (2012) wall: it couples with the *fluid* viscosity, exactly as fluid
+    // neighbours do, and the mirror v_b = 2 v_wall - vtilde_b supplies the wall
+    // shear. That is parameter-free. Both boundary models set the flag, so
+    // boundary_viscosity only acts on a view without no-slip data.
     const bool no_slip_wall = fluid.boundary_no_slip;
     const Real wall_viscosity =
         no_slip_wall ? parameters.viscosity : parameters.boundary_viscosity;

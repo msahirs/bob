@@ -9,14 +9,8 @@
 // differentiable replay, where Enzyme needs a single-threaded trace with a
 // deterministic summation order.
 //
-// That pattern is the reason a new model can be added without touching the
-// time step, so it stays. What had accumulated was five private copies of it:
-// `ParallelLoop`/`DifferentiableLoop` in three viscosity models and
-// `ParallelParticleLoop`/`DifferentiableParticleLoop` in two more places, with
-// two naming conventions, three different chunk sizes and two different
-// callback arities. They are collected here so a stage picks a policy instead
-// of declaring one, and so the fusion machinery below has a single place to
-// hook into.
+// A stage picks a policy instead of declaring one, so a new model can be added
+// without touching the time step.
 //
 // The three call shapes are kept distinct because they mean different things:
 //
@@ -32,8 +26,7 @@
 //                             wrong model for them.
 //
 // Every callback is invoked as fn(particle, thread). Call sites that do not
-// need the thread index take it and ignore it; this keeps one arity across all
-// policies rather than the two that had grown up.
+// need the thread index take it and ignore it.
 
 #include <cmath>
 #include <cstdint>
@@ -45,9 +38,9 @@
 
 namespace hagelslag {
 
-// Default chunk for `particles`. 256 was the value the Weiler model had
-// settled on; the others used the compiler default. Making it explicit and
-// shared costs nothing and removes an unexplained difference between models.
+// Chunk of `particles`. Blocks this size, dealt round-robin, spread the
+// expensive wall particles over all threads (see _viscosity_weiler2018.cpp for
+// the measurement) and are still long enough to gather contiguously.
 inline constexpr std::int64_t kParticleChunk = 256;
 
 // Forward, multi-threaded execution.

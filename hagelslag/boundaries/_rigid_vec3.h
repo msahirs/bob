@@ -1,10 +1,7 @@
 #pragma once
 
-// Shared 3-vector and rigid-frame primitives for the native rigid-contact
-// translation units.  These were previously redefined identically in the
-// generator, geometry, and solver sources; consolidating them here keeps the
-// row-major rotation convention (world = R * local + position, with R stored
-// row-major) defined in exactly one place.
+// 3-vector and rigid-frame primitives. Rotations are local-to-world and stored
+// row-major: world = R * local + position.
 
 #include "hagelslag/solvers/sph/_types.h"
 
@@ -20,7 +17,17 @@ inline void Cross3(const Real *a, const Real *b, Real *out) {
   out[2] = a[0] * b[1] - a[1] * b[0];
 }
 
-// world = R * local + position, with the 3x3 rotation stored row-major.
+// world = R * local, for directions.
+inline void RotateToWorld(const Real *local, const Real *rotation,
+                          Real *world) {
+  for (int row = 0; row < 3; ++row) {
+    world[row] = rotation[3 * row] * local[0] +
+                 rotation[3 * row + 1] * local[1] +
+                 rotation[3 * row + 2] * local[2];
+  }
+}
+
+// world = R * local + position.
 inline void LocalToWorld(const Real *local, const Real *position,
                          const Real *rotation, Real *world) {
   for (int row = 0; row < 3; ++row) {

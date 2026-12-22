@@ -127,13 +127,9 @@ void sampleSPlisHSPlasHPattern(const FluidBlock &fluid_block,
   const Real diameter = fluid_block.particle_diameter;
   const Real epsilon = Real{1.0e-9};
   Real x_shift = diameter;
-  Real y_shift = diameter;
-  if (fluid_block.sampling_mode == VolumeSamplingMode::Staggered) {
-    y_shift = std::sqrt(Real{3}) * radius + epsilon;
-  } else {
+  const Real y_shift = std::sqrt(Real{3}) * radius + epsilon;
+  if (fluid_block.sampling_mode != VolumeSamplingMode::Staggered)
     x_shift = std::sqrt(Real{6}) * diameter / Real{3} + epsilon;
-    y_shift = std::sqrt(Real{3}) * radius + epsilon;
-  }
 
   Real extent[3] = {bounds.maximum[0] - bounds.minimum[0],
                     bounds.maximum[1] - bounds.minimum[1],
@@ -185,42 +181,6 @@ void sampleSPlisHSPlasHPattern(const FluidBlock &fluid_block,
   }
 }
 
-void initializeVelocities(const FluidBlock &fluid_block,
-                          FluidInitialState &state) {
-  const std::int64_t particle_count = state.particleCount();
-  state.velocities.resize(static_cast<std::size_t>(3 * particle_count));
-  Real center_of_mass[3] = {Real{0}, Real{0}, Real{0}};
-  for (std::int64_t particle = 0; particle < particle_count; ++particle) {
-    for (int component = 0; component < 3; ++component) {
-      center_of_mass[component] += state.positions[3 * particle + component];
-    }
-  }
-  if (particle_count > 0) {
-    for (Real &component : center_of_mass) {
-      component /= static_cast<Real>(particle_count);
-    }
-  }
-#pragma omp parallel for schedule(static)
-  for (std::int64_t particle = 0; particle < particle_count; ++particle) {
-    const Real offset[3] = {
-        state.positions[3 * particle] - center_of_mass[0],
-        state.positions[3 * particle + 1] - center_of_mass[1],
-        state.positions[3 * particle + 2] - center_of_mass[2]};
-    const std::array<Real, 3> &angular = fluid_block.initial_angular_velocity;
-    state.velocities[3 * particle] = fluid_block.initial_velocity[0] +
-                                     angular[1] * offset[2] -
-                                     angular[2] * offset[1];
-    state.velocities[3 * particle + 1] = fluid_block.initial_velocity[1] +
-                                         angular[2] * offset[0] -
-                                         angular[0] * offset[2];
-    state.velocities[3 * particle + 2] = fluid_block.simulation_2d
-                                             ? Real{0}
-                                             : fluid_block.initial_velocity[2] +
-                                                   angular[0] * offset[1] -
-                                                   angular[1] * offset[0];
-  }
-}
-
 } // namespace
 
 FluidInitialState VolumeSampling::sample(const FluidBlock &fluid_block) {
@@ -241,7 +201,7 @@ FluidInitialState VolumeSampling::sample(const FluidBlock &fluid_block) {
                 fluid_block.particle_diameter;
   result.volumes.assign(static_cast<std::size_t>(particle_count),
                         particle_volume);
-  initializeVelocities(fluid_block, result);
+  result.velocities.assign(result.positions.size(), Real{0});
   return result;
 }
 

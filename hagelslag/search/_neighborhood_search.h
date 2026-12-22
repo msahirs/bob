@@ -14,7 +14,6 @@ namespace hagelslag {
 
 struct NeighborhoodSearchStatistics {
   double elapsed_seconds = 0.0;
-  std::int64_t active_particle_count = 0;
   std::int64_t boundary_particle_count = 0;
   int thread_count = 1;
 };
@@ -37,7 +36,7 @@ public:
                 std::int64_t boundary_particle_count,
                 bool search_boundary_particles);
 
-  MutableNeighborhoodData
+  // Builds the contiguous neighbour lists of the last search.
   // `boundary_slot_count` sizes the per-contact boundary gradient buffer.
   // Particle-sample boundaries have one slot per neighbour-list edge, which
   // this class knows; a volume map has one per (body, particle), which it does
@@ -45,6 +44,7 @@ public:
   // `gradient_correction` additionally sizes the buffer holding the RKPM
   // boundary contact gradients of Eq. (31), which only the boundary pressure
   // force reads.
+  MutableNeighborhoodData
   prepareNeighborhoodData(std::int64_t active_particle_count,
                           std::vector<Real> &kernel_gradients,
                           std::vector<Real> &kernel_gradient_scales,
@@ -70,13 +70,6 @@ public:
             Real support_radius, Real *positions,
             std::span<Real *const> scalar_fields,
             std::span<Real *const> vector_fields);
-
-  // Selects the TreeNSearch backend instead of CompactNSearch. Read once at
-  // construction from HAGELSLAG_SEARCH_BACKEND ("tree" or "compact"); tree is
-  // the default because it is both faster and better balanced on the octree
-  // leaves, and "compact" remains available to A/B a suspected search-side
-  // difference against the original backend.
-  static bool treeBackendEnabled();
 
 private:
   class Implementation;

@@ -1,26 +1,12 @@
 #include "hagelslag/search/_tree_search.h"
 
-#include <algorithm>
+#include <span>
 #include <vector>
 
-#include <omp.h>
-
 #include "TreeNSearch.h"
-#include "hagelslag/solvers/sph/_parallel.h"
+#include "hagelslag/search/_neighborhood_storage.h"
 
 namespace hagelslag {
-namespace {
-
-// Same rationale as the CompactNSearch backend: every buffer below is fully
-// overwritten before it is read, so letting std::vector value-initialise the
-// span it grows into is pure serial waste inside an otherwise parallel phase.
-template <typename T>
-inline void growOnly(std::vector<T> &buffer, std::size_t size) {
-  if (buffer.size() < size)
-    buffer.resize(size);
-}
-
-} // namespace
 
 class TreeNeighborhoodSearch::Implementation {
 public:
@@ -32,20 +18,8 @@ public:
   bool initialized = false;
   int fluid_set = -1;
   int boundary_set = -1;
-  std::int64_t active_particle_count = 0;
-  std::int64_t boundary_particle_count = 0;
-
-  Real *fluid_volume_gradient = nullptr;
-  Real *fluid_volume_gradient_scale = nullptr;
-  std::vector<Real> boundary_volume_gradient;
-  std::vector<Real> boundary_volume_gradient_corrected;
-  std::vector<std::int64_t> fluid_neighbor_offsets;
-  std::vector<unsigned int> fluid_neighbor_indices;
-  std::vector<std::int64_t> boundary_neighbor_offsets;
-  std::vector<unsigned int> boundary_neighbor_indices;
-  std::vector<std::int64_t> scan_block_offsets;
   std::vector<Real> sort_scratch;
-  bool neighborhood_ready = false;
+  NeighborhoodStorage storage;
   bool searched_boundary = false;
   std::int64_t last_sort_step = -1;
 
@@ -63,39 +37,10 @@ public:
                             static_cast<int>(particle_count));
   }
 
-  // Copies one TreeNSearch set-pair into CSR. The counts pass and the copy
-  // pass are separated by the scan, exactly as the CompactNSearch backend
-  // does, so both passes stay a flat parallel for over particles.
-  void buildCsr(int set_j, std::int64_t particle_count,
-                std::vector<std::int64_t> &offsets,
-                std::vector<unsigned int> &indices) {
-    growOnly(offsets, static_cast<std::size_t>(particle_count + 1));
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
-      offsets[static_cast<std::size_t>(particle)] =
-          search.get_neighborlist(fluid_set, set_j,
-                                  static_cast<int>(particle))
-              .size();
-    }
-    const int scan_block_count = static_cast<int>(std::min<std::int64_t>(
-        std::max(1, omp_get_max_threads()),
-        std::max<std::int64_t>(particle_count, 1)));
-    growOnly(scan_block_offsets, static_cast<std::size_t>(scan_block_count));
-    parallelExclusiveScan(offsets.data(), particle_count, offsets.data(),
-                          scan_block_offsets.data());
-    growOnly(indices, static_cast<std::size_t>(
-                          offsets[static_cast<std::size_t>(particle_count)]));
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
-      const tns::NeighborList list = search.get_neighborlist(
-          fluid_set, set_j, static_cast<int>(particle));
-      unsigned int *destination =
-          indices.data() + offsets[static_cast<std::size_t>(particle)];
-      const int *source = list.get_ptr();
-      const int count = list.size();
-      for (int entry = 0; entry < count; ++entry)
-        destination[entry] = static_cast<unsigned int>(source[entry]);
-    }
+  std::span<const int> neighbors(int set_j, std::int64_t particle) {
+    const tns::NeighborList list =
+        search.get_neighborlist(fluid_set, set_j, static_cast<int>(particle));
+    return {list.get_ptr(), static_cast<std::size_t>(list.size())};
   }
 };
 
@@ -142,9 +87,7 @@ void TreeNeighborhoodSearch::findNeighbors(
   state.searched_boundary = state.boundary_set >= 0 && searched_boundary_count > 0;
 
   state.search.run();
-  state.active_particle_count = active_particle_count;
-  state.boundary_particle_count = searched_boundary_count;
-  state.neighborhood_ready = false;
+  state.storage.invalidate();
 }
 
 MutableNeighborhoodData TreeNeighborhoodSearch::prepareNeighborhoodData(
@@ -152,83 +95,17 @@ MutableNeighborhoodData TreeNeighborhoodSearch::prepareNeighborhoodData(
     std::vector<Real> &kernel_gradient_scales, std::int64_t boundary_slot_count,
     bool gradient_correction) {
   Implementation &state = *implementation_;
-
-  state.buildCsr(state.fluid_set, active_particle_count,
-                 state.fluid_neighbor_offsets, state.fluid_neighbor_indices);
-  const std::int64_t fluid_neighbor_count =
-      state.fluid_neighbor_offsets[static_cast<std::size_t>(
-          active_particle_count)];
-
-  growOnly(kernel_gradients, static_cast<std::size_t>(3 * fluid_neighbor_count));
-  state.fluid_volume_gradient = kernel_gradients.data();
-  if (!gradient_correction) {
-    growOnly(kernel_gradient_scales,
-             static_cast<std::size_t>(fluid_neighbor_count));
-    state.fluid_volume_gradient_scale = kernel_gradient_scales.data();
-  } else {
-    state.fluid_volume_gradient_scale = nullptr;
-  }
-
-  if (state.searched_boundary) {
-    state.buildCsr(state.boundary_set, active_particle_count,
-                   state.boundary_neighbor_offsets,
-                   state.boundary_neighbor_indices);
-  } else {
-    growOnly(state.boundary_neighbor_offsets,
-             static_cast<std::size_t>(active_particle_count + 1));
-    std::fill_n(state.boundary_neighbor_offsets.begin(),
-                active_particle_count + 1, std::int64_t{0});
-  }
-
-  const std::int64_t boundary_slots =
-      boundary_slot_count > 0
-          ? boundary_slot_count
-          : state.boundary_neighbor_offsets[static_cast<std::size_t>(
-                active_particle_count)];
-  growOnly(state.boundary_volume_gradient,
-           static_cast<std::size_t>(3 * boundary_slots));
-#pragma omp parallel for schedule(static)
-  for (std::int64_t entry = 0; entry < 3 * boundary_slots; ++entry)
-    state.boundary_volume_gradient[static_cast<std::size_t>(entry)] = Real{0};
-
-  if (gradient_correction) {
-    growOnly(state.boundary_volume_gradient_corrected,
-             static_cast<std::size_t>(3 * boundary_slots));
-#pragma omp parallel for schedule(static)
-    for (std::int64_t entry = 0; entry < 3 * boundary_slots; ++entry)
-      state.boundary_volume_gradient_corrected[static_cast<std::size_t>(
-          entry)] = Real{0};
-  } else {
-    state.boundary_volume_gradient_corrected.clear();
-    state.boundary_volume_gradient_corrected.shrink_to_fit();
-  }
-
-  state.neighborhood_ready = true;
-  return {state.fluid_volume_gradient,
-          state.fluid_volume_gradient_scale,
-          state.boundary_volume_gradient.data(),
-          state.boundary_volume_gradient_corrected.empty()
-              ? nullptr
-              : state.boundary_volume_gradient_corrected.data()};
+  return state.storage.prepare(
+      active_particle_count,
+      [&](std::int64_t i) { return state.neighbors(state.fluid_set, i); },
+      state.searched_boundary,
+      [&](std::int64_t i) { return state.neighbors(state.boundary_set, i); },
+      kernel_gradients, kernel_gradient_scales, boundary_slot_count,
+      gradient_correction);
 }
 
 NeighborhoodData TreeNeighborhoodSearch::neighborhoodData() const {
-  const Implementation &state = *implementation_;
-  if (!state.neighborhood_ready)
-    return {};
-  return {state.fluid_neighbor_offsets.data(),
-          state.fluid_neighbor_indices.data(),
-          state.fluid_volume_gradient,
-          state.fluid_volume_gradient_scale,
-          state.boundary_neighbor_offsets.data(),
-          state.boundary_neighbor_indices.data(),
-          state.boundary_volume_gradient.empty()
-              ? nullptr
-              : state.boundary_volume_gradient.data(),
-          state.boundary_volume_gradient_corrected.empty()
-              ? nullptr
-              : state.boundary_volume_gradient_corrected.data(),
-          state.active_particle_count};
+  return implementation_->storage.data();
 }
 
 bool TreeNeighborhoodSearch::sort(std::int64_t active_particle_count,
@@ -239,14 +116,9 @@ bool TreeNeighborhoodSearch::sort(std::int64_t active_particle_count,
                                   std::span<Real *const> scalar_fields,
                                   std::span<Real *const> vector_fields) {
   Implementation &state = *implementation_;
-  const bool moved_far = support_radius > Real{0} &&
-                         motion_since_sort >= Real{0.5} * support_radius;
-  const bool interval_due =
-      sort_interval > 0 && (step_index % sort_interval) == 0;
-  if ((!moved_far && !interval_due) || step_index == state.last_sort_step ||
-      active_particle_count <= 1) {
+  if (!sortIsDue(active_particle_count, step_index, state.last_sort_step,
+                 sort_interval, motion_since_sort, support_radius))
     return false;
-  }
   state.ensureFluidSet(positions, active_particle_count);
   state.search.set_active_search(state.fluid_set, state.fluid_set, true);
   state.search.prepare_zsort();
@@ -283,7 +155,7 @@ bool TreeNeighborhoodSearch::sort(std::int64_t active_particle_count,
   for (Real *field : vector_fields)
     permute(field, 3);
 
-  state.neighborhood_ready = false;
+  state.storage.invalidate();
   state.last_sort_step = step_index;
   return true;
 }

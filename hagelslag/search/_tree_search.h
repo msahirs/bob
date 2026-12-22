@@ -41,8 +41,7 @@ public:
                      std::int64_t boundary_particle_count,
                      bool search_boundary_particles);
 
-  // Builds the contiguous CSR the solver reads. Mirrors
-  // NeighborhoodSearch::prepareNeighborhoodData.
+  // See NeighborhoodSearch::prepareNeighborhoodData.
   MutableNeighborhoodData
   prepareNeighborhoodData(std::int64_t active_particle_count,
                           std::vector<Real> &kernel_gradients,

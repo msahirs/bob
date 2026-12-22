@@ -149,10 +149,9 @@ int solveRigidContactsBatched(
     const Real *contact_angular_a, const Real *contact_angular_b,
     const int32_t *contact_body_a, const int32_t *contact_body_b,
     int64_t contact_count, int64_t body_count, const Real *dyn_position,
-    const Real *dyn_rotation, const Real *dyn_inv_mass, const Real *dyn_wI,
+    const Real *dyn_inv_mass, const Real *dyn_wI,
     Real *dyn_velocity, Real *dyn_angular_velocity, Real dt, Real tolerance,
     int max_iterations, Real *diagnostics) {
-  (void)dyn_rotation;
   const int threads = std::max(1, omp_get_max_threads());
   std::vector<std::vector<Contact>> local(static_cast<size_t>(threads));
 #pragma omp parallel
@@ -411,7 +410,6 @@ int solveRigidContactsBatched(
           // The active equalities imply this violated inequality, yielding a
           // Farkas certificate that the discrete non-intersection constraints
           // are mutually infeasible.  Record it in the residual diagnostics.
-          reached_constraint = true;
           iterations = max_iterations;
           break;
         }

@@ -9,22 +9,11 @@ from scipy.spatial import cKDTree
 from .dataset import FluidConfig, FluidFrame
 
 
-def clamp01_from_range(values: np.ndarray, low: float, high: float) -> np.ndarray:
-    if high <= low:
-        return (values >= high).astype(np.float32)
-    clipped = np.clip(values, low, high)
-    return ((clipped - low) / (high - low)).astype(np.float32)
-
-
 def safe_normalize(vectors: np.ndarray, eps: float = 1.0e-8) -> np.ndarray:
     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
     result = np.zeros_like(vectors, dtype=np.float32)
     np.divide(vectors, np.maximum(norms, eps), out=result, where=norms > eps)
     return result
-
-
-def linear_weight(distances: np.ndarray, radius: float) -> np.ndarray:
-    return np.clip(1.0 - distances / max(radius, 1.0e-8), 0.0, 1.0)
 
 
 def cubic_kernel(distances: np.ndarray, radius: float) -> np.ndarray:
@@ -41,14 +30,6 @@ def cubic_kernel(distances: np.ndarray, radius: float) -> np.ndarray:
 class DiffuseOptions:
     seed: int = 7
     frame_dt: float = 0.02
-    tau_wc_min: float = 2.0
-    tau_wc_max: float = 8.0
-    tau_ta_min: float = 0.03
-    tau_ta_max: float = 0.30
-    tau_k_min: float = 0.003
-    tau_k_max: float = 0.040
-    k_wc: float = 140.0
-    k_ta: float = 90.0
     spawn_radius_scale: float = 0.10
     spray_neighbors_max: int = 6
     bubble_neighbors_min: int = 20
@@ -59,9 +40,7 @@ class DiffuseOptions:
     max_age: float = 2.5
     max_spawn_per_particle: int = 18
     max_particles: int = 900_000
-    min_speed: float = 0.08
     jitter_velocity_scale: float = 1.15
-    support_scale: float = 1.0
     velocity_radius_scale: float = 1.25
     whitewater_neighbors: int = 32
     whitewater_chunk_size: int = 32768
@@ -76,221 +55,6 @@ class DiffuseState:
     kinds: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.uint8))
     lifetime: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
     age: np.ndarray = field(default_factory=lambda: np.empty((0,), dtype=np.float32))
-
-
-class DiffuseSimulator:
-    def __init__(self, config: FluidConfig, options: DiffuseOptions) -> None:
-        self.config = config
-        self.options = options
-        self.rng = np.random.default_rng(options.seed)
-        self.state = DiffuseState()
-
-    def step(self, frame: FluidFrame) -> DiffuseState:
-        self._advect_existing(frame)
-        self._spawn(frame)
-        self._classify(frame)
-        self._prune()
-        return self.state
-
-    def _advect_existing(self, frame: FluidFrame) -> None:
-        if self.state.positions.shape[0] == 0:
-            return
-        dt = self.options.frame_dt
-        fluid_vel = interpolate_fluid_velocity(
-            frame.positions,
-            frame.velocities,
-            self.state.positions,
-            self.config.support_radius * self.options.velocity_radius_scale,
-        )
-        gravity = self.config.gravity.astype(np.float32)
-        spray_mask = self.state.kinds == 0
-        foam_mask = self.state.kinds == 1
-        bubble_mask = self.state.kinds == 2
-        if np.any(spray_mask):
-            self.state.velocities[spray_mask] += gravity * dt
-            self.state.positions[spray_mask] += self.state.velocities[spray_mask] * dt
-        if np.any(foam_mask):
-            self.state.positions[foam_mask] += fluid_vel[foam_mask] * dt
-            self.state.lifetime[foam_mask] -= dt
-        if np.any(bubble_mask):
-            drag_term = (fluid_vel[bubble_mask] - self.state.velocities[bubble_mask]) * self.options.drag
-            self.state.velocities[bubble_mask] += (-self.options.buoyancy * gravity + drag_term) * dt
-            self.state.positions[bubble_mask] += self.state.velocities[bubble_mask] * dt
-        self.state.age += dt
-
-    def _spawn(self, frame: FluidFrame) -> None:
-        positions = frame.positions.astype(np.float32, copy=False)
-        velocities = frame.velocities.astype(np.float32, copy=False)
-        speed = np.linalg.norm(velocities, axis=1)
-        active = speed > self.options.min_speed
-        if not np.any(active):
-            return
-        h = self.config.support_radius * self.options.support_scale
-        tree = cKDTree(positions)
-        neighborhoods = tree.query_ball_point(positions, r=h, workers=-1, return_sorted=False)
-        normals = estimate_surface_normals(positions, neighborhoods, h)
-        trapped_air = compute_trapped_air_potential(positions, velocities, neighborhoods, h)
-        wave_crest = compute_wave_crest_potential(positions, velocities, neighborhoods, normals, h)
-        kinetic = clamp01_from_range(0.5 * speed * speed, self.options.tau_k_min, self.options.tau_k_max)
-        ita = clamp01_from_range(trapped_air, self.options.tau_ta_min, self.options.tau_ta_max)
-        iwc = clamp01_from_range(wave_crest, self.options.tau_wc_min, self.options.tau_wc_max)
-        spawn_rate = kinetic * (self.options.k_ta * ita + self.options.k_wc * iwc)
-        expected = spawn_rate * self.options.frame_dt
-        if not np.any(expected > 0.0):
-            return
-        integer = np.floor(expected).astype(np.int32)
-        fractional = expected - integer
-        counts = integer + (self.rng.random(expected.shape[0]) < fractional)
-        counts = np.minimum(counts, self.options.max_spawn_per_particle)
-        counts[~active] = 0
-        if int(counts.sum()) == 0:
-            return
-        spawn_idx = np.repeat(np.nonzero(counts > 0)[0], counts[counts > 0])
-        sampled_positions, sampled_velocities = sample_diffuse_particles(
-            self.rng,
-            positions[spawn_idx],
-            velocities[spawn_idx],
-            normals[spawn_idx],
-            self.config.particle_radius * self.options.spawn_radius_scale,
-            self.options.frame_dt,
-            self.options.jitter_velocity_scale,
-        )
-        source_strength = np.maximum(ita[spawn_idx], iwc[spawn_idx])
-        sampled_lifetime = (
-            self.options.foam_lifetime_min
-            + (self.options.foam_lifetime_max - self.options.foam_lifetime_min) * source_strength
-        ).astype(np.float32)
-        sampled_age = np.zeros(sampled_positions.shape[0], dtype=np.float32)
-        sampled_kind = np.ones(sampled_positions.shape[0], dtype=np.uint8)
-        self.state.positions = np.concatenate((self.state.positions, sampled_positions.astype(np.float32)), axis=0)
-        self.state.velocities = np.concatenate((self.state.velocities, sampled_velocities.astype(np.float32)), axis=0)
-        self.state.kinds = np.concatenate((self.state.kinds, sampled_kind), axis=0)
-        self.state.lifetime = np.concatenate((self.state.lifetime, sampled_lifetime), axis=0)
-        self.state.age = np.concatenate((self.state.age, sampled_age), axis=0)
-        if self.state.positions.shape[0] > self.options.max_particles:
-            keep = np.argsort(self.state.age)[: self.options.max_particles]
-            self._take(keep)
-
-    def _classify(self, frame: FluidFrame) -> None:
-        if self.state.positions.shape[0] == 0:
-            return
-        tree = cKDTree(frame.positions)
-        support = tree.query_ball_point(
-            self.state.positions,
-            r=self.config.support_radius * self.options.support_scale,
-            workers=-1,
-            return_sorted=False,
-        )
-        counts = np.fromiter((len(ids) for ids in support), dtype=np.int32, count=len(support))
-        kinds = np.full(counts.shape[0], 1, dtype=np.uint8)
-        kinds[counts < self.options.spray_neighbors_max] = 0
-        kinds[counts > self.options.bubble_neighbors_min] = 2
-        self.state.kinds = kinds
-
-    def _prune(self) -> None:
-        if self.state.positions.shape[0] == 0:
-            return
-        domain_min = self.config.domain_min - 0.15
-        domain_max = self.config.domain_max + 0.15
-        inside = np.all((self.state.positions >= domain_min) & (self.state.positions <= domain_max), axis=1)
-        foam_alive = (self.state.kinds != 1) | (self.state.lifetime > 0.0)
-        age_alive = self.state.age <= self.options.max_age
-        keep = inside & foam_alive & age_alive & np.isfinite(self.state.positions).all(axis=1)
-        self._take(np.nonzero(keep)[0])
-
-    def _take(self, keep: np.ndarray) -> None:
-        self.state.positions = self.state.positions[keep]
-        self.state.velocities = self.state.velocities[keep]
-        self.state.kinds = self.state.kinds[keep]
-        self.state.lifetime = self.state.lifetime[keep]
-        self.state.age = self.state.age[keep]
-
-
-def estimate_surface_normals(positions: np.ndarray, neighborhoods: list[list[int]], radius: float) -> np.ndarray:
-    normals = np.zeros_like(positions, dtype=np.float32)
-    for i, ids in enumerate(neighborhoods):
-        if len(ids) <= 1:
-            normals[i] = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-            continue
-        disp = positions[np.asarray(ids, dtype=np.int32)] - positions[i]
-        dist = np.linalg.norm(disp, axis=1)
-        mask = dist > 1.0e-6
-        if not np.any(mask):
-            normals[i] = np.array([0.0, 1.0, 0.0], dtype=np.float32)
-            continue
-        disp = disp[mask]
-        dist = dist[mask]
-        w = linear_weight(dist, radius)[:, None]
-        grad = -np.sum(disp / np.maximum(dist[:, None], 1.0e-6) * w, axis=0)
-        norm = np.linalg.norm(grad)
-        normals[i] = grad / norm if norm > 1.0e-6 else np.array([0.0, 1.0, 0.0], dtype=np.float32)
-    return normals
-
-
-def compute_trapped_air_potential(
-    positions: np.ndarray,
-    velocities: np.ndarray,
-    neighborhoods: list[list[int]],
-    radius: float,
-) -> np.ndarray:
-    result = np.zeros(positions.shape[0], dtype=np.float32)
-    for i, ids in enumerate(neighborhoods):
-        if len(ids) <= 1:
-            continue
-        neighbor_idx = np.asarray(ids, dtype=np.int32)
-        disp = positions[i] - positions[neighbor_idx]
-        dist = np.linalg.norm(disp, axis=1)
-        mask = dist > 1.0e-6
-        if not np.any(mask):
-            continue
-        disp = disp[mask]
-        dist = dist[mask]
-        vel_diff = velocities[i] - velocities[neighbor_idx][mask]
-        vel_mag = np.linalg.norm(vel_diff, axis=1)
-        valid = vel_mag > 1.0e-6
-        if not np.any(valid):
-            continue
-        disp = disp[valid]
-        dist = dist[valid]
-        vel_diff = vel_diff[valid]
-        vel_mag = vel_mag[valid]
-        xhat = disp / dist[:, None]
-        vhat = vel_diff / vel_mag[:, None]
-        weights = linear_weight(dist, radius)
-        result[i] = np.sum(vel_mag * (1.0 - np.sum(vhat * xhat, axis=1)) * weights, dtype=np.float32)
-    return result
-
-
-def compute_wave_crest_potential(
-    positions: np.ndarray,
-    velocities: np.ndarray,
-    neighborhoods: list[list[int]],
-    normals: np.ndarray,
-    radius: float,
-) -> np.ndarray:
-    result = np.zeros(positions.shape[0], dtype=np.float32)
-    vhat = safe_normalize(velocities)
-    for i, ids in enumerate(neighborhoods):
-        if len(ids) <= 1:
-            continue
-        neighbor_idx = np.asarray(ids, dtype=np.int32)
-        disp = positions[i] - positions[neighbor_idx]
-        dist = np.linalg.norm(disp, axis=1)
-        mask = dist > 1.0e-6
-        if not np.any(mask):
-            continue
-        disp = disp[mask]
-        dist = dist[mask]
-        nhat = normals[neighbor_idx][mask]
-        weights = linear_weight(dist, radius)
-        curvature = (1.0 - np.sum(normals[i] * nhat, axis=1)) * weights
-        xji = -disp / dist[:, None]
-        convex = np.sum(xji * normals[i], axis=1) < 0.0
-        if not np.any(convex):
-            continue
-        delta = 1.0 if float(np.dot(vhat[i], normals[i])) >= 0.6 else 0.0
-        result[i] = float(np.sum(curvature[convex], dtype=np.float32) * delta)
-    return result
 
 
 def sample_diffuse_particles(
@@ -323,32 +87,6 @@ def sample_diffuse_particles(
     lateral_speed = np.divide(radial, max(dt, 1.0e-4))[:, None] * jitter_velocity_scale
     spawned_velocities = velocities + e1 * (lateral_speed[:, 0] * cos_t)[:, None] + e2 * (lateral_speed[:, 0] * sin_t)[:, None]
     return spawned_positions.astype(np.float32), spawned_velocities.astype(np.float32)
-
-
-def interpolate_fluid_velocity(
-    fluid_positions: np.ndarray,
-    fluid_velocities: np.ndarray,
-    query_positions: np.ndarray,
-    radius: float,
-) -> np.ndarray:
-    if query_positions.shape[0] == 0:
-        return np.empty((0, 3), dtype=np.float32)
-    tree = cKDTree(fluid_positions)
-    neighborhoods = tree.query_ball_point(query_positions, r=radius, workers=-1, return_sorted=False)
-    result = np.zeros((query_positions.shape[0], 3), dtype=np.float32)
-    for i, ids in enumerate(neighborhoods):
-        if not ids:
-            continue
-        idx = np.asarray(ids, dtype=np.int32)
-        disp = query_positions[i] - fluid_positions[idx]
-        dist = np.linalg.norm(disp, axis=1)
-        weights = cubic_kernel(dist, radius)
-        weight_sum = float(np.sum(weights))
-        if weight_sum <= 1.0e-6:
-            result[i] = fluid_velocities[idx[0]]
-            continue
-        result[i] = np.sum(fluid_velocities[idx] * weights[:, None], axis=0) / weight_sum
-    return result
 
 
 def vertical_axis_from_gravity(gravity: np.ndarray) -> int:

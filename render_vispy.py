@@ -14,7 +14,7 @@ The fluid surface is reconstructed every frame entirely on the GPU:
    densities. Real triangles with geometric derivative normals come out, giving the
    crisp refractive surface a volumetric raymarch cannot.
 4. The mesh is shaded with Fresnel reflection/refraction, Beer-Lambert depth
-   colour, a studio environment, a glass tank, and a fluid-cast floor shadow.
+   colour and a studio environment, inside a structural tank frame.
 
 Whitewater (spray/foam/bubbles) stays particle data, drawn as alpha-composited
 billboards. Everything is GPU-resident; the CPU only loads files and uploads
@@ -24,26 +24,29 @@ raw particle arrays.
 import argparse
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 from PIL import Image
 from vispy import app, gloo
 
-from render_plotoptix import (
-    CameraStateLite,
-    FluidConfigLite,
-    _load_frame_path_lite,
-    _load_splishsplash_diffuse,
-    encode_mp4,
+from hagelslag.rendering import (
+    CameraState,
+    FluidConfig,
+    load_frame_positions,
+    snapshot_path,
+    snapshot_paths,
 )
 from marching_cubes_tables import CORNER_OFFSETS, EDGE_VERTS, TRI_TABLE
+from render_plotoptix import load_splishsplash_diffuse
+from video_encoding import encode_image_sequence
 
 
 # --------------------------------------------------------------------------
 # Camera helpers
 # --------------------------------------------------------------------------
-def make_view_matrix(camera: CameraStateLite) -> np.ndarray:
+def make_view_matrix(camera: CameraState) -> np.ndarray:
     eye = np.asarray(camera.position, dtype=np.float32)
     target = np.asarray(camera.focal_point, dtype=np.float32)
     up = np.asarray(camera.view_up, dtype=np.float32)
@@ -213,10 +216,6 @@ in float a_dummy;               // one entry per emitted vertex, sets draw count
 uniform sampler2D u_tri_table;  // 16 x 256, edge indices (float), -1 terminated
 uniform sampler2D u_edge_verts; // 2 x 12, the two corner ids per edge
 uniform sampler2D u_corner_off; // 3 x 8, corner (x,y,z) offsets
-uniform sampler2D u_tank_positions;
-uniform sampler2D u_tank_normals;
-uniform int u_fluid_vertex_count;
-uniform int u_show_tank;
 uniform vec3 u_active_min;
 uniform vec3 u_active_max;
 uniform float u_iso;
@@ -225,8 +224,6 @@ uniform mat4 u_projection;
 
 out vec3 v_world;
 flat out int v_valid;
-flat out int v_tank;
-flat out vec3 v_tank_normal;
 
 float tri_entry(int cube, int i) {
     return texture(u_tri_table, (vec2(float(i), float(cube)) + 0.5) / vec2(16.0, 256.0)).r;
@@ -245,23 +242,6 @@ vec2 edge_corners(int edge) {
 
 void main() {
     int id = gl_VertexID;
-    if (id >= u_fluid_vertex_count) {
-        if (u_show_tank == 0) {
-            v_valid = 0;
-            v_tank = 0;
-            gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-            return;
-        }
-        int tank_vertex = id - u_fluid_vertex_count;
-        v_world = texelFetch(u_tank_positions, ivec2(tank_vertex, 0), 0).xyz;
-        v_tank_normal = texelFetch(u_tank_normals, ivec2(tank_vertex, 0), 0).xyz;
-        v_tank = 1;
-        v_valid = 1;
-        gl_Position = u_projection * u_view * vec4(v_world, 1.0);
-        return;
-    }
-    v_tank = 0;
-    v_tank_normal = vec3(0.0);
     int voxel = id / 15;
     int slot = id % 15;
 
@@ -299,17 +279,8 @@ void main() {
 }
 """
 
-MC_FRAGMENT = """
-#version 330
-""" + MC_COMMON + """
-uniform vec3 u_eye;
-in vec3 v_world;
-flat in int v_valid;
-flat in int v_tank;
-flat in vec3 v_tank_normal;
-out vec4 o_color;
-
-// ---- environment ----
+# Studio environment, seen directly behind the fluid and through it.
+ENVIRONMENT = """
 vec3 sky(vec3 d) {
     float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
     vec3 zenith  = vec3(0.55, 0.70, 0.92);
@@ -341,7 +312,17 @@ vec3 environment(vec3 origin, vec3 d) {
     }
     return sky(d);
 }
+"""
 
+MC_FRAGMENT = """
+#version 330
+""" + MC_COMMON + """
+uniform vec3 u_eye;
+in vec3 v_world;
+flat in int v_valid;
+out vec4 o_color;
+
+""" + ENVIRONMENT + """
 // Estimate how much water is behind this surface point along a direction, by
 // marching the density field, for Beer-Lambert depth colour.
 float water_thickness(vec3 world, vec3 dir) {
@@ -361,12 +342,6 @@ float water_thickness(vec3 world, vec3 dir) {
 
 void main() {
     if (v_valid == 0) discard;
-    if (v_tank != 0) {
-        vec3 light_dir = normalize(vec3(-0.3, 0.7, 0.5));
-        float diffuse = 0.35 + 0.65 * abs(dot(normalize(v_tank_normal), light_dir));
-        o_color = vec4(vec3(0.72, 0.80, 0.88) * diffuse, 1.0);
-        return;
-    }
     vec3 view_dir = normalize(u_eye - v_world);
     // Field gradients are noisy at atlas tile boundaries even when the MC
     // triangles themselves are continuous. Derive the shading normal from the
@@ -413,101 +388,28 @@ void main() {
 
 
 # --------------------------------------------------------------------------
-# Background pass (environment behind / around the mesh) + glass tank
+# Background pass (environment behind / around the mesh)
 # --------------------------------------------------------------------------
 BACKGROUND_FRAGMENT = """
 #version 330
-""" + MC_COMMON + """
+uniform vec3 u_domain_min;
+uniform vec3 u_domain_max;
 uniform vec3 u_eye;
 uniform vec3 u_forward;
 uniform vec3 u_right;
 uniform vec3 u_up;
 uniform float u_aspect;
 uniform float u_tan_half_fov;
-uniform float u_show_glass;
 in vec2 v_uv;
 out vec4 o_color;
 
-vec3 sky(vec3 d) {
-    float h = clamp(d.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 zenith  = vec3(0.55, 0.70, 0.92);
-    vec3 mid     = vec3(0.82, 0.89, 0.97);
-    vec3 horizon = vec3(0.97, 0.98, 1.00);
-    vec3 col = h > 0.5 ? mix(mid, zenith, (h - 0.5) * 2.0) : mix(horizon, mid, h * 2.0);
-    vec3 key = normalize(vec3(-0.3, 0.7, 0.5));
-    col += vec3(0.28, 0.26, 0.20) * pow(max(dot(d, key), 0.0), 6.0);
-    return col;
-}
-vec3 ground(vec3 p) {
-    vec2 c = 0.5 * (u_domain_min.xz + u_domain_max.xz);
-    float radial = length(p.xz - c);
-    float extent = max(u_domain_max.x - u_domain_min.x, u_domain_max.z - u_domain_min.z);
-    float pool = 1.0 - smoothstep(0.0, 2.4 * extent, radial);
-    vec3 col = mix(vec3(0.70, 0.75, 0.82), vec3(0.92, 0.94, 0.97), pool);
-    return col;
-}
-vec3 environment(vec3 origin, vec3 d) {
-    if (d.y < -0.0005) {
-        float t = (u_domain_min.y - 0.02 - origin.y) / d.y;
-        if (t > 0.0) {
-            vec3 hit = origin + d * t;
-            float grazing = smoothstep(0.0, 0.12, -d.y);
-            return mix(sky(d), ground(hit), grazing);
-        }
-    }
-    return sky(d);
-}
-
-bool box(vec3 o, vec3 d, out float a, out float b) {
-    vec3 t0 = (u_domain_min - o) / d;
-    vec3 t1 = (u_domain_max - o) / d;
-    vec3 lo = min(t0, t1), hi = max(t0, t1);
-    a = max(max(lo.x, lo.y), lo.z);
-    b = min(min(hi.x, hi.y), hi.z);
-    return b > max(a, 0.0);
-}
-vec3 box_face_normal(vec3 q) {
-    vec3 c = (u_domain_min + u_domain_max) * 0.5;
-    vec3 hs = (u_domain_max - u_domain_min) * 0.5;
-    vec3 r = (q - c) / hs;
-    vec3 a = abs(r);
-    if (a.x >= a.y && a.x >= a.z) return vec3(sign(r.x), 0.0, 0.0);
-    if (a.y >= a.z)               return vec3(0.0, sign(r.y), 0.0);
-    return vec3(0.0, 0.0, sign(r.z));
-}
-float box_edge(vec3 q) {
-    vec3 dist = min(abs(q - u_domain_min), abs(q - u_domain_max));
-    float m0 = min(min(dist.x, dist.y), dist.z);
-    float m2 = max(max(dist.x, dist.y), dist.z);
-    float m1 = dist.x + dist.y + dist.z - m0 - m2;
-    float w = 0.008 * max(u_domain_max.x - u_domain_min.x, u_domain_max.y - u_domain_min.y);
-    return 1.0 - smoothstep(0.0, w, m1);
-}
-vec4 glass(vec3 q, vec3 view_dir) {
-    vec3 n = box_face_normal(q);
-    float fr = pow(1.0 - abs(dot(n, view_dir)), 3.0);
-    float edge = box_edge(q);
-    // The structural frame is rendered separately as physical geometry. Do
-    // not add a second screen-space edge highlight around the same boundary;
-    // that creates the halo seen around the frame.
-    vec3 col = vec3(0.78, 0.87, 0.95);
-    float alpha = 0.008 + 0.028 * fr;
-    return vec4(col, alpha);
-}
-
+""" + ENVIRONMENT + """
 void main() {
     vec2 p = v_uv * 2.0 - 1.0;
     vec3 d = normalize(u_forward
         + p.x * u_aspect * u_tan_half_fov * u_right
         + p.y * u_tan_half_fov * u_up);
     vec3 col = environment(u_eye, d);
-    float a, b;
-    if (box(u_eye, d, a, b) && u_show_glass > 0.5) {
-        vec4 back = glass(u_eye + d * b, -d);
-        col = mix(col, back.rgb, back.a);
-        vec4 front = glass(u_eye + d * max(a, 0.0), -d);
-        col = mix(col, front.rgb, front.a);
-    }
     o_color = vec4(clamp(col, 0.0, 1.0), 1.0);
 }
 """
@@ -622,8 +524,8 @@ class GpuMarchingCubesRenderer:
 
     def __init__(
         self,
-        config: FluidConfigLite,
-        camera: CameraStateLite,
+        config: FluidConfig,
+        camera: CameraState,
         width: int,
         height: int,
         *,
@@ -631,6 +533,7 @@ class GpuMarchingCubesRenderer:
         grid_resolution: int = 320,
     ) -> None:
         self.config, self.width, self.height = config, width, height
+        self.camera = camera
         # Match the tighter framing used by the PlotOptiX renderer while
         # retaining the same eye/target and interactive orbit controls.
         self.fov_degrees = 28.0
@@ -700,15 +603,11 @@ class GpuMarchingCubesRenderer:
         self.mc["a_dummy"] = self._mc_vertices
         self._set_mc_static(config)
 
-        # --- background + glass programs ---
+        # --- background program ---
         self.background = gloo.Program(QUAD_VERTEX.replace("#version 120", "#version 330").replace("attribute", "in").replace("varying", "out"), BACKGROUND_FRAGMENT)
         self.background["a_position"] = self.quad
-        for prog in (self.background,):
-            prog["u_domain_min"] = config.domain_min
-            prog["u_domain_max"] = config.domain_max
-            prog["u_grid"] = tuple(float(v) for v in self.grid)
-            prog["u_atlas_size"] = tuple(float(v) for v in self.atlas_size)
-            prog["u_tiles_x"] = float(self.tiles_x)
+        self.background["u_domain_min"] = config.domain_min
+        self.background["u_domain_max"] = config.domain_max
 
         # --- whitewater ---
         self.whitewater = gloo.VertexBuffer(np.empty((0, 3), dtype=np.float32))
@@ -757,20 +656,9 @@ class GpuMarchingCubesRenderer:
                 frame_normals.extend((n0, n0, n1, n0, n1, n1))
         tank_positions = np.ascontiguousarray(np.asarray(frame_positions), dtype=np.float32)
         tank_normals = np.ascontiguousarray(np.asarray(frame_normals), dtype=np.float32)
-        self.tank_vertex_count = int(len(tank_positions))
         self.tank_frame = gloo.Program(TANK_FRAME_VERTEX, TANK_FRAME_FRAGMENT)
         self.tank_frame["a_position"] = gloo.VertexBuffer(tank_positions)
         self.tank_frame["a_normal"] = gloo.VertexBuffer(tank_normals)
-        self.tank_position_texture = gloo.Texture2D(
-            tank_positions.reshape(1, self.tank_vertex_count, 3), interpolation="nearest"
-        )
-        self.tank_normal_texture = gloo.Texture2D(
-            tank_normals.reshape(1, self.tank_vertex_count, 3), interpolation="nearest"
-        )
-        self.mc["u_tank_positions"] = self.tank_position_texture
-        self.mc["u_tank_normals"] = self.tank_normal_texture
-        self.mc["u_fluid_vertex_count"] = 0
-        self.mc["u_show_tank"] = 1
 
         self._positions = np.empty((0, 3), dtype=np.float32)
         self._diffuse = None
@@ -782,14 +670,14 @@ class GpuMarchingCubesRenderer:
         self._set_camera(camera)
         self.canvas.events.draw.connect(self._draw)
 
-    def _set_mc_static(self, config: FluidConfigLite) -> None:
+    def _set_mc_static(self, config: FluidConfig) -> None:
         self.mc["u_domain_min"] = config.domain_min
         self.mc["u_domain_max"] = config.domain_max
         self.mc["u_grid"] = tuple(float(v) for v in self.grid)
         self.mc["u_atlas_size"] = tuple(float(v) for v in self.atlas_size)
         self.mc["u_tiles_x"] = float(self.tiles_x)
 
-    def _set_camera(self, camera: CameraStateLite) -> None:
+    def _set_camera(self, camera: CameraState) -> None:
         eye = np.asarray(camera.position, dtype=np.float32)
         forward = np.asarray(camera.focal_point, dtype=np.float32) - eye
         forward /= np.linalg.norm(forward)
@@ -807,19 +695,21 @@ class GpuMarchingCubesRenderer:
         self.tank_frame["u_view"] = view
         self.tank_frame["u_projection"] = proj
         self.tank_frame["u_eye"] = eye
-        for prog in (self.background,):
-            prog["u_eye"] = eye
-            prog["u_forward"] = forward
-            prog["u_right"] = right
-            prog["u_up"] = up
-            prog["u_aspect"] = aspect
-            prog["u_tan_half_fov"] = tan_half_fov
+        self.background["u_eye"] = eye
+        self.background["u_forward"] = forward
+        self.background["u_right"] = right
+        self.background["u_up"] = up
+        self.background["u_aspect"] = aspect
+        self.background["u_tan_half_fov"] = tan_half_fov
         self.foam["u_view"] = view
         self.foam["u_projection"] = proj
         self.foam["u_viewport_height"] = float(self.height)
 
     def set_camera(self, position, focal_point, view_up) -> None:
-        self._set_camera(CameraStateLite(tuple(position), tuple(focal_point), tuple(view_up)))
+        self._set_camera(replace(
+            self.camera, position=tuple(position), focal_point=tuple(focal_point),
+            view_up=tuple(view_up)
+        ))
         self.canvas.update()
 
     def set_scene(self, fluid_positions, diffuse=None, *, draw_whitewater=True, show_domain=True) -> None:
@@ -837,13 +727,11 @@ class GpuMarchingCubesRenderer:
         self._active_max = hi.astype(np.float32)
         cells = np.maximum(hi - lo, 1)
         num_voxels = int(cells[0] * cells[1] * cells[2])
-        fluid_vertices = num_voxels * 15
-        needed = fluid_vertices
+        needed = num_voxels * 15
         if needed != self._mc_dummy_count:
             self._mc_vertices = gloo.VertexBuffer(np.zeros((needed, 1), dtype=np.float32))
             self.mc["a_dummy"] = self._mc_vertices
             self._mc_dummy_count = needed
-        self.mc["u_fluid_vertex_count"] = fluid_vertices
         self.mc["u_active_min"] = self._active_min
         self.mc["u_active_max"] = self._active_max
         self._dirty = True
@@ -877,9 +765,7 @@ class GpuMarchingCubesRenderer:
                 self.fbos[target].deactivate()
                 self.canvas.context.flush_commands()
             source = target
-        density = self.textures[source]
-        self.mc["u_density"] = density
-        self.background["u_density"] = density
+        self.mc["u_density"] = self.textures[source]
         self._dirty = False
 
     def _draw(self, event) -> None:
@@ -891,22 +777,17 @@ class GpuMarchingCubesRenderer:
     def _render_scene(self) -> None:
         w, h = self.canvas.physical_size
         gloo.set_viewport(0, 0, w, h)
-        # The front-glass pass disables depth writes. Restore the baseline
+        # The whitewater and frame passes disable depth writes. Restore the baseline
         # before clearing so every frame gets a fresh depth buffer.
         gloo.set_state(depth_test=False, depth_mask=True, blend=False, cull_face=False)
         gloo.clear(color=True, depth=True)
 
-        # 1. Environment + glass (behind everything), no depth.
-        # The tank frame is the physical container geometry. The former
-        # ray-marched shell duplicated its edges and produced a low-quality
-        # halo, so keep that screen-space shell disabled.
-        self.background["u_show_glass"] = 0.0
+        # 1. Environment (behind everything), no depth.
         gloo.set_state(depth_test=False, depth_mask=False, blend=False)
         self.background.draw("triangle_strip")
 
         # 2. Marching-cubes fluid mesh, real depth test.
         gloo.set_state(depth_test=True, depth_mask=True, blend=False, cull_face=False)
-        self.mc["u_show_tank"] = 0
         if self._mc_dummy_count > 0:
             self.mc.draw("triangles")
 
@@ -961,7 +842,7 @@ class InteractivePlayer:
         snapshots: list[Path],
         fps: int,
         show_domain: bool,
-        camera: CameraStateLite,
+        camera: CameraState,
         prefetch_frames: int = 12,
         whitewater_dir: Path | None = None,
     ) -> None:
@@ -990,8 +871,8 @@ class InteractivePlayer:
         self._prefetch_from(self.index + 1)
 
     def _load_frame(self, path: Path):
-        frame = _load_frame_path_lite(path)
-        diffuse = _load_splishsplash_diffuse(self.whitewater_dir, frame.step) if self.whitewater_dir else None
+        frame = load_frame_positions(path)
+        diffuse = load_splishsplash_diffuse(self.whitewater_dir, frame.step) if self.whitewater_dir else None
         return frame, diffuse
 
     def _display_frame(self, loaded) -> None:
@@ -1135,13 +1016,11 @@ def select_snapshots(args: argparse.Namespace) -> list[Path]:
     if args.snapshot_files:
         paths = list(args.snapshot_files)
     elif args.step is not None:
-        paths = [args.input_dir / "data" / f"snapshot_{args.step:05d}.npz"]
+        paths = [snapshot_path(args.input_dir, args.step)]
     else:
-        paths = sorted((args.input_dir / "data").glob("snapshot_*.npz"))[:: args.stride]
+        paths = snapshot_paths(args.input_dir)[:: args.stride]
         if args.max_frames > 0:
             paths = paths[: args.max_frames]
-    if not paths:
-        raise FileNotFoundError(f"No snapshots found below {args.input_dir / 'data'}")
     missing = next((p for p in paths if not p.is_file()), None)
     if missing is not None:
         raise FileNotFoundError(f"Snapshot does not exist: {missing}")
@@ -1151,7 +1030,7 @@ def select_snapshots(args: argparse.Namespace) -> list[Path]:
 def _resolve_whitewater_dir(args: argparse.Namespace) -> Path | None:
     if args.no_whitewater:
         return None
-    candidate = args.splishsplash_dir or (args.input_dir / "splishsplash_foam_100fps_stable")
+    candidate = args.splishsplash_dir or (args.input_dir / "splishsplash_foam")
     if candidate.is_dir():
         return candidate
     if args.splishsplash_dir is not None:
@@ -1162,8 +1041,8 @@ def _resolve_whitewater_dir(args: argparse.Namespace) -> Path | None:
 def main() -> None:
     args = parse_args()
     app.use_app(args.backend)
-    config = FluidConfigLite.from_json(args.input_dir / "config.json")
-    camera = CameraStateLite.from_json(args.camera_json)
+    config = FluidConfig.from_json(args.input_dir / "config.json")
+    camera = CameraState.from_json(args.camera_json)
     snapshots = select_snapshots(args)
     whitewater_dir = _resolve_whitewater_dir(args)
 
@@ -1193,8 +1072,8 @@ def main() -> None:
     )
     try:
         for index, path in enumerate(snapshots):
-            frame = _load_frame_path_lite(path)
-            diffuse = None if whitewater_dir is None else _load_splishsplash_diffuse(whitewater_dir, frame.step)
+            frame = load_frame_positions(path)
+            diffuse = None if whitewater_dir is None else load_splishsplash_diffuse(whitewater_dir, frame.step)
             renderer.set_scene(frame.positions, diffuse, draw_whitewater=diffuse is not None, show_domain=True)
             t0 = time.perf_counter()
             image = renderer.render_frame()
@@ -1203,7 +1082,7 @@ def main() -> None:
     finally:
         renderer.close()
     if not args.no_video and len(snapshots) > 1:
-        encode_mp4(frame_dir, output_dir / "render.mp4", args.fps)
+        encode_image_sequence(frame_dir, output_dir / "render.mp4", args.fps)
 
 
 if __name__ == "__main__":

@@ -65,23 +65,13 @@ struct ContactRows {
   }
 };
 
-inline void VectorToWorld(const Real *local, const Real *rotation,
-                          Real *world) {
-  world[0] =
-      rotation[0] * local[0] + rotation[1] * local[1] + rotation[2] * local[2];
-  world[1] =
-      rotation[3] * local[0] + rotation[4] * local[1] + rotation[5] * local[2];
-  world[2] =
-      rotation[6] * local[0] + rotation[7] * local[1] + rotation[8] * local[2];
-}
-
 void DiscreteAngularCoefficient(const Real *local_point,
                                 const Real *current_rotation,
                                 const Real *predicted_rotation,
                                 const Real *angular_velocity, Real dt,
                                 const Real *normal_world, Real *coefficient) {
   Real radius_current[3];
-  VectorToWorld(local_point, current_rotation, radius_current);
+  RotateToWorld(local_point, current_rotation, radius_current);
   // E = R_predicted R_current^T and n_pre = E^T n.
   Real normal_pre[3];
   for (int column = 0; column < 3; ++column) {
@@ -130,7 +120,7 @@ GeometryView(int32_t body, const int32_t *geometry_kind,
              const int32_t *map_cell_offsets, const int32_t *map_cells,
              const int32_t *signed_distance_node_offsets,
              const Real *signed_distance_nodes) {
-  return {static_cast<NativeContactGeometryKind>(geometry_kind[body]),
+  return {geometry_kind[body],
           local_bounds_min + 3 * body,
           local_bounds_max + 3 * body,
           closed_faces + 6 * body,
@@ -197,7 +187,7 @@ Real QueryDirectedPair(int32_t source, int32_t target,
                                       preferred_local, tolerance,
                                       &predicted_gap, normal_local))
       continue;
-    VectorToWorld(normal_local, target_rotation, normal_world);
+    RotateToWorld(normal_local, target_rotation, normal_world);
     Real angular_a[3], angular_b[3];
     DiscreteAngularCoefficient(contact_local_points + 3 * sample,
                                current_rotation + 9 * source, source_rotation,
@@ -244,7 +234,7 @@ Real QueryDirectedPair(int32_t source, int32_t target,
                                         preferred_current_local, tolerance,
                                         &solver_gap, normal_local_current))
         continue;
-      VectorToWorld(normal_local_current, target_current_rotation,
+      RotateToWorld(normal_local_current, target_current_rotation,
                     solver_normal);
       Real source_radius[3] = {
           solver_point[0] - current_position[3 * source],
@@ -292,7 +282,7 @@ Real QueryDirectedPair(int32_t source, int32_t target,
   // approximation.
   //
   // Each sample's normal is recovered independently through its own
-  // WorldToLocal/SDF/VectorToWorld round trip, so two samples on the same
+  // WorldToLocal/SDF/RotateToWorld round trip, so two samples on the same
   // exact flat face are parallel only up to floating-point roundoff, not
   // bit-for-bit.  Requiring literal bitwise equality here makes the hull
   // reduction fire or not fire from run to run of the same physical
@@ -705,9 +695,8 @@ int solveNativeRigidContacts(
         contacts.weights.data(), contacts.angular_a.data(),
         contacts.angular_b.data(), contacts.body_a.data(),
         contacts.body_b.data(), static_cast<int64_t>(contact_count), body_count,
-        predicted_position.data(), predicted_rotation.data(), inverse_mass,
-        world_inertia_inverse, velocity, angular_velocity, dt, tolerance,
-        max_iterations, diagnostics);
+        predicted_position.data(), inverse_mass, world_inertia_inverse,
+        velocity, angular_velocity, dt, tolerance, max_iterations, diagnostics);
     ++nonlinear_solves;
   }
   // Exhausted without a clean exit: hand back the least-penetrating iterate

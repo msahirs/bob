@@ -8,6 +8,7 @@
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "HAGELSLAG_BUILD_DOUBLE": "ON",
         "Python_EXECUTABLE": "${sourceDir}/.venv/bin/python"
       }
     }

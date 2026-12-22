@@ -4,11 +4,8 @@
 #include <cmath>
 #include <limits>
 
-#include <omp.h>
-
 #include "hagelslag/solvers/dfsph/_projection_dfsph.h"
 #include "hagelslag/solvers/sph/_parallel.h"
-
 
 namespace hagelslag {
 namespace {
@@ -149,7 +146,7 @@ void TimeStepDFSPH::pressureSolve(const FluidModelView &fluid,
   diagnostics[9] = average_error;
 }
 
-void pressureSolveReplayImpl(
+void TimeStepDFSPH::pressureSolveDifferentiableReplay(
     const FluidModelView &fluid, const SimulationDataDFSPHView &data,
     Real time_step_size, const DFSPHProjectionParameters &parameters,
     std::int64_t iteration_count, Real *velocities,
@@ -168,16 +165,6 @@ void pressureSolveReplayImpl(
   }
   dfsph_detail::finishProjectionSolveReplay(
       fluid, data, time_step_size, time_step_size * time_step_size, velocities,
-      pressure_multipliers);
-}
-
-void TimeStepDFSPH::pressureSolveDifferentiableReplay(
-    const FluidModelView &fluid, const SimulationDataDFSPHView &data,
-    Real time_step_size, const DFSPHProjectionParameters &parameters,
-    std::int64_t iteration_count, Real *velocities,
-    Real *pressure_multipliers) {
-  pressureSolveReplayImpl(
-      fluid, data, time_step_size, parameters, iteration_count, velocities,
       pressure_multipliers);
 }
 

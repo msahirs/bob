@@ -1,4 +1,4 @@
-"""Compare a lid-driven-cavity run against Ghia, Ghia & Shin (1982), Re=1000.
+"""Compare lid-driven-cavity runs against Ghia, Ghia & Shin (1982).
 
 The reference is Tables I and II of that paper (u along the vertical centre
 line, v along the horizontal centre line), digitised in data/ghia1982_*.txt.
@@ -11,8 +11,6 @@ against a steady state rather than one instant.
 from __future__ import annotations
 
 import argparse
-import glob
-import json
 from pathlib import Path
 
 import matplotlib
@@ -20,39 +18,14 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot_cavity_streamlines import cubic_kernel_2d
-
-DATA = Path(__file__).parent / "data"
-RE_COLUMN = {100: 1, 400: 2, 1000: 3, 3200: 4, 5000: 5, 7500: 6, 10000: 7}
-
-
-def ghia(kind: str, reynolds: int) -> tuple[np.ndarray, np.ndarray]:
-    rows = np.loadtxt(DATA / f"ghia1982_{kind}_centreline.txt", comments="#")
-    order = np.argsort(rows[:, 0])
-    return rows[order, 0], rows[order, RE_COLUMN[reynolds]]
-
-
-def line_profile(positions, velocities, support_radius, along, fixed, samples):
-    """Shepard-normalised SPH interpolation onto a centre line."""
-    axis = np.linspace(0.0, 1.0, samples)
-    nodes = np.zeros((samples, 2))
-    nodes[:, along] = axis
-    nodes[:, 1 - along] = fixed
-    u = np.zeros(samples)
-    v = np.zeros(samples)
-    for i, node in enumerate(nodes):
-        offset = positions - node
-        radius = np.hypot(offset[:, 0], offset[:, 1])
-        near = radius < support_radius
-        if not near.any():
-            continue
-        w = cubic_kernel_2d(radius[near], support_radius)
-        total = w.sum()
-        if total <= 0:
-            continue
-        u[i] = w @ velocities[near, 0] / total
-        v[i] = w @ velocities[near, 1] / total
-    return axis, u, v
+from cavity_reference import (
+    centreline_profiles,
+    combined_rms,
+    ghia_profile,
+    rms_error,
+)
+from hagelslag.rendering import snapshot_paths
+from plot_cavity_streamlines import resolve_particle_diameter
 
 
 def main() -> None:
@@ -65,8 +38,8 @@ def main() -> None:
     ap.add_argument("--output", type=Path, default=Path("outputs/ghia_comparison.png"))
     a = ap.parse_args()
 
-    gy, gu = ghia("u", a.reynolds)
-    gx, gv = ghia("v", a.reynolds)
+    gy, gu = ghia_profile("u", a.reynolds)
+    gx, gv = ghia_profile("v", a.reynolds)
 
     fig, axes = plt.subplots(1, 2, figsize=(11.5, 5.0), dpi=170)
     colours = ["#1c4f80", "#c1553a", "#3f8f5b"]
@@ -74,10 +47,8 @@ def main() -> None:
 
     for k, run in enumerate(a.run_dir):
         label = a.label[k] if a.label and k < len(a.label) else run.name
-        cfg = json.loads((run / "config.json").read_text())
-        h = 2.0 * float(cfg["particle_diameter"])
-        files = sorted(glob.glob(str(run / "snapshot_*.npz")),
-                       key=lambda p: int(Path(p).stem.split("_")[-1]))
+        files = snapshot_paths(run)
+        h = 2.0 * resolve_particle_diameter(files[0], None)
         times = np.array([float(np.load(f)["time"]) for f in files])
         keep = times >= times[-1] - a.window
         window = [f for f, m in zip(files, keep) if m]
@@ -85,19 +56,16 @@ def main() -> None:
         uu = np.zeros(a.samples); vv = np.zeros(a.samples)
         for f in window:
             d = np.load(f)
-            p = np.asarray(d["positions"])[:, :2]
-            v = np.asarray(d["velocities"])[:, :2]
-            _, u1, _ = line_profile(p, v, h, 1, 0.5, a.samples)   # u(y) at x=0.5
-            _, _, v1 = line_profile(p, v, h, 0, 0.5, a.samples)   # v(x) at y=0.5
+            axis, u1, v1 = centreline_profiles(
+                np.asarray(d["positions"])[:, :2],
+                np.asarray(d["velocities"])[:, :2], h, a.samples)
             uu += u1; vv += v1
         uu /= len(window); vv /= len(window)
-        axis = np.linspace(0.0, 1.0, a.samples)
 
-        eu = np.interp(gy, axis, uu) - gu
-        ev = np.interp(gx, axis, vv) - gv
-        rms = np.sqrt((np.r_[eu, ev] ** 2).mean())
+        rms_u = rms_error((gy, gu), axis, uu)
+        rms_v = rms_error((gx, gv), axis, vv)
         report.append((label, len(window), times[keep][0], times[-1],
-                       np.sqrt((eu**2).mean()), np.sqrt((ev**2).mean()), rms,
+                       rms_u, rms_v, combined_rms(rms_u, rms_v),
                        uu.min(), axis[uu.argmin()], vv.min(), axis[vv.argmin()],
                        vv.max(), axis[vv.argmax()]))
 

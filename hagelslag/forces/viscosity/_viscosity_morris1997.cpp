@@ -1,7 +1,6 @@
 #include "hagelslag/forces/viscosity/_viscosity_morris1997.h"
 
 #include <algorithm>
-#include <cmath>
 #include <limits>
 
 #include <omp.h>
@@ -53,7 +52,6 @@ std::int64_t applyViscosityMorris1997(const FluidModelView &fluid,
   const bool walls = fluid.wall_face_offsets != nullptr;
   const Real slip = slipFactor(parameters);
   const Real strength = Real{2} * parameters.viscosity;
-  state.pair_diagonal.resize(static_cast<std::size_t>(count));
 
   // Solve (I - dt A) x = dt a(v) + dt A (dt a_other) for the viscous velocity
   // change x, i.e. backward Euler for v + dt a_other. `accelerations` already

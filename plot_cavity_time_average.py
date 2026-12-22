@@ -21,9 +21,11 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
+from hagelslag.rendering import snapshot_paths
 from plot_cavity_streamlines import (
-    SPEED_RAMP,
+    draw_streamlines,
     interpolate_velocity,
+    new_figure,
     resolve_particle_diameter,
 )
 
@@ -94,12 +96,7 @@ def main() -> None:
                         help="snapshots interpolated in parallel (1 = serial)")
     arguments = parser.parse_args()
 
-    snapshots = sorted(
-        arguments.snapshot_dir.glob("snapshot_*.npz"),
-        key=lambda path: int(path.stem.split("_")[-1]),
-    )
-    if not snapshots:
-        raise SystemExit(f"no snapshots in {arguments.snapshot_dir}")
+    snapshots = snapshot_paths(arguments.snapshot_dir)
 
     end = snapshot_time(snapshots[-1])
     first = window_start(snapshots, end - arguments.window)
@@ -136,34 +133,10 @@ def main() -> None:
     mean_u /= len(selected)
     mean_v /= len(selected)
 
-    u, v = mean_u, mean_v
-    speed = np.hypot(u, v)
-
-    figure, ax = plt.subplots(figsize=(7.2, 6.4), dpi=200)
-    figure.patch.set_facecolor("white")
-    ax.set_facecolor("white")
-
-    stream = ax.streamplot(
-        axis, axis, u, v,
-        color=speed, cmap=SPEED_RAMP, norm=plt.Normalize(0.0, speed.max()),
-        density=arguments.density, linewidth=1.0, arrowsize=0.75,
-    )
-
-    ax.add_patch(plt.Rectangle((0, 0), 1, 1, fill=False, lw=1.0))
-
-    bar = figure.colorbar(stream.lines, ax=ax, fraction=0.046, pad=0.03)
-    bar.set_label("|u| / U", fontsize=9.5)
-    bar.ax.tick_params(labelsize=8.5, length=3)
-    bar.outline.set_edgecolor("#d6dbe0")
-
-    ax.set_xlim(-0.01, 1.01)
-    ax.set_ylim(-0.01, 1.01)
-    ax.set_aspect("equal")
-    ax.set_xlabel("x / L", fontsize=9.5)
-    ax.set_ylabel("y / L", fontsize=9.5)
-    ax.set_xticks([0, 0.25, 0.5, 0.75, 1.0])
-    ax.set_yticks([0, 0.25, 0.5, 0.75, 1.0])
-    ax.tick_params(labelsize=8.5, length=3)
+    speed = np.hypot(mean_u, mean_v)
+    norm = plt.Normalize(0.0, speed.max())
+    figure, ax = new_figure(norm)
+    draw_streamlines(ax, axis, mean_u, mean_v, norm, arguments.density)
 
     output = arguments.output or arguments.snapshot_dir / (
         f"streamlines_mean_t{start:g}-{end:g}.png"

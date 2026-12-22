@@ -1,8 +1,10 @@
 """Plot a cavity run's centreline profiles against Ghia, Ghia & Shin (1982).
 
-Takes the .npz written by the cavity probe (positions/velocities/densities of
-the final state) and draws u along the vertical centre line and v along the
-horizontal one, with the reference tabulated values overlaid.
+Takes one snapshot of a run and draws u along the vertical centre line and v
+along the horizontal one, with the reference tabulated values overlaid.
+
+The particle diameter is read from the run's config.json when one sits beside
+the snapshot; pass --particle-diameter for a snapshot without one.
 """
 
 from __future__ import annotations
@@ -15,66 +17,45 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-from plot_cavity_streamlines import cubic_kernel_2d
-
-DATA = Path(__file__).parent / "data"
-RE_COLUMN = {100: 1, 400: 2, 1000: 3, 3200: 4, 5000: 5, 7500: 6, 10000: 7}
-
-
-def profile(positions, velocities, support_radius, along, fixed, samples=201):
-    """Shepard-normalised SPH interpolation onto a centre line."""
-    axis = np.linspace(0.0, 1.0, samples)
-    u = np.zeros(samples)
-    v = np.zeros(samples)
-    for i, a in enumerate(axis):
-        node = np.array([a, fixed] if along == 0 else [fixed, a])
-        radius = np.hypot(*(positions - node).T)
-        near = radius < support_radius
-        if not near.any():
-            continue
-        w = cubic_kernel_2d(radius[near], support_radius)
-        total = w.sum()
-        if total <= 0:
-            continue
-        u[i] = w @ velocities[near, 0] / total
-        v[i] = w @ velocities[near, 1] / total
-    return axis, u, v
+from cavity_reference import (
+    centreline_profiles,
+    combined_rms,
+    ghia_profile,
+    rms_error,
+)
+from plot_cavity_streamlines import resolve_particle_diameter
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("state", type=Path, help=".npz written by the cavity probe")
+    ap.add_argument("state", type=Path, help="snapshot_*.npz of a cavity run")
     ap.add_argument("--reynolds", type=int, default=1000)
-    ap.add_argument("--particles-per-axis", type=int, default=100)
+    ap.add_argument("--particle-diameter", type=float)
     ap.add_argument("--out", type=Path, default=Path("cavity_ghia.png"))
     args = ap.parse_args()
 
     state = np.load(args.state)
     positions = np.asarray(state["positions"])[:, :2]
     velocities = np.asarray(state["velocities"])[:, :2]
-    support_radius = 2.0 / (args.particles_per_axis + 1)
+    support_radius = 2.0 * resolve_particle_diameter(
+        args.state, args.particle_diameter)
 
-    column = RE_COLUMN[args.reynolds]
-    gu = np.loadtxt(DATA / "ghia1982_u_centreline.txt", comments="#")
-    gv = np.loadtxt(DATA / "ghia1982_v_centreline.txt", comments="#")
-
-    y_axis, u_profile, _ = profile(positions, velocities, support_radius, 1, 0.5)
-    x_axis, _, v_profile = profile(positions, velocities, support_radius, 0, 0.5)
-
-    rms_u = np.sqrt(np.mean(
-        (np.interp(gu[:, 0], y_axis, u_profile) - gu[:, column]) ** 2))
-    rms_v = np.sqrt(np.mean(
-        (np.interp(gv[:, 0], x_axis, v_profile) - gv[:, column]) ** 2))
+    ghia_u = ghia_profile("u", args.reynolds)
+    ghia_v = ghia_profile("v", args.reynolds)
+    line, u_profile, v_profile = centreline_profiles(
+        positions, velocities, support_radius)
+    rms_u = rms_error(ghia_u, line, u_profile)
+    rms_v = rms_error(ghia_v, line, v_profile)
 
     figure, axes = plt.subplots(1, 2, figsize=(11, 4.6))
-    axes[0].plot(u_profile, y_axis, color="#1f77b4", lw=2, label="hagelslag")
-    axes[0].plot(gu[:, column], gu[:, 0], "o", ms=5, mfc="none",
+    axes[0].plot(u_profile, line, color="#1f77b4", lw=2, label="hagelslag")
+    axes[0].plot(ghia_u[1], ghia_u[0], "o", ms=5, mfc="none",
                  color="k", label="Ghia et al. 1982")
     axes[0].set_xlabel("u"), axes[0].set_ylabel("y")
     axes[0].set_title(f"u on x = 0.5   (RMS {rms_u:.4f})")
 
-    axes[1].plot(x_axis, v_profile, color="#d62728", lw=2, label="hagelslag")
-    axes[1].plot(gv[:, 0], gv[:, column], "o", ms=5, mfc="none",
+    axes[1].plot(line, v_profile, color="#d62728", lw=2, label="hagelslag")
+    axes[1].plot(ghia_v[0], ghia_v[1], "o", ms=5, mfc="none",
                  color="k", label="Ghia et al. 1982")
     axes[1].set_xlabel("x"), axes[1].set_ylabel("v")
     axes[1].set_title(f"v on y = 0.5   (RMS {rms_v:.4f})")
@@ -86,7 +67,7 @@ def main() -> None:
     figure.tight_layout()
     figure.savefig(args.out, dpi=140)
     print(f"{args.out}  RMS u={rms_u:.4f} v={rms_v:.4f} "
-          f"combined={np.sqrt((rms_u**2 + rms_v**2) / 2):.4f}")
+          f"combined={combined_rms(rms_u, rms_v):.4f}")
 
 
 if __name__ == "__main__":

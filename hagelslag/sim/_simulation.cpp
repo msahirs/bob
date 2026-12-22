@@ -1,23 +1,10 @@
 #include "hagelslag/sim/_simulation.h"
 
-#include "hagelslag/solvers/sph/_gradient_correction.h"
-
 #include <utility>
 
-namespace hagelslag {
+#include "hagelslag/solvers/sph/_gradient_correction.h"
 
-Simulation::Simulation(const Real *positions, const Real *velocities,
-                       const Real *volumes, std::int64_t particle_count,
-                       std::unique_ptr<BoundaryModel> boundary_model,
-                       const SimulationParameters &parameters,
-                       Real initial_time_step_size, bool simulation_2d)
-    : fluid_model_(positions, velocities, volumes, particle_count,
-                   parameters.rest_density),
-      neighborhood_search_(parameters.support_radius), parameters_(parameters),
-      boundary_model_(std::move(boundary_model)), simulation_2d_(simulation_2d),
-      time_step_size_(initial_time_step_size),
-      viscosity_state_(parameters.viscosity_method, particle_count),
-      vorticity_state_(parameters.vorticity.method, particle_count) {}
+namespace hagelslag {
 
 Simulation::Simulation(std::vector<Real> positions,
                        std::vector<Real> velocities, std::vector<Real> volumes,

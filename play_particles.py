@@ -1,7 +1,6 @@
 """Interactive playback of a dam-break run: particles as tiny shaded spheres.
 
-    python play_particles.py                          # outputs/dambreak_T2
-    python play_particles.py outputs/dambreak_T2
+    python play_particles.py <dir>
     python play_particles.py <dir> --stride 4 --fps 30      # every 4th particle
     python play_particles.py <dir> --frame-stride 10        # every 10th frame
 
@@ -17,10 +16,7 @@ Drag the slider to scrub, or:
 from __future__ import annotations
 
 import argparse
-import glob
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +27,9 @@ from PySide6 import QtCore, QtGui, QtWidgets  # noqa: E402
 from vispy import scene  # noqa: E402
 from vispy.color import get_colormap  # noqa: E402
 
+from hagelslag.rendering import snapshot_paths  # noqa: E402
+from video_encoding import encode_frames, require_ffmpeg  # noqa: E402
+
 
 class Player(QtWidgets.QMainWindow):
     def __init__(self, out: Path, stride: int, fps: int, vmax: float | None,
@@ -39,9 +38,7 @@ class Player(QtWidgets.QMainWindow):
                  elevation: float = 10.0, azimuth: float = 75.0,
                  distance_scale: float = 1.9, track: bool = False):
         super().__init__()
-        self.paths = sorted(glob.glob(str(out / "snapshot_*.npz")))
-        if not self.paths:
-            raise SystemExit(f"no snapshot_*.npz in {out}")
+        self.paths = snapshot_paths(out)
         # Temporal decimation, independent of the per-particle `stride`. A
         # save-every-step run is thousands of frames; keeping them all makes the
         # slider useless at one frame per pixel and stalls playback on IO.
@@ -72,7 +69,7 @@ class Player(QtWidgets.QMainWindow):
         self.track = track
         span = float(np.max(self.hi - self.lo))
         if track:
-            first = np.load(sorted(glob.glob(str(out / "snapshot_*.npz")))[0])
+            first = np.load(self.paths[0])
             extent = np.ptp(first["positions"], axis=0)
             span = float(np.max(extent)) or span
         view.camera = scene.cameras.TurntableCamera(
@@ -196,19 +193,13 @@ class Player(QtWidgets.QMainWindow):
                      fps: int) -> None:
         """Render frames within a simulation-time span to a video file.
 
-        Frames are piped to ffmpeg as raw RGB rather than going through an
-        encoder library, so this needs no extra Python dependency -- but it
-        does need ffmpeg on PATH.
-
         Frames come from grabFramebuffer() on the live widget, not from
         canvas.render(). render() re-draws into a fresh FBO of its own, which
         does not reproduce the on-screen result for spherical markers -- every
         sphere picks up a bright rim and the field turns into white netting.
         Grabbing the widget's own buffer records exactly what is displayed.
         """
-        if shutil.which("ffmpeg") is None:
-            raise SystemExit("ffmpeg not found on PATH; cannot write video")
-
+        require_ffmpeg()
         times = self.frame_times()
         if span is None:
             frames = np.arange(len(self.paths))
@@ -221,39 +212,14 @@ class Player(QtWidgets.QMainWindow):
                 f"available range is {times[0]:g}..{times[-1]:g}"
             )
 
-        # h264 with yuv420p needs even dimensions, so the odd row/column is
-        # cropped rather than letting ffmpeg fail on an odd size.
-        self.index = int(frames[0])
-        self.draw()
-        height, width = self.grab_frame().shape[:2]
-        width -= width % 2
-        height -= height % 2
-
-        print(f"encoding {len(frames)} frames "
-              f"(t = {times[frames[0]]:g}..{times[frames[-1]]:g}) "
-              f"at {width}x{height}, {fps} fps -> {path}")
-        encoder = subprocess.Popen(
-            ["ffmpeg", "-y", "-loglevel", "error",
-             "-f", "rawvideo", "-pix_fmt", "rgb24",
-             "-s", f"{width}x{height}", "-r", str(fps), "-i", "-",
-             "-an", "-vcodec", "libx264", "-pix_fmt", "yuv420p", "-crf", "18",
-             str(path)],
-            stdin=subprocess.PIPE,
-        )
-        try:
-            for count, frame in enumerate(frames, start=1):
+        def rendered():
+            for frame in frames:
                 self.index = int(frame)
                 self.draw()
-                image = self.grab_frame()[:height, :width]
-                encoder.stdin.write(np.ascontiguousarray(image).tobytes())
-                if count % 100 == 0:
-                    print(f"  {count}/{len(frames)}", flush=True)
-        finally:
-            encoder.stdin.close()
-            encoder.wait()
-        if encoder.returncode != 0:
-            raise SystemExit(f"ffmpeg exited with {encoder.returncode}")
-        print(f"wrote {path}")
+                yield self.grab_frame()
+
+        print(f"t = {times[frames[0]]:g}..{times[frames[-1]]:g}")
+        encode_frames(rendered(), path, fps, count=len(frames), report_every=100)
 
     def seek(self, i: int) -> None:
         self.index = int(i)
@@ -288,7 +254,7 @@ class Player(QtWidgets.QMainWindow):
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("output_dir", nargs="?", default="outputs/dambreak_T2")
+    ap.add_argument("output_dir")
     ap.add_argument("--track", action="store_true",
                     help="keep the camera centred on the particles as they move")
     ap.add_argument("--elevation", type=float, default=10.0,
