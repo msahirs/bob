@@ -203,8 +203,10 @@ void testStandardViscosityFluidTerm(bool simulation_2d) {
   const Real projected_velocity =
       (velocities[0] - velocities[3]) * displacement;
   const Real dimension_factor = simulation_2d ? Real{8} : Real{10};
+  // Volume weighted, with no density ratio, so the pair forces are equal and
+  // opposite whatever the two density estimates are.
   const Real expected = dimension_factor * parameters.viscosity *
-                        fluid.density0 / densities[1] * projected_velocity /
+                        projected_velocity /
                         (displacement * displacement +
                          Real{0.01} * support_radius * support_radius) *
                         gradients[0];
@@ -261,7 +263,7 @@ void testStandardViscosityAkinciBoundaryTerm() {
   const Real distance_squared = positions[0] * positions[0];
   const Real expected =
       Real{10} * parameters.boundary_viscosity *
-      (fluid.density0 * boundary_volumes[0] / densities[0]) * positions[0] /
+      boundary_volumes[0] * positions[0] /
       (distance_squared + Real{0.01} * support_radius * support_radius) *
       gradient[0];
   requireNear(acceleration[0], expected,
@@ -422,8 +424,7 @@ void testInitializationAndFactors(bool simulation_2d) {
   const int dimension = simulation_2d ? 2 : 3;
   const Real diameter = simulation->parameters().particle_diameter;
   const Real expected_volume =
-      Real{0.8} *
-      (simulation_2d ? diameter * diameter : diameter * diameter * diameter);
+      simulation_2d ? diameter * diameter : diameter * diameter * diameter;
   Real interior_density_sum = Real{0};
   std::int64_t interior_count = 0;
   for (std::int64_t particle = 0; particle < particle_count; ++particle) {
@@ -446,8 +447,8 @@ void testInitializationAndFactors(bool simulation_2d) {
   require(interior_count > 0, "uniform scene must contain interior particles");
   const Real density_percent =
       Real{0.1} * interior_density_sum / static_cast<Real>(interior_count);
-  requireNear(density_percent, Real{80}, Real{0.2},
-              "SPlisHSPlasH effective initial density percent");
+  requireNear(density_percent, Real{100}, Real{0.2},
+              "a lattice with full-cell particle mass starts at rest density");
 
   const auto &data =
       static_cast<const hagelslag::TimeStepDFSPH &>(simulation->timeStep())

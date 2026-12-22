@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "hagelslag/solvers/dfsph/_corrected_projection.h"
 #include "hagelslag/solvers/sph/_types.h"
 
 namespace hagelslag {
@@ -13,6 +14,24 @@ struct SimulationDataDFSPHView {
   const Real *pressure_rho2_v = nullptr;
   Real *predicted_density = nullptr;
   Real *pressure_acceleration = nullptr;
+};
+
+// Scratch and state of the divergence_free scheme's Krylov solver. Allocated on
+// first use, so the default scheme pays nothing for it.
+struct DivergenceFreeWorkspace {
+  CorrectedProjection projection;
+  std::vector<Real> source, potential, scale, y, gradient, direction, product,
+      scratch, multiplier;
+  Real velocity_eigenvalue = Real{0};
+  bool hydrostatic = false; // the stored pressure includes g.x
+  Real position_eigenvalue = Real{0};
+  std::vector<Real> travel;
+  void resize(std::size_t count) {
+    for (std::vector<Real> *field :
+         {&source, &potential, &scale, &y, &gradient, &direction, &product,
+          &scratch, &multiplier})
+      field->resize(count, Real{0});
+  }
 };
 
 class SimulationDataDFSPH final {
@@ -47,13 +66,10 @@ public:
   }
   const std::vector<Real> &neighborCounts() const { return neighbor_counts_; }
   const std::vector<Real> &diagnostics() const { return diagnostics_; }
-  Real *physicalPressure(const Real *densities, std::int64_t particle_count) {
-#pragma omp parallel for schedule(static)
-    for (std::int64_t particle = 0; particle < particle_count; ++particle) {
-      physical_pressure_[particle] = pressure_multipliers_[particle] *
-                                     densities[particle] * densities[particle];
-    }
-    return physical_pressure_.data();
+  std::vector<Real> &physicalPressureStorage() { return physical_pressure_; }
+  DivergenceFreeWorkspace &divergenceFreeWorkspace() {
+    workspace_.resize(factors_.size());
+    return workspace_;
   }
 
 private:
@@ -65,6 +81,7 @@ private:
   std::vector<Real> pressure_acceleration_;
   std::vector<Real> physical_pressure_;
   std::vector<Real> diagnostics_;
+  DivergenceFreeWorkspace workspace_;
 };
 
 } // namespace hagelslag

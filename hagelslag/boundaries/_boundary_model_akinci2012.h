@@ -78,6 +78,8 @@ public:
             particle_count_,         body_count_};
   }
 
+  int wallFaces(std::int64_t body, const Real *x, const Real *gradient,
+                WallFace *faces) const override;
   void beginFluidStep() override;
   void accumulateFluidReaction() override;
   void integrateRigidBodies(Real time_step_size, const Real *gravity,
@@ -100,6 +102,8 @@ private:
   std::vector<Real> velocities_;
   BoundaryNoSlipVelocities no_slip_velocities_;
   std::vector<Real> volumes_;
+  Real pressure_weight_ = Real{1};
+  Real support_radius_ = Real{0};
   std::vector<std::int32_t> particle_body_indices_;
   std::vector<Real> body_positions_;
   std::vector<Real> body_rotations_;

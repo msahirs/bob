@@ -70,10 +70,6 @@ def build_configuration(
         fluid_max=(CUBE_SIDE, CUBE_SIDE, CUBE_SIDE),
         fluid_counts=(particles_per_axis, particles_per_axis, particles_per_axis),
         particle_diameter=particle_diameter,
-        # No gravity and no boundary settle the sampling to rest density, so
-        # the block has to start there -- exactly the lid-driven cavity's
-        # reasoning (see hagelslag/scenes/lid_driven_cavity.py).
-        fluid_volume_factor=1.0,
         boundary_method="akinci2012",
         density0=1000.0,
         gravity=(0.0, 0.0, 0.0),

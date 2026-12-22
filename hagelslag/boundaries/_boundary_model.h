@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "hagelslag/boundaries/_wall_face.h"
 #include "hagelslag/solvers/sph/_fluid_model.h"
 
 namespace hagelslag {
@@ -36,6 +37,7 @@ struct BoundaryReplayView {
   const Real *map_thickness = nullptr;
   const std::int32_t *map_solid_inside = nullptr;
   const std::int32_t *map_closed_faces = nullptr;
+  const std::int32_t *map_contact_geometry_kinds = nullptr;
 };
 
 class BoundaryModel {
@@ -80,6 +82,19 @@ public:
   // intentionally empty there.
   virtual void beginFluidStep() {}
   virtual void accumulateFluidReaction() {}
+  // Keeps particles from crossing walls whose geometry is known exactly.
+  virtual void limitWallApproach(const FluidModelView & /*fluid*/,
+                                 Real /*time_step_size*/,
+                                 Real * /*velocities*/) {}
+  // Splits a volume-map contact into the flat faces it consists of, given the
+  // contact's grad(lambda) at x. Fills everything but the velocities and
+  // returns the number of faces, or 0 to keep it as one face along the
+  // gradient.
+  virtual int wallFaces(std::int64_t /*body*/, const Real * /*x*/,
+                        const Real * /*gradient*/,
+                        WallFace * /*faces*/) const {
+    return 0;
+  }
   virtual void integrateRigidBodies(Real /*time_step_size*/,
                                     const Real * /*gravity*/,
                                     Real /*contact_tolerance*/,

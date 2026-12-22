@@ -258,6 +258,107 @@ void initializeAcceleration(const FluidModelView &fluid,
       active && !fluid.sim2d ? parameters.gravity[2] : Real{0};
 }
 
+// Hydrostatic part of the mirrored wall state (Adami, Hu & Adams 2012, eq. 27):
+// the wall pressure is p_wall(y) = p_i + rho0 g . (y - x_i), not just p_i. The
+// p_i part is in the pressure solve (boundary_pressure_weight = 2); this is the
+// rest. Integrated over a flat wall at distance s it is
+//
+//     a = -(lambda g + s |grad lambda| (g . n) n)
+//
+// with lambda = V W and |grad lambda| = V |W'| read off the contact. Without it
+// a particle beside a vertical wall is only partly held against gravity and the
+// fluid creeps down the walls.
+template <typename ParticleLoop>
+void addWallHydrostaticPressure(const FluidModelView &fluid,
+                                const SimulationParameters &parameters,
+                                Real *accelerations,
+                                const ParticleLoop &for_particles) {
+  // Surface-sampled walls (weight 1) are left as Akinci et al. define them.
+  if (!(fluid.boundary_pressure_weight > Real{1}))
+    return;
+  const Real gravity[3] = {parameters.gravity[0], parameters.gravity[1],
+                           fluid.sim2d ? Real{0} : parameters.gravity[2]};
+  if (hasParticleSampleBoundary(fluid)) {
+    // Lattice wall samples: eq. 27 applies sample by sample,
+    // p_b / rho0 = p_i / rho0 + g . (x_b - x_i). Only static walls are
+    // mirrored, so there is no body reaction.
+    for_particles.gather(fluid, [&](std::int64_t i, int) {
+      if (!fluid.active[i])
+        return;
+      const std::int64_t count = boundaryNeighborCount(fluid, i);
+      for (std::int64_t ordinal = 0; ordinal < count; ++ordinal) {
+        std::int64_t slot, body;
+        if (!boundaryNeighbor(fluid, i, ordinal, slot, body))
+          continue;
+        Real dx[3], gradient[3];
+        boundaryDisplacement(fluid, i, slot, dx);
+        SimulationKernel::gradW(dx, fluid.support_radius, gradient,
+                                fluid.sim2d, fluid.kernel_method);
+        const Real head = fluid.boundary_volumes[slot] *
+                          (gravity[0] * dx[0] + gravity[1] * dx[1] +
+                           gravity[2] * dx[2]);
+        for (int c = 0; c < 3; ++c)
+          accelerations[3 * i + c] += head * gradient[c];
+      }
+    });
+    return;
+  }
+  if (!hasVolumeMapBoundary(fluid) ||
+      fluid.boundary_surface_distance == nullptr)
+    return;
+  for_particles.gather(fluid, [&](std::int64_t i, int thread) {
+    if (!fluid.active[i])
+      return;
+    for (std::int64_t body = 0; body < fluid.boundary_body_count; ++body) {
+      const std::int64_t slot = body * fluid.boundary_count + i;
+      const Real volume = fluid.boundary_volumes[slot];
+      if (!(volume > Real{0}))
+        continue;
+      Real dx[3];
+      boundaryDisplacement(fluid, i, slot, dx);
+      const Real distance =
+          std::sqrt(dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]);
+      const Real lambda =
+          volume * SimulationKernel::W(distance, fluid.support_radius,
+                                       fluid.sim2d, fluid.kernel_method);
+      Real gradient[3];
+      SimulationKernel::gradW(dx, fluid.support_radius, gradient, fluid.sim2d,
+                              fluid.kernel_method);
+      const Real squared = gradient[0] * gradient[0] +
+                           gradient[1] * gradient[1] +
+                           gradient[2] * gradient[2];
+      // normal_part = s |grad lambda| (g . n) n, with n = grad lambda / |...|
+      Real along = Real{0};
+      if (squared > Real{0})
+        along = fluid.boundary_surface_distance[slot] * volume *
+                (gravity[0] * gradient[0] + gravity[1] * gradient[1] +
+                 gravity[2] * gradient[2]) /
+                std::sqrt(squared);
+      Real added[3];
+      for (int c = 0; c < 3; ++c) {
+        added[c] = -(lambda * gravity[c] + along * gradient[c]);
+        accelerations[3 * i + c] += added[c];
+      }
+      if (fluid.body_force != nullptr && fluid.body_torque != nullptr &&
+          fluid.body_position != nullptr && fluid.body_dynamic[body]) {
+        const Real mass = fluid.density0 * fluid.volumes[i];
+        const Real force[3] = {-mass * added[0], -mass * added[1],
+                               -mass * added[2]};
+        const Real *point = fluid.boundary_positions + 3 * slot;
+        const Real *center = fluid.body_position + 3 * body;
+        const Real arm[3] = {point[0] - center[0], point[1] - center[1],
+                             point[2] - center[2]};
+        const std::int64_t base = fluid.bodyForceBase(body, thread);
+        for (int c = 0; c < 3; ++c)
+          fluid.body_force[base + c] += force[c];
+        fluid.body_torque[base] += arm[1] * force[2] - arm[2] * force[1];
+        fluid.body_torque[base + 1] += arm[2] * force[0] - arm[0] * force[2];
+        fluid.body_torque[base + 2] += arm[0] * force[1] - arm[1] * force[0];
+      }
+    }
+  });
+}
+
 } // namespace
 
 void computeNonPressureForces(const FluidModelView &fluid,
@@ -286,6 +387,9 @@ void computeNonPressureForces(const FluidModelView &fluid,
   diagnostics[6] = static_cast<Real>(
       applySelectedViscosity(refined_fluid, parameters, time_step_size,
                              viscosity_state, accelerations));
+  if (fluid.wall_hydrostatic_term)
+    addWallHydrostaticPressure(refined_fluid, parameters, accelerations,
+                               ParallelParticleLoop{});
   if (fluid.sim2d) {
 #pragma omp parallel for schedule(static)
     for (int64_t i = 0; i < n; ++i)
@@ -309,6 +413,8 @@ void computeNonPressureForcesReplay(const FluidModelView &fluid,
   diagnostics[6] = static_cast<Real>(
       applySelectedViscosityReplay(refined_fluid, parameters, time_step_size,
                                    viscosity_state, accelerations));
+  addWallHydrostaticPressure(refined_fluid, parameters, accelerations,
+                             DifferentiableParticleLoop{});
   if (fluid.sim2d) {
     for (std::int64_t particle = 0; particle < fluid.active_count; ++particle) {
       accelerations[3 * particle + 2] = Real{0};

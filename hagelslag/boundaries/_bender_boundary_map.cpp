@@ -1,5 +1,6 @@
 #include "hagelslag/boundaries/_bender_boundary_map.h"
 
+#include "hagelslag/boundaries/_box_wall_integral.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -37,7 +38,7 @@ inline Real signedDistance(const Real *point,
     Real nearest = std::numeric_limits<Real>::infinity();
     Real penetration_squared = Real{0};
     for (int face = 0; face < 6; ++face) {
-      if (!closed_faces[face])
+      if (closed_faces[face] != kFaceClosed)
         continue;
       inside = inside && face_distance[face] >= Real{0};
       nearest = std::min(nearest, face_distance[face]);
@@ -178,7 +179,7 @@ createBoxBoundaryMap(const std::array<Real, 3> &box_min,
     const Real face_area = (box_max[first_tangent] - box_min[first_tangent]) *
                            (box_max[second_tangent] - box_min[second_tangent]);
     for (int side = 0; side < 2; ++side) {
-      if (!active_faces[2 * axis + side])
+      if (active_faces[2 * axis + side] != kFaceClosed)
         continue;
       for (int first = 0; first < 8; ++first) {
         for (int second = 0; second < 8; ++second) {
@@ -303,7 +304,6 @@ createBoxBoundaryMap(const std::array<Real, 3> &box_min,
   Real full_volume = Real{0};
   for (const Real weight : weights)
     full_volume += weight;
-  full_volume *= Real{0.8};
   result.boundary_volume.resize(node_count);
 #pragma omp parallel for schedule(static)
   for (std::int64_t index = 0; index < node_count; ++index) {
@@ -327,7 +327,7 @@ createBoxBoundaryMap(const std::array<Real, 3> &box_min,
                                         solid_inside, closed_box, active_faces),
                          support_radius, simulation_2d, kernel_method);
     }
-    result.boundary_volume[index] = Real{0.8} * volume;
+    result.boundary_volume[index] = volume;
   }
 
   const std::int64_t cell_count = nx * ny * nz;

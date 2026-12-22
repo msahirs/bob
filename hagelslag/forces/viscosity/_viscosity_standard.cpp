@@ -140,9 +140,11 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
       };
       const Real projected =
           vel_diff[0] * dx[0] + vel_diff[1] * dx[1] + vel_diff[2] * dx[2];
-      const Real coeff = (dimension_factor * parameters.viscosity *
-                          fluid.density0 * projected) /
-                         (fluid.densities[j] * (dist2 + Real{0.01} * h2));
+      // Incompressible: m_j / rho_j = V_j, already inside vg. Dividing by the
+      // SPH density estimate instead made the pair forces unequal (by up to
+      // tens of percent at a free surface) and lost momentum.
+      const Real coeff = (dimension_factor * parameters.viscosity * projected) /
+                         (dist2 + Real{0.01} * h2);
       ax += coeff * vg[0];
       ay += coeff * vg[1];
       az += coeff * vg[2];
@@ -190,9 +192,7 @@ void applyStandardViscosityWith(const FluidModelView &fluid,
               velocity_difference[1] * displacement[1] +
               velocity_difference[2] * displacement[2];
           const Real coefficient =
-              dimension_factor * wall_viscosity *
-              (fluid.density0 * fluid.boundary_volumes[j] /
-               fluid.densities[i]) *
+              dimension_factor * wall_viscosity * fluid.boundary_volumes[j] *
               projected_velocity / (distance_squared + Real{0.01} * h2);
           ax += coefficient * gradient[0];
           ay += coefficient * gradient[1];

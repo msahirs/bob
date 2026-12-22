@@ -28,7 +28,7 @@ def uniform_configuration(*, simulation_2d: bool) -> DamBreakConfig:
 
 
 @pytest.mark.parametrize("simulation_2d, dimension", [(True, 2), (False, 3)])
-def test_uniform_initialization_matches_splishsplash_effective_volume(
+def test_uniform_initialization_has_exact_mass_and_rest_density(
     simulation_2d: bool, dimension: int
 ) -> None:
     simulation = DFSPH(uniform_configuration(simulation_2d=simulation_2d))
@@ -39,7 +39,7 @@ def test_uniform_initialization_matches_splishsplash_effective_volume(
 
     np.testing.assert_allclose(
         simulation.volumes,
-        0.8 * diameter**dimension,
+        diameter**dimension,
         rtol=2.0e-6,
         atol=0.0,
     )
@@ -54,11 +54,10 @@ def test_uniform_initialization_matches_splishsplash_effective_volume(
         interior &= positions[:, axis] < maximum[axis] - 0.99 * support_radius
     assert interior.any()
 
-    # SPlisHSPlasH FluidModel::initModel assigns V=0.8*d^dim. A regular
-    # lattice therefore starts around 80% of rho0; DFSPH only corrects positive
-    # compression, not free-surface under-density.
+    # A particle owns its whole lattice cell (V = d^dim), so the interior of a
+    # regular lattice starts at rest density.
     effective_density_percent = 100.0 * densities[interior].mean() / 1000.0
-    assert effective_density_percent == pytest.approx(80.0, abs=0.15)
+    assert effective_density_percent == pytest.approx(100.0, abs=0.2)
 
 
 @pytest.mark.parametrize("simulation_2d", [True, False])
@@ -451,3 +450,300 @@ def test_dynamic_akinci_body_uses_native_rigid_state() -> None:
     assert simulation.rigid_body_positions[1, 1] < initial_center[1]
     assert np.isfinite(simulation.rigid_body_velocities).all()
     assert not np.array_equal(initial_samples, np.asarray(simulation.boundary_positions))
+
+
+def _filled_tank(dimension, height_fraction=1.0, **overrides):
+    """A tank with a particle lattice resting half a spacing from every wall."""
+    count = 20 if dimension == 2 else 12
+    d = 0.5 / count
+    two = dimension == 2
+    z = (-d / 2, d / 2) if two else (0.0, 0.5)
+    rows = int(round(count * height_fraction))
+    settings = dict(
+        domain_min=(0.0, 0.0, z[0]),
+        domain_max=(0.5, 0.5 / height_fraction if height_fraction < 1 else 0.5, z[1]),
+        fluid_min=(-d / 2, -d / 2, z[0] if two else -d / 2),
+        fluid_max=(0.5 + d / 2, rows * d + d / 2, z[1] if two else 0.5 + d / 2),
+        fluid_counts=(count, rows, 1 if two else count),
+        particle_diameter=d,
+        sim2d=two,
+        kernel_method="cubic",
+        boundary_map_resolution=(20, 20, 1 if two else 20),
+    )
+    settings.update(overrides)
+    return DFSPH(DamBreakConfig(**settings), precision="f64")
+
+
+@pytest.mark.parametrize("boundary_method", ["bender2019", "akinci2012"])
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_density_is_uniform_up_to_walls_edges_and_corners(dimension, boundary_method):
+    simulation = _filled_tank(
+        dimension, gravity=(0.0, 0.0, 0.0), boundary_method=boundary_method
+    )
+    np.testing.assert_allclose(simulation.densities, 1000.0, rtol=2.0e-3)
+
+
+@pytest.mark.parametrize(
+    "scheme, boundary_method",
+    [
+        ("dfsph", "bender2019"),
+        ("divergence_free", "bender2019"),
+        ("divergence_free", "akinci2012"),
+    ],
+)
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_water_at_rest_keeps_hydrostatic_pressure(scheme, boundary_method, dimension):
+    simulation = _filled_tank(
+        dimension,
+        boundary_method=boundary_method,
+        height_fraction=0.5,
+        gravity=(0.0, -9.81, 0.0),
+        dt=1.0e-3,
+        scheme=scheme,
+    )
+    initial_top = simulation.positions[:, 1].max()
+    time = 0.0
+    while time < 0.4:
+        time += simulation.dt
+        simulation.step()
+    height = simulation.positions[:, 1]
+    lower = height < 0.15  # the bottom 60% of the column
+    slope = np.polyfit(height[lower], simulation.pressure[lower], 1)[0]
+    assert slope == pytest.approx(-1000.0 * 9.81, rel=0.15)
+    assert np.linalg.norm(simulation.velocities, axis=1).max() < 0.2
+    assert height.max() == pytest.approx(initial_top, abs=0.015)
+
+
+def _viscous_layers(dimension, method, profile, slip=1.0):
+    """Viscous acceleration of u_x(y) above a long floor, layer by layer."""
+    two = dimension == 2
+    count = 24 if two else 12
+    spacing = 0.5 / count
+    z = (-spacing / 2, spacing / 2) if two else (0.0, 0.5)
+    results = []
+    for viscosity in (1.0e-2, 0.0):
+        # The side walls are far from the block, so the pressure projection
+        # does not answer the imposed flow where it is measured.
+        configuration = DamBreakConfig(
+            domain_min=(-1.0, 0.0, z[0]),
+            domain_max=(2.0, 2.0, z[1]),
+            fluid_min=(0.25, -spacing / 2, z[0] if two else -spacing / 2),
+            fluid_max=(
+                0.75 + spacing / 2,
+                0.5 + spacing / 2,
+                z[1] if two else 0.5 + spacing / 2,
+            ),
+            fluid_counts=(count, count, 1 if two else count),
+            particle_diameter=spacing,
+            sim2d=two,
+            kernel_method="cubic",
+            gravity=(0.0, 0.0, 0.0),
+            dt=1.0e-4,
+            boundary_map_resolution=(20, 20, 1 if two else 20),
+            viscosity_method=method,
+            viscosity=viscosity,
+            boundary_viscosity=slip * viscosity,
+            max_viscosity_iterations=200,
+        )
+        simulation = DFSPH(configuration, precision="f64")
+        positions = np.array(simulation.positions)
+        velocities = np.zeros_like(positions)
+        velocities[:, 0] = profile(positions[:, 1])
+        simulation.velocities[:] = velocities
+        simulation.step()
+        results.append(np.array(simulation.velocities)[:, 0])
+    change = (results[0] - results[1]) / 1.0e-4
+    middle = np.abs(positions[:, 0] - 0.5) < 1.5 * spacing
+    if not two:
+        middle &= np.abs(positions[:, 2] - 0.25) < 1.5 * spacing
+    height = positions[:, 1] / spacing - 0.5
+    return [
+        change[middle & (np.abs(height - layer) < 0.1)].mean() for layer in range(4)
+    ]
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_strain_rate_viscosity_has_exact_no_slip_and_free_slip_walls(dimension):
+    nu = 1.0e-2
+    # Couette flow u = y over a resting no-slip floor feels no net force; a
+    # wall that does not mirror the velocity gives order nu / spacing = 0.4.
+    for value in _viscous_layers(dimension, "takahashi2015", lambda y: y):
+        assert abs(value) < 0.02
+    # u = y^2 has nu u'' = 2 nu away from the wall.
+    parabola = _viscous_layers(dimension, "takahashi2015", lambda y: y * y)
+    np.testing.assert_allclose(parabola[1:], 2 * nu, rtol=0.13)
+    # A uniform stream over a free-slip floor keeps its speed.
+    for value in _viscous_layers(
+        dimension, "takahashi2015", np.ones_like, slip=0.0
+    ):
+        assert abs(value) < 1.0e-6
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_weiler2018_applies_viscosity_at_default_tolerance(dimension):
+    parabola = _viscous_layers(dimension, "weiler2018", lambda y: y * y)
+    assert parabola[2] > 0.5 * 2.0e-2
+
+
+def _taylor_green(particles, viscosity, end_time):
+    """Vortex between free-slip walls; decays as exp(-2 pi^2 nu t)."""
+    d = 1.0 / particles
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_min=(0.0, 0.0, -0.5 * d),
+            domain_max=(1.0, 1.0, 0.5 * d),
+            fluid_min=(-0.5 * d, -0.5 * d, -0.5 * d),
+            fluid_max=(1.0 + 0.5 * d, 1.0 + 0.5 * d, 0.5 * d),
+            fluid_counts=(particles, particles, 1),
+            particle_diameter=d,
+            sim2d=True,
+            boundary_method="bender2019",
+            gravity=(0.0, 0.0, 0.0),
+            dt=0.2 * d,
+            cfl_max_time_step_size=0.2 * d,
+            cfl_min_time_step_size=1.0e-7,
+            viscosity=viscosity,
+            boundary_viscosity=0.0,
+            viscosity_method="morris1997" if viscosity else "none",
+            kernel_method="cubic",
+            scheme="divergence_free",
+            free_surface=False,
+        ),
+        precision="f64",
+    )
+
+    def mode():
+        x, y = np.pi * np.asarray(simulation.positions)[:, :2].T
+        return np.stack([np.sin(x) * np.cos(y), -np.cos(x) * np.sin(y)], axis=1)
+
+    simulation.velocities[:, :2] = mode()
+    energy = (np.asarray(simulation.velocities) ** 2).sum(axis=1).mean()
+    while simulation._time < end_time - 1.0e-9:
+        simulation.step()
+    velocities = np.asarray(simulation.velocities)[:, :2]
+    exact = np.exp(-2.0 * np.pi**2 * viscosity * simulation._time) * mode()
+    return (
+        (velocities**2).sum(axis=1).mean() / energy,
+        np.sqrt(((velocities - exact) ** 2).sum(axis=1).mean()),
+        np.asarray(simulation.densities),
+        simulation._time,
+    )
+
+
+def test_divergence_free_vortex_keeps_energy_and_density() -> None:
+    energy, _, densities, _ = _taylor_green(40, 0.0, 1.0)
+    # Nothing dissipates in the equations, and nothing may add energy.
+    assert 0.95 < energy <= 1.001
+    assert 930.0 < densities.min() and densities.max() < 1070.0
+
+
+def test_numerical_viscosity_falls_with_resolution() -> None:
+    def numerical_viscosity(particles):
+        energy, error, _, time = _taylor_green(particles, 1.0e-3, 1.0)
+        return -np.log(energy) / (4.0 * np.pi**2 * time) - 1.0e-3, error
+
+    coarse, coarse_error = numerical_viscosity(40)
+    fine, fine_error = numerical_viscosity(80)
+    assert fine < 0.6 * coarse
+    assert fine < 2.0e-4
+    assert fine_error < 0.6 * coarse_error
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_enclosed_fluid_stays_at_rest_under_gravity(dimension) -> None:
+    simulation = _filled_tank(
+        dimension, scheme="divergence_free", free_surface=False
+    )
+    simulation.run_steps(50)
+    # Gravity must not stir a full tank at all, not even at particle scale.
+    assert np.abs(np.asarray(simulation.velocities)).max() < 1.0e-5
+    y = np.asarray(simulation.positions)[:, 1]
+    slope = np.polyfit(y, np.asarray(simulation.pressure), 1)[0]
+    assert slope == pytest.approx(-9810.0, rel=1.0e-3)
+
+
+def test_morris1997_vortex_decays_at_the_exact_rate() -> None:
+    energy, error, _, time = _taylor_green(40, 0.01, 1.0)
+    assert energy == pytest.approx(np.exp(-4.0 * np.pi**2 * 0.01 * time), rel=0.06)
+    assert error < 0.02
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_divergence_free_pressure_conserves_momentum(dimension) -> None:
+    d = 0.05
+    flat = dimension == 2
+    center = (1.0, 1.0, 0.0 if flat else 1.0)
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_max=(2.0, 2.0, d if flat else 2.0),
+            fluid_geometry=SphereFluidGeometry(center, 0.3),
+            particle_diameter=d,
+            sim2d=flat,
+            boundary_method="bender2019",
+            gravity=(0.0, 0.0, 0.0),
+            viscosity=0.0,
+            viscosity_method="none",
+            dt=1.0e-3,
+            cfl_max_time_step_size=1.0e-3,
+            scheme="divergence_free",
+        ),
+        precision="f64",
+    )
+    # A squeezed blob: strong pressure, no net momentum change.
+    offset = np.asarray(simulation.positions) - np.asarray(center)
+    simulation.velocities[:, 0] = 0.3 - offset[:, 0] - 0.5 * offset[:, 1]
+    simulation.velocities[:, 1] = 0.1 + 2.0 * offset[:, 0]
+    masses = np.asarray(simulation.volumes)[:, None]
+
+    def momenta():
+        x = np.asarray(simulation.positions)
+        v = np.asarray(simulation.velocities)
+        return (masses * v).sum(axis=0), (masses * np.cross(x, v)).sum(axis=0)
+
+    linear, angular = momenta()
+    scale = np.abs(linear).max()
+    simulation.step()
+    assert np.asarray(simulation.pressure).max() > 1.0
+    linear_after, angular_after = momenta()
+    np.testing.assert_allclose(linear_after, linear, atol=1.0e-10 * scale)
+    # The position correction moves particles after the projection; it is
+    # small, central and carries no momentum.
+    np.testing.assert_allclose(angular_after, angular, atol=1.0e-3 * scale)
+
+
+def test_cavity_density_is_uniform_where_the_lid_meets_the_walls() -> None:
+    from hagelslag.scenes.lid_driven_cavity import create_simulation
+
+    simulation = create_simulation(
+        particles_per_axis=20,
+        boundary_method="bender2019",
+        viscosity_method="morris1997",
+        scheme="divergence_free",
+    )
+    densities = np.asarray(simulation.densities)
+    assert np.ptp(densities) < 0.003 * densities.mean()
+
+
+def test_collapsing_column_stays_incompressible_at_high_resolution() -> None:
+    # The first step violates the constraint in the bottom row only. A solver
+    # that stops on the mean residual lets fine columns fall through it.
+    from hagelslag.scenes.dam_break_lobovsky import build_configuration
+
+    simulation = DFSPH(build_configuration(100), precision="f64")
+    simulation.run_steps(60)
+    assert np.asarray(simulation.densities).max() < 1060.0
+
+
+def test_dam_break_matches_the_measured_levels() -> None:
+    from hagelslag.scenes.dam_break_lobovsky import (
+        build_configuration,
+        compare,
+        simulate,
+    )
+
+    result = simulate(build_configuration(30), 4.5, verbose=False)
+    errors = compare(result)
+    # RMS distance in units of the initial depth; one spacing is 0.033.
+    for gauge in ("h1", "h2", "h3", "h4"):
+        assert errors[gauge] < 0.03
+    assert np.diff(result["energy"]).max() < 0.003 * result["energy"][0]

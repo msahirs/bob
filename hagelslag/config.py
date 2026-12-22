@@ -107,15 +107,6 @@ class DamBreakConfig:
     particle_diameter: float = 0.08
     particle_spacing: tuple[float, float, float] | None = None
     sampling_spacing: float | None = None
-    # Fraction of its lattice cell that a fluid particle's mass represents.
-    # SPlisHSPlasH hardcodes 0.8 (FluidModel::initMasses) so that a freshly
-    # sampled block carries no pressure; gravity then compacts it to rest
-    # density against a free surface. A closed, gravity-free domain has nothing
-    # to compact it, so it stays 20% below rest density -- and DFSPH only
-    # resists compression, so the pressure solve stays switched off and the
-    # fluid behaves as pressureless dust that opens voids. Closed scenes must
-    # set the factor that puts the initial sampling at rest density.
-    fluid_volume_factor: float = 0.8
     fluid_block_mode: int = 0
     fluid_geometry: FluidGeometry | None = None
     boundary_method: str = "bender2019"
@@ -163,8 +154,22 @@ class DamBreakConfig:
     # error below 0.01% and the density change induced by divergence below
     # 0.1%.  Both solvers additionally clamp negative stiffness to zero.
     max_density_error_percent: float = 0.01
-    max_divergence_error_percent: float = 0.1
+    # Mean relative volume change per step in percent. None selects 0.1 for
+    # "dfsph" and 0.01 for "divergence_free", whose single projection is the
+    # whole pressure solve; it also solves to a relative error of 0.1,
+    # whatever this tolerance is.
+    max_divergence_error_percent: float | None = None
     jacobi_omega: float = 0.5
+    # "dfsph": Bender & Koschier's two Jacobi solves, both writing velocity.
+    # "divergence_free": one exact divergence-free projection (preconditioned
+    # CG, mirrored wall pressure) and a density constraint that moves positions
+    # only. The divergence tolerance and iteration limits apply to the former,
+    # the density/pressure ones to the latter. Not differentiable.
+    scheme: str = "dfsph"
+    # Weight of the new half step in the projected velocity of
+    # "divergence_free" in domains without a free surface: 0.5 conserves energy
+    # exactly but lets the pressure ring between steps, 1.0 is first order.
+    projection_theta: float = 0.6
     enable_pressure_warmstart: bool = True
     enable_divergence_warmstart: bool = True
     # Whether the fluid has a free surface. With one, incompressibility is a
@@ -192,8 +197,6 @@ class DamBreakConfig:
             raise ValueError("domain_min must be below domain_max")
         if self.particle_diameter <= 0.0:
             raise ValueError("particle_diameter must be > 0")
-        if self.fluid_volume_factor <= 0.0:
-            raise ValueError("fluid_volume_factor must be > 0")
         boundary_method = str(self.boundary_method).lower()
         valid_boundary_methods = {"akinci2012", "bender2019"}
         if boundary_method not in valid_boundary_methods:
@@ -207,6 +210,15 @@ class DamBreakConfig:
             raise ValueError("viscosity must be >= 0")
         if self.boundary_viscosity < 0.0:
             raise ValueError("boundary_viscosity must be >= 0")
+        self.scheme = self.scheme.lower()
+        if self.scheme not in {"dfsph", "divergence_free"}:
+            raise ValueError(f"Unsupported scheme: {self.scheme}")
+        if self.max_divergence_error_percent is None:
+            self.max_divergence_error_percent = (
+                0.01 if self.scheme == "divergence_free" else 0.1
+            )
+        if not 0.5 <= self.projection_theta <= 1.0:
+            raise ValueError("projection_theta must be in [0.5, 1]")
         self.viscosity_method = self.viscosity_method.lower()
         if self.viscosity_method not in {
             "none",
@@ -214,6 +226,7 @@ class DamBreakConfig:
             "bender2017",
             "weiler2018",
             "takahashi2015",
+            "morris1997",
         }:
             raise ValueError(f"Unsupported viscosity_method: {self.viscosity_method}")
         self.vorticity_method = self.vorticity_method.lower()

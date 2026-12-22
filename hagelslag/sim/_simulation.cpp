@@ -52,6 +52,11 @@ std::unique_ptr<StepRecord> Simulation::recordStep() {
   return record;
 }
 
+void Simulation::updateWallFaces() {
+  wall_faces_.update(fluidModelView(), *boundary_model_);
+  has_wall_faces_ = true;
+}
+
 FluidModelView Simulation::fluidModelView() const {
   FluidModelView view;
   view.positions = fluid_model_.positions();
@@ -71,6 +76,10 @@ FluidModelView Simulation::fluidModelView() const {
       static_cast<std::int64_t>(gradient_correction_matrices_.size()) >=
           kCorrectionMatrixStride * fluid_model_.particleCount()) {
     view.gradient_correction_matrices = gradient_correction_matrices_.data();
+  }
+  if (has_wall_faces_) {
+    view.wall_face_offsets = wall_faces_.offsets();
+    view.wall_faces = wall_faces_.faces();
   }
   boundary_model_->addToFluidModelView(view);
   return view;

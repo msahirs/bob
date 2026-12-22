@@ -1,5 +1,6 @@
 #include "hagelslag/boundaries/_rigid_contact_geometry.h"
 
+#include "hagelslag/boundaries/_box_wall_integral.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -300,7 +301,7 @@ bool QueryInteriorBox(const NativeContactGeometryView &geometry,
   Real nearest_distance = std::numeric_limits<Real>::max();
   Real penetration[3] = {Real{0}, Real{0}, Real{0}};
   for (int face = 0; face < 6; ++face) {
-    if (geometry.closed_faces[face] == 0)
+    if (geometry.closed_faces[face] != kFaceClosed)
       continue;
     if (face_distance[face] < Real{0}) {
       inside = false;

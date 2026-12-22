@@ -120,7 +120,7 @@ void computePressureAccelerationForParticle(
           grad_storage[c] *= fluid.boundary_volumes[slot];
         volume_gradient = grad_storage;
       }
-      const Real coeff = -pressure[particle];
+      const Real coeff = -fluid.boundary_pressure_weight * pressure[particle];
       const Real abx = coeff * volume_gradient[0];
       const Real aby = coeff * volume_gradient[1];
       const Real abz = coeff * volume_gradient[2];
@@ -275,7 +275,8 @@ Real computeDensityChangeForParticle(const FluidModelView &fluid,
     for (int component = 0; component < 3; ++component) {
       const Real velocity =
           boundary_velocity == nullptr ? Real{0} : boundary_velocity[component];
-      change += (velocities[3 * particle + component] - velocity) *
+      change += fluid.boundary_pressure_weight *
+                (velocities[3 * particle + component] - velocity) *
                 volume_gradient[component];
     }
   }
@@ -361,7 +362,9 @@ Real computePressureOperator(const FluidModelView &fluid, const Real *accel,
           grad_storage[c] *= fluid.boundary_volumes[j];
         cached = grad_storage;
       }
-      const Real vg[3] = {cached[0], cached[1], cached[2]};
+      const Real weight = fluid.boundary_pressure_weight;
+      const Real vg[3] = {weight * cached[0], weight * cached[1],
+                          weight * cached[2]};
       value += accel[3 * i + 0] * vg[0] + accel[3 * i + 1] * vg[1] +
                accel[3 * i + 2] * vg[2];
     }

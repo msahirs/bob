@@ -63,9 +63,9 @@ void computeDFSPHFactorForParticle(const FluidModelView &fluid,
       continue;
     const Real *volume_gradient =
         boundaryVolumeGradient(fluid, particle, ordinal, boundary);
-    gradient_sum[0] += volume_gradient[0];
-    gradient_sum[1] += volume_gradient[1];
-    gradient_sum[2] += volume_gradient[2];
+    gradient_sum[0] += fluid.boundary_pressure_weight * volume_gradient[0];
+    gradient_sum[1] += fluid.boundary_pressure_weight * volume_gradient[1];
+    gradient_sum[2] += fluid.boundary_pressure_weight * volume_gradient[2];
   }
   denominator += gradient_sum[0] * gradient_sum[0] +
                  gradient_sum[1] * gradient_sum[1] +

@@ -59,8 +59,6 @@ struct DamBreakSceneParameters {
   Real sampling_spacing = Real{0};
   bool has_sampling_spacing = false;
   VolumeSamplingMode volume_sampling_mode = VolumeSamplingMode::Cubic;
-  // See FluidBlock::volume_factor. 0.8 reproduces SPlisHSPlasH.
-  Real fluid_volume_factor = Real{0.8};
   std::array<Real, 3> initial_fluid_velocity{};
   std::array<Real, 3> initial_fluid_angular_velocity{};
   BoundaryHandlingMethod boundary_handling_method =
@@ -119,6 +117,16 @@ public:
       const BoundaryMapParameters &map_parameters,
       const std::array<std::int32_t, 6> &closed_faces,
       std::int32_t layers = 1);
+
+  // Container walls as two layers of lattice samples outside the domain,
+  // half a spacing and a spacing and a half beyond each closed face. A fluid
+  // filling the domain continues into them as one lattice, so its density is
+  // rho0 at walls, edges and corners as it is inside.
+  static RigidBoundaryBody createAkinciBoxLatticeWalls(
+      const std::array<Real, 3> &domain_minimum,
+      const std::array<Real, 3> &domain_maximum, Real particle_spacing,
+      const BoundaryMapParameters &map_parameters,
+      const std::array<std::int32_t, 6> &closed_faces);
 
   static std::unique_ptr<BoundaryModel>
   createAkinciBoundary(std::vector<RigidBoundaryBody> bodies,

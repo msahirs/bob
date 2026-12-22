@@ -20,6 +20,11 @@ project(hagelslag LANGUAGES C CXX)
 
 include(CTest)
 
+# Instruction set for every native object. "native" is right on AVX2 hosts.
+# On AVX-512 hosts Enzyme cannot type the vectorised pointer loads it produces
+# and the differentiation pass fails; set e.g. -DHAGELSLAG_ARCH=x86-64-v3.
+set(HAGELSLAG_ARCH "native" CACHE STRING "Value passed to -march")
+
 option(HAGELSLAG_BUILD_DOUBLE "Build the double-precision Python module" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -64,6 +69,8 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/boundaries/_boundary_model_bender2019.cpp
   hagelslag/boundaries/_bender_boundary_map.cpp
   hagelslag/boundaries/_bender_boundary.cpp
+  hagelslag/boundaries/_box_wall_integral.cpp
+  hagelslag/boundaries/_wall_face.cpp
   hagelslag/boundaries/_rigid_contact_generator.cpp
   hagelslag/boundaries/_rigid_contact_geometry.cpp
   hagelslag/boundaries/_rigid_contact_solver.cpp
@@ -76,12 +83,16 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/forces/viscosity/_viscosity_bender2017.cpp
   hagelslag/forces/viscosity/_viscosity_weiler2018.cpp
   hagelslag/forces/viscosity/_viscosity_takahashi2015.cpp
+  hagelslag/forces/viscosity/_viscosity_morris1997.cpp
   hagelslag/forces/vorticity/_vorticity_state.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_divergence.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_factor.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_pressure.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_step.cpp
+  hagelslag/solvers/dfsph/_time_step_divergence_free.cpp
+  hagelslag/solvers/dfsph/_corrected_projection.cpp
+  hagelslag/solvers/dfsph/_face_areas.cpp
   hagelslag/solvers/dfsph/_dfsph_simulation_factory.cpp
   hagelslag/solvers/dfsph/_step_record_dfsph.cpp
   extern/CompactNSearch/src/CompactNSearch.cpp)
@@ -98,7 +109,7 @@ target_include_directories(hagelslag_tree_nsearch PUBLIC
   "${HAGELSLAG_TREE_NSEARCH_DIR}/TreeNSearch/source"
   "${HAGELSLAG_TREE_NSEARCH_DIR}/extern")
 target_compile_options(hagelslag_tree_nsearch PRIVATE
-  -O3 -march=native -fno-math-errno -Wno-ignored-attributes)
+  -O3 -march=${HAGELSLAG_ARCH} -fno-math-errno -Wno-ignored-attributes)
 target_link_libraries(hagelslag_tree_nsearch PUBLIC OpenMP::OpenMP_CXX)
 set_property(TARGET hagelslag_tree_nsearch PROPERTY CXX_STANDARD 20)
 
@@ -129,7 +140,7 @@ function(hagelslag_add_native_module precision use_double)
       COMMAND
         "${HAGELSLAG_CLANGXX}"
         -std=c++20 -O3 -gline-tables-only -DNDEBUG
-        -march=native -fno-math-errno -fopenmp -fPIC -emit-llvm -MMD
+        -march=${HAGELSLAG_ARCH} -fno-math-errno -fopenmp -fPIC -emit-llvm -MMD
         "-MF${dependency_file}" -c
         ${precision_flags}
         "-I${CMAKE_CURRENT_SOURCE_DIR}"
@@ -184,7 +195,7 @@ function(hagelslag_add_native_module precision use_double)
   if(use_double)
     target_compile_definitions("${module_name}" PRIVATE USE_DOUBLE)
   endif()
-  target_compile_options("${module_name}" PRIVATE -O3 -march=native
+  target_compile_options("${module_name}" PRIVATE -O3 -march=${HAGELSLAG_ARCH}
                                                   -fno-math-errno)
   target_link_libraries("${module_name}" PRIVATE OpenMP::OpenMP_CXX
                                                 hagelslag_tree_nsearch)
@@ -207,7 +218,7 @@ function(hagelslag_add_native_module precision use_double)
       "${HAGELSLAG_TREE_NSEARCH_DIR}/TreeNSearch/source"
       "${HAGELSLAG_TREE_NSEARCH_DIR}/extern")
     target_compile_options(
-      hagelslag_native_tests PRIVATE -O3 -march=native -fno-math-errno
+      hagelslag_native_tests PRIVATE -O3 -march=${HAGELSLAG_ARCH} -fno-math-errno
                                       -Wall -Wextra
                                       -Wpedantic -Werror)
     target_link_libraries(hagelslag_native_tests PRIVATE OpenMP::OpenMP_CXX

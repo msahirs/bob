@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).parent))
-from hagelslag.scenes.lid_driven_cavity import create_simulation
+from hagelslag.scenes.lid_driven_cavity import create_simulation, particle_spacing
 from plot_cavity_streamlines import cubic_kernel_2d
 
 DATA = Path(__file__).parent / "data"
@@ -32,9 +32,10 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--particles-per-axis", type=int, default=447)
     ap.add_argument("--end-time", type=float, default=150.0)
-    ap.add_argument("--vorticity", default="liu2021")
-    ap.add_argument("--boundary", default="akinci2012")
-    ap.add_argument("--viscosity-model", default="weiler2018")
+    ap.add_argument("--vorticity", default="none")
+    ap.add_argument("--boundary", default="bender2019")
+    ap.add_argument("--viscosity-model", default="morris1997")
+    ap.add_argument("--scheme", default="divergence_free")
     ap.add_argument("--log-every", type=int, default=500)
     ap.add_argument("--save-every", type=int, default=10000)
     ap.add_argument("--output-dir", type=Path, required=True)
@@ -48,7 +49,7 @@ def main() -> None:
         print(message, flush=True)
         log.write(message + "\n")
 
-    diameter = 1.0 / (args.particles_per_axis + 1)
+    diameter = particle_spacing(args.particles_per_axis, args.boundary)
     support_radius = 2.0 * diameter
 
     ghia_u = np.loadtxt(DATA / "ghia1982_u_centreline.txt", comments="#")
@@ -93,6 +94,7 @@ def main() -> None:
         vorticity_method=args.vorticity,
         viscosity_method=args.viscosity_model,
         boundary_method=args.boundary,
+        scheme=args.scheme,
     ) as simulation:
         say(f"particles={len(simulation.positions)} dt0={simulation.dt:.8f}")
         start = time.time()

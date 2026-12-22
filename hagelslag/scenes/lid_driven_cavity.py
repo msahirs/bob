@@ -1,9 +1,12 @@
 """2-D lid-driven cavity benchmark at Re = 1000.
 
-The Python scene composes two native Akinci boundary bodies: one stationary
-body carrying the left, right and bottom walls, and a lid with prescribed unit
-x velocity. Sampling, boundary volumes, neighbourhood search and all solver
-work remain native C++.
+The Python scene composes two native boundary bodies: one stationary body
+carrying the left, right and bottom walls, and a lid with prescribed unit x
+velocity. Sampling, boundary volumes, neighbourhood search and all solver work
+remain native C++.
+
+The defaults contain no model beyond the Navier-Stokes equations: the
+divergence_free scheme, exactly integrated walls and Morris viscosity.
 
 Run the smoke case:
 
@@ -35,17 +38,25 @@ WALL_LAYERS = 2
 BOUNDARY_SPACING_FACTOR = 1.0
 
 
+def particle_spacing(particles_per_axis: int, boundary_method: str) -> float:
+    """Spacing at which the fluid lattice exactly fills the unit cavity."""
+    if boundary_method == "bender2019":
+        return 1.0 / particles_per_axis
+    return 1.0 / (particles_per_axis + 1)
+
+
 def build_configuration(
     output_dir: str = "outputs/lid_driven_cavity",
     *,
     particles_per_axis: int = PARTICLES_PER_AXIS,
     vorticity_method: str = "none",
     vorticity_kinematic_viscosity: float = 0.05,
-    viscosity_method: str = "standard",
+    viscosity_method: str = "morris1997",
     viscosity: float = 1.0e-3,
     kernel_method: str = "cubic",
-    boundary_method: str = "akinci2012",
+    boundary_method: str = "bender2019",
     gradient_correction: bool = False,
+    scheme: str = "divergence_free",
 ) -> DamBreakConfig:
     """Return the cavity configuration; defaults are the Re=1000 benchmark.
 
@@ -64,27 +75,20 @@ def build_configuration(
     number is no longer nu alone and the run stops being comparable to a
     Ghia et al. reference.
     """
-    particle_diameter = 1.0 / (particles_per_axis + 1)
+    particle_diameter = particle_spacing(particles_per_axis, boundary_method)
+    # An exactly integrated wall is the face itself: the first particle sits
+    # half a spacing away from it. Akinci samples sit on the face and take up
+    # that half spacing, so the fluid starts a full one away. `fluid_min` is
+    # one spacing outside the first particle.
+    margin = 0.5 * particle_diameter if boundary_method == "bender2019" else 0.0
     cfl_time_step = 0.4 * particle_diameter / LID_SPEED
     return DamBreakConfig(
         domain_min=(0.0, 0.0, -0.5 * particle_diameter),
         domain_max=(1.0, 1.0, 0.5 * particle_diameter),
-        fluid_min=(0.0, 0.0, -0.5 * particle_diameter),
-        fluid_max=(1.0, 1.0, 0.5 * particle_diameter),
+        fluid_min=(-margin, -margin, -0.5 * particle_diameter),
+        fluid_max=(1.0 + margin, 1.0 + margin, 0.5 * particle_diameter),
         fluid_counts=(particles_per_axis, particles_per_axis, 1),
         particle_diameter=particle_diameter,
-        # m = rho0 * d^2, which is exact here rather than a fudge: particles
-        # sit at d, 2d, ... nd owning a d^2 cell each, so the fluid occupies
-        # (1-d)^2 and mass conservation gives m = rho0*(1-d)^2/n^2 = rho0*d^2.
-        #
-        # SPlisHSPlasH uses 0.8*rho0*d^2 (FluidModel::initMasses, "mass is
-        # slightly reduced to prevent pressure at the beginning of the
-        # simulation"). That works for its scenes, which settle under gravity
-        # onto a free surface and compact themselves to rho0. A closed
-        # gravity-free cavity has nothing to compact it, so 0.8 would leave the
-        # interior permanently at 800 kg/m^3 -- and DFSPH's constraint only
-        # resists compression, so it would never correct it.
-        fluid_volume_factor=1.0,
         boundary_sample_distance=BOUNDARY_SPACING_FACTOR * particle_diameter,
         boundary_method=boundary_method,
         sim2d=True,
@@ -127,6 +131,7 @@ def build_configuration(
         # trades ~0.01% of W(0) in table error for a cheaper evaluation.
         kernel_method=kernel_method,
         gradient_correction=gradient_correction,
+        scheme=scheme,
         output_dir=output_dir,
     )
 
@@ -138,10 +143,11 @@ def create_simulation(
     particles_per_axis: int = PARTICLES_PER_AXIS,
     vorticity_method: str = "none",
     vorticity_kinematic_viscosity: float = 0.05,
-    viscosity_method: str = "standard",
+    viscosity_method: str = "morris1997",
     kernel_method: str = "cubic",
-    boundary_method: str = "akinci2012",
+    boundary_method: str = "bender2019",
     gradient_correction: bool = False,
+    scheme: str = "divergence_free",
 ) -> DFSPH:
     def build_boundary_bodies(native, scene):
         def box_surface(closed_faces):
@@ -169,7 +175,10 @@ def create_simulation(
         # its sampler removes the shared corners, then drop the lid's end
         # points so the corners stay at rest (the non-leaky lid convention).
         walls = box_surface([1, 1, 1, 0, 0, 0])
-        lid = box_surface([0, 0, 0, 1, 0, 0])
+        # A volume-map lid ends where the side walls begin (2: another body
+        # continues there); the corners belong to the walls.
+        side = 2 if boundary_method == "bender2019" else 0
+        lid = box_surface([side, side, 0, 1, 0, 0])
 
         if boundary_method != "bender2019":
             samples = np.asarray(
@@ -199,6 +208,7 @@ def create_simulation(
             kernel_method=kernel_method,
             boundary_method=boundary_method,
             gradient_correction=gradient_correction,
+            scheme=scheme,
         ),
         build_boundary_bodies,
         precision=precision,
@@ -231,14 +241,23 @@ def main() -> None:
     parser.add_argument("--vorticity-viscosity", type=float, default=0.05)
     parser.add_argument(
         "--viscosity-model",
-        choices=("standard", "weiler2018", "bender2017"),
-        default="standard",
+        choices=(
+            "standard",
+            "weiler2018",
+            "bender2017",
+            "takahashi2015",
+            "morris1997",
+        ),
+        default="morris1997",
     )
     parser.add_argument(
         "--kernel", choices=("cubic", "precomputed_cubic"), default="cubic"
     )
     parser.add_argument(
-        "--boundary", choices=("akinci2012", "bender2019"), default="akinci2012"
+        "--boundary", choices=("akinci2012", "bender2019"), default="bender2019"
+    )
+    parser.add_argument(
+        "--scheme", choices=("dfsph", "divergence_free"), default="divergence_free"
     )
     parser.add_argument(
         "--gradient-correction",
@@ -261,6 +280,7 @@ def main() -> None:
         kernel_method=arguments.kernel,
         boundary_method=arguments.boundary,
         gradient_correction=arguments.gradient_correction,
+        scheme=arguments.scheme,
     )
     (output_directory / "config.json").write_text(
         json.dumps(asdict(configuration), indent=2)
@@ -287,6 +307,7 @@ def main() -> None:
         kernel_method=arguments.kernel,
         boundary_method=arguments.boundary,
         gradient_correction=arguments.gradient_correction,
+        scheme=arguments.scheme,
     ) as simulation:
         print(
             f"particles={len(simulation.positions)} Re=1000 "

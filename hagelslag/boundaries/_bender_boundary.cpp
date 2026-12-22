@@ -6,7 +6,10 @@
 
 #include <omp.h>
 
+#include "hagelslag/boundaries/_box_wall_integral.h"
 #include "hagelslag/boundaries/_rigid_vec3.h"
+#include "hagelslag/solvers/sph/_fluid_model.h"
+#include "hagelslag/solvers/sph/_kernels.h"
 
 namespace hagelslag {
 namespace {
@@ -244,6 +247,138 @@ inline void BoundaryPointVelocity(const BenderBoundaryView &b, const Real *x,
          b.rigid_angular_velocity[1] * rel[0];
 }
 
+// Recovery for a particle that has tunneled into the solid. Mirrors SPlisHSPlasH
+// TimeStep::computeVolumeAndBoundaryX's animateParticle recovery: drop the
+// boundary coupling for this step and walk the particle back out along the
+// surface normal in small steps.
+//
+// The coupling MUST be dropped rather than kept. The contact point for a
+// penetrated particle would be xi - dist*n, which for dist <= 0 lies on the
+// *fluid* side of xi, so xi - xj points into the solid and the pressure
+// acceleration -p_i*V_j*gradW then drives the particle further in -- a
+// penetrated particle could never recover.
+inline void RecoverTunneledParticle(const BenderBoundaryView &boundary,
+                                    const Real *xi, const Real *grad_local,
+                                    Real dist, Real *boundary_volume,
+                                    Real *position_out, Real *velocity_out,
+                                    int64_t &tunneled_count) {
+  Real normal[3];
+  RotateVectorToWorld(boundary, grad_local, normal);
+  const Real normal_len = std::sqrt(Dot3(normal, normal));
+  if (normal_len > Real{1.0e-5}) {
+    normal[0] /= normal_len;
+    normal[1] /= normal_len;
+    normal[2] /= normal_len;
+    Real delta = Real{2} * boundary.particle_radius - dist;
+    delta = std::min(delta, Real{0.1} * boundary.particle_radius);
+    position_out[0] = xi[0] + delta * normal[0];
+    position_out[1] = xi[1] + delta * normal[1];
+    position_out[2] = xi[2] + delta * normal[2];
+    velocity_out[0] = velocity_out[1] = velocity_out[2] = Real{0};
+  }
+  *boundary_volume = Real{0};
+  tunneled_count += 1;
+}
+
+// Signed distance to a box wall, positive on the fluid side, and its gradient,
+// both in the body frame.
+inline Real BoxSignedDistance(const BenderBoundaryView &b, const Real *local,
+                              Real *gradient) {
+  Real penetration[3] = {Real{0}, Real{0}, Real{0}};
+  Real penetration_squared = Real{0};
+  Real nearest = std::numeric_limits<Real>::infinity();
+  int nearest_face = -1;
+  for (int face = 0; face < 6; ++face) {
+    if (b.closed_faces[face] != kFaceClosed)
+      continue;
+    const int axis = face / 2;
+    const Real inward = face % 2 == 0 ? Real{1} : Real{-1};
+    const Real depth =
+        inward *
+        (local[axis] - (face % 2 == 0 ? b.box_min[axis] : b.box_max[axis]));
+    if (depth < nearest) {
+      nearest = depth;
+      nearest_face = face;
+    }
+    if (depth < Real{0}) {
+      penetration[axis] = -inward * depth;
+      penetration_squared += depth * depth;
+    }
+  }
+  gradient[0] = gradient[1] = gradient[2] = Real{0};
+  Real distance = nearest;
+  if (penetration_squared > Real{0}) {
+    const Real length = std::sqrt(penetration_squared);
+    distance = -length;
+    for (int axis = 0; axis < 3; ++axis)
+      gradient[axis] = penetration[axis] / length;
+  } else if (nearest_face >= 0) {
+    gradient[nearest_face / 2] = nearest_face % 2 == 0 ? Real{1} : Real{-1};
+  }
+  distance -= b.map_thickness;
+  if (b.solid_inside) {
+    for (int axis = 0; axis < 3; ++axis)
+      gradient[axis] = -gradient[axis];
+    return -distance;
+  }
+  return distance;
+}
+
+// Box walls: the density and density gradient of the whole solid are computed
+// exactly and handed to the solver as one equivalent contact, so a particle in
+// a corner sees the same rest density as one in the interior.
+inline void ProcessBoxParticle(const BenderBoundaryView &boundary,
+                               const Real *xi, const Real *local,
+                               Real *boundary_position, Real *boundary_volume,
+                               Real *boundary_velocity,
+                               Real *boundary_surface_distance,
+                               Real *position_out, Real *velocity_out,
+                               int64_t &active_boundary_count,
+                               int64_t &tunneled_count) {
+  const Real h = boundary.support_radius;
+  Real grad_local[3];
+  const Real dist = BoxSignedDistance(boundary, local, grad_local);
+  if (dist >= h)
+    return;
+  // The integral stays valid a little way into the solid, where it pushes the
+  // particle back through the pressure solve like anywhere else. Only a deep
+  // escape, where the integral saturates and loses its direction, needs the
+  // recovery push.
+  if (dist <= Real{-0.5} * h) {
+    RecoverTunneledParticle(boundary, xi, grad_local, dist, boundary_volume,
+                            position_out, velocity_out, tunneled_count);
+    return;
+  }
+  Real lambda = Real{0};
+  Real gradient[3];
+  boxWallIntegral(local, boundary.box_min, boundary.box_max,
+                  boundary.map_thickness, boundary.solid_inside,
+                  boundary.closed_faces, boundary.simulation_2d, h, lambda,
+                  gradient);
+  // Below this the wall changes the density by less than 0.001%.
+  if (!(lambda > Real{1.0e-5}))
+    return;
+  Real direction[3] = {Real{0}, Real{0}, Real{0}};
+  Real q = Real{0};
+  const Real slope = std::sqrt(Dot3(gradient, gradient));
+  if (slope * h > Real{1.0e-6} * lambda) {
+    q = cubicDistanceForRatio(std::min(slope * h / lambda, Real{100}));
+    RotateVectorToWorld(boundary, gradient, direction);
+    for (int axis = 0; axis < 3; ++axis)
+      direction[axis] /= slope;
+  }
+  const Real normalisation = boundary.simulation_2d
+                                 ? Real{40} / (Real{7} * kPi) / (h * h)
+                                 : Real{8} / kPi / (h * h * h);
+  for (int axis = 0; axis < 3; ++axis)
+    boundary_position[axis] = xi[axis] + q * h * direction[axis];
+  BoundaryPointVelocity(boundary, boundary_position, boundary_velocity);
+  if (boundary_surface_distance != nullptr)
+    *boundary_surface_distance = dist;
+  *boundary_volume = lambda / (normalisation * CubicKernelShape(q));
+  active_boundary_count += 1;
+}
+
 // Boundary state of one active fluid particle against one body. The contact
 // point and volume are overwritten only when the particle maps into the body's
 // contact band or has tunneled.
@@ -262,6 +397,13 @@ inline void ProcessBoundaryParticle(const BenderBoundaryView &boundary,
   Real cell_xi[3] = {Real{0}, Real{0}, Real{0}};
   if (!CellCoordinates(boundary, local, cell_id, cell_xi))
     return;
+  if (boundary.analytic_box) {
+    ProcessBoxParticle(boundary, xi, local, boundary_position, boundary_volume,
+                       boundary_velocity, boundary_surface_distance,
+                       position_out, velocity_out, active_boundary_count,
+                       tunneled_count);
+    return;
+  }
   // The volume map's signed-distance field already encodes solid_inside
   // (BoxVolumeMap negates raw phi at construction), so the sign must not be
   // flipped again here. A positive distance is the fluid side for both a
@@ -304,32 +446,8 @@ inline void ProcessBoundaryParticle(const BenderBoundaryView &boundary,
       active_boundary_count += 1;
     }
   } else if (dist <= Real{0}) {
-    // Particle has tunneled into the solid. Mirrors SPlisHSPlasH
-    // TimeStep::computeVolumeAndBoundaryX's animateParticle recovery: drop the
-    // boundary coupling for this step and walk the particle back out along the
-    // surface normal in small steps.
-    //
-    // The coupling MUST be dropped rather than kept. The contact point for a
-    // penetrated particle would be xi - dist*n, which for dist <= 0 lies on the
-    // *fluid* side of xi, so xi - xj points into the solid and the pressure
-    // acceleration -p_i*V_j*gradW then drives the particle further in -- a
-    // penetrated particle could never recover.
-    Real normal[3];
-    RotateVectorToWorld(boundary, grad_local, normal);
-    const Real normal_len = std::sqrt(Dot3(normal, normal));
-    if (normal_len > Real{1.0e-5}) {
-      normal[0] /= normal_len;
-      normal[1] /= normal_len;
-      normal[2] /= normal_len;
-      Real delta = Real{2} * boundary.particle_radius - dist;
-      delta = std::min(delta, Real{0.1} * boundary.particle_radius);
-      position_out[0] = xi[0] + delta * normal[0];
-      position_out[1] = xi[1] + delta * normal[1];
-      position_out[2] = xi[2] + delta * normal[2];
-      velocity_out[0] = velocity_out[1] = velocity_out[2] = Real{0};
-    }
-    *boundary_volume = Real{0};
-    tunneled_count += 1;
+    RecoverTunneledParticle(boundary, xi, grad_local, dist, boundary_volume,
+                            position_out, velocity_out, tunneled_count);
   }
   // The map includes eight support radii of padding; out-of-map particles have
   // no kernel interaction with this boundary in the current step.
@@ -347,6 +465,81 @@ inline void DefaultBoundarySlot(const Real *xi, Real *boundary_position,
   boundary_position[1] = xi[1];
   boundary_position[2] = xi[2];
   boundary_velocity[0] = boundary_velocity[1] = boundary_velocity[2] = Real{0};
+}
+
+// Removes the velocity component that would take particle i closer than its
+// radius to the wall with inward normal `normal_local`, `depth` away.
+inline void LimitAlongNormal(const BenderBoundaryView &boundary,
+                             const FluidModelView &fluid, int64_t body,
+                             int64_t i, const Real *normal_local, Real depth,
+                             Real time_step_size, int thread,
+                             Real *velocity) {
+  const Real *x = fluid.positions + 3 * i;
+  Real normal[3];
+  RotateVectorToWorld(boundary, normal_local, normal);
+  Real wall_velocity[3];
+  BoundaryPointVelocity(boundary, x, wall_velocity);
+  Real approach = Real{0};
+  for (int axis = 0; axis < 3; ++axis)
+    approach += (velocity[axis] - wall_velocity[axis]) * normal[axis];
+  const Real allowed =
+      -std::max(depth - boundary.particle_radius, Real{0}) / time_step_size;
+  if (!(approach < allowed))
+    return;
+  Real change[3];
+  for (int axis = 0; axis < 3; ++axis) {
+    change[axis] = (allowed - approach) * normal[axis];
+    velocity[axis] += change[axis];
+  }
+  if (fluid.body_force == nullptr || fluid.body_torque == nullptr ||
+      fluid.body_position == nullptr || !fluid.body_dynamic[body])
+    return;
+  const Real impulse_rate = fluid.density0 * fluid.volumes[i] / time_step_size;
+  const Real *center = fluid.body_position + 3 * body;
+  Real force[3], arm[3];
+  for (int axis = 0; axis < 3; ++axis) {
+    force[axis] = -impulse_rate * change[axis];
+    arm[axis] = x[axis] - depth * normal[axis] - center[axis];
+  }
+  const int64_t base = fluid.bodyForceBase(body, thread);
+  for (int axis = 0; axis < 3; ++axis)
+    fluid.body_force[base + axis] += force[axis];
+  fluid.body_torque[base] += arm[1] * force[2] - arm[2] * force[1];
+  fluid.body_torque[base + 1] += arm[2] * force[0] - arm[0] * force[2];
+  fluid.body_torque[base + 2] += arm[0] * force[1] - arm[1] * force[0];
+}
+
+inline void LimitParticleApproach(const BenderBoundaryView &boundary,
+                                  const FluidModelView &fluid, int64_t body,
+                                  int64_t i, Real time_step_size, int thread,
+                                  Real *velocity) {
+  if (!boundary.analytic_box)
+    return;
+  Real local[3];
+  WorldToLocal(boundary, fluid.positions + 3 * i, local);
+  if (boundary.solid_inside) {
+    Real normal[3];
+    const Real depth = BoxSignedDistance(boundary, local, normal);
+    if (depth < boundary.support_radius)
+      LimitAlongNormal(boundary, fluid, body, i, normal, depth,
+                       time_step_size, thread, velocity);
+    return;
+  }
+  // A container: every closed face on its own, so edges and corners are exact.
+  for (int face = 0; face < 6; ++face) {
+    if (boundary.closed_faces[face] != kFaceClosed)
+      continue;
+    const int axis = face / 2;
+    Real normal[3] = {Real{0}, Real{0}, Real{0}};
+    normal[axis] = face % 2 == 0 ? Real{1} : Real{-1};
+    const Real plane =
+        face % 2 == 0 ? boundary.box_min[axis] : boundary.box_max[axis];
+    const Real depth =
+        normal[axis] * (local[axis] - plane) - boundary.map_thickness;
+    if (depth < boundary.support_radius)
+      LimitAlongNormal(boundary, fluid, body, i, normal, depth,
+                       time_step_size, thread, velocity);
+  }
 }
 
 // Extracts body b's single-body view from a batched, offset-indexed batch view.
@@ -372,7 +565,10 @@ inline BenderBoundaryView ViewForBody(const BenderBoundaryBatchView &batch,
   v.map_thickness = batch.map_thickness[b];
   v.solid_inside = batch.solid_inside[b] != 0;
   for (int f = 0; f < 6; ++f)
-    v.closed_faces[f] = batch.closed_faces[6 * b + f] != 0;
+    v.closed_faces[f] = batch.closed_faces[6 * b + f];
+  v.analytic_box = batch.contact_geometry_kinds != nullptr &&
+                   batch.contact_geometry_kinds[b] != 1;
+  v.simulation_2d = batch.simulation_2d;
   return v;
 }
 
@@ -488,6 +684,71 @@ void computeBenderBoundaryStateBatchedReplay(
   diagnostics[21] = Real{0};
   diagnostics[22] = static_cast<Real>(active_boundary_count);
   diagnostics[23] = static_cast<Real>(tunneled_count);
+}
+
+int containerWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
+                       const Real *x, const Real *gradient, WallFace *faces) {
+  return containerWallFaces(ViewForBody(batch, body), body, x, gradient, faces);
+}
+
+int containerWallFaces(const BenderBoundaryView &boundary, int64_t body,
+                       const Real *x, const Real *gradient, WallFace *faces) {
+  if (!boundary.analytic_box || boundary.solid_inside)
+    return 0;
+  Real local[3];
+  WorldToLocal(boundary, x, local);
+  int count = 0;
+  for (int axis = 0; axis < 3; ++axis) {
+    // Body axes are the columns of the rotation.
+    const Real *r = boundary.rigid_rotation;
+    const Real direction[3] = {r[axis], r[3 + axis], r[6 + axis]};
+    const Real slope = Dot3(gradient, direction);
+    if (slope == Real{0})
+      continue;
+    const int face = 2 * axis + (slope > Real{0} ? 1 : 0);
+    if (boundary.closed_faces[face] != kFaceClosed)
+      continue;
+    const Real inward = slope > Real{0} ? Real{-1} : Real{1};
+    const Real plane =
+        slope > Real{0} ? boundary.box_max[axis] : boundary.box_min[axis];
+    const Real distance = std::max(
+        inward * (local[axis] - plane) - boundary.map_thickness, Real{0});
+    if (distance >= boundary.support_radius)
+      continue;
+    WallFace &result = faces[count++];
+    for (int c = 0; c < 3; ++c)
+      result.normal[c] = inward * direction[c];
+    result.flux = std::fabs(slope);
+    result.distance = distance;
+    result.body = body;
+  }
+  return count;
+}
+
+void limitWallApproach(const BenderBoundaryBatchView &batch,
+                       const FluidModelView &fluid, Real time_step_size,
+                       Real *velocities, bool parallel) {
+  if (!(time_step_size > Real{0}))
+    return;
+  if (parallel) {
+#pragma omp parallel for schedule(static)
+    for (int64_t i = 0; i < fluid.active_count; ++i) {
+      if (!fluid.active[i])
+        continue;
+      for (int64_t body = 0; body < batch.body_count; ++body)
+        LimitParticleApproach(ViewForBody(batch, body), fluid, body, i,
+                              time_step_size, omp_get_thread_num(),
+                              velocities + 3 * i);
+    }
+    return;
+  }
+  for (int64_t i = 0; i < fluid.active_count; ++i) {
+    if (!fluid.active[i])
+      continue;
+    for (int64_t body = 0; body < batch.body_count; ++body)
+      LimitParticleApproach(ViewForBody(batch, body), fluid, body, i,
+                            time_step_size, 0, velocities + 3 * i);
+  }
 }
 
 } // namespace hagelslag

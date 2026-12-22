@@ -24,14 +24,6 @@ struct FluidBlock {
   std::array<Real, 3> initial_angular_velocity{};
   Real particle_diameter = Real{0};
   // Fraction of the particle's lattice cell that its mass represents.
-  // SPlisHSPlasH FluidModel::initMasses hardcodes 0.8: "mass is slightly
-  // reduced to prevent pressure at the beginning of the simulation". That is a
-  // free-surface convenience -- the fluid compacts under gravity until it
-  // reaches rest density. A closed, gravity-free domain never compacts, so it
-  // would sit permanently at 0.8*rho0, where DFSPH's one-sided density
-  // constraint produces no pressure at all. Such scenes must raise this to the
-  // value that makes the initial sampling a genuine rest state.
-  Real volume_factor = Real{0.8};
   VolumeSamplingMode sampling_mode = VolumeSamplingMode::Cubic;
   bool simulation_2d = false;
 };

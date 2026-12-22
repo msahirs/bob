@@ -44,6 +44,14 @@ struct DFSPHParameters {
   bool divergence_warmstart = true;
   // See DFSPHProjectionParameters::free_surface.
   bool free_surface = true;
+  // Selects the scheme of _time_step_divergence_free.cpp. It reads the
+  // tolerances and iteration limits above ("divergence" for the velocity
+  // projection, "density"/"pressure" for the position correction); relaxation
+  // does not apply.
+  bool divergence_free_scheme = false;
+  // Weight of the new half step in the projected velocity of that scheme when
+  // there is no free surface; 1/2 is energy conserving.
+  Real projection_theta = Real{0.6};
 };
 
 // One particle's DFSPH factor. Exposed so the standalone pass below and the
@@ -63,6 +71,9 @@ public:
   std::unique_ptr<StepRecord> recordStep() override;
 
   SimulationDataDFSPH &simulationData() { return simulation_data_; }
+
+  // Pressure of the last step in pascals, one value per particle.
+  Real *physicalPressure();
 
   // Accumulated worst-case particle displacement since the last spatial
   // sort; see NeighborhoodSearch::sort.
@@ -104,10 +115,22 @@ public:
 private:
   bool sortParticles();
   void updateDensityAndFactor();
+  void stepDivergenceFree();
+  bool usesWallFaces() const;
+  // 2 |g| H over the fluid's height H: the square of the Torricelli speed. A
+  // fluid at rest under a deep column needs a small step although nothing
+  // moves yet, because particle arrangements under pressure react at
+  // sqrt(p / rho); the CFL condition has to resolve that. Zero without
+  // gravity. It is taken from the column height, not from the solved pressure:
+  // the density solve's multiplier contains a drift correction growing as
+  // 1/dt^2, which would feed back into ever smaller steps.
+  Real gravitySpeedSquared() const;
 
   DFSPHParameters parameters_;
   SimulationDataDFSPH simulation_data_;
   DFSPHStepRecord *active_step_record_ = nullptr;
+  // The dfsph scheme stores its multipliers scaled by powers of this step.
+  Real last_time_step_size_ = Real{0};
 };
 
 } // namespace hagelslag

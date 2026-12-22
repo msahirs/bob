@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include <omp.h>
 
@@ -688,25 +689,34 @@ applyWith(const FluidModelView &fluid, const SimulationParameters &parameters,
   const std::int64_t particle_count = fluid.active_count;
   computeRightHandSide(fluid, parameters, dt, velocity_difference, rhs,
                        solution, loop);
+  // The tolerance is relative to the viscous change, i.e. to the residual of
+  // the unchanged velocity field. Relative to the right-hand side itself the
+  // solve accepted its initial guess, and applied no viscosity at all,
+  // whenever viscosity changed the velocity by less than that fraction in one
+  // step. The floor keeps a vanishing viscous force from iterating on
+  // round-off.
+  matrixVectorProduct(fluid, parameters, dt, fluid.velocities,
+                      matrix_search_direction, loop);
+  const ResidualProducts unchanged = initializeResidualAndNorms(
+      rhs, matrix_search_direction, residual, particle_count, loop);
+  const Real tolerance = std::max(
+      parameters.maximum_viscosity_error * std::sqrt(unchanged.squared_norm),
+      Real{16} * std::numeric_limits<Real>::epsilon() *
+          std::sqrt(unchanged.preconditioned));
+
   matrixVectorProduct(fluid, parameters, dt, solution, matrix_search_direction,
                       loop);
   ResidualProducts residual_products = initializeResidualAndNorms(
       rhs, matrix_search_direction, residual, particle_count, loop);
-  const Real rhs_norm = std::sqrt(residual_products.preconditioned);
-  const Real tolerance = parameters.maximum_viscosity_error * rhs_norm;
 
   // The convergence test needs the residual alone. The preconditioner only
   // changes how fast the iteration converges, never what it converges to, so
   // building it before the test is work that is thrown away whenever the
   // initial guess already satisfies the tolerance.
   //
-  // That is not a corner case here, it is the common one: with a small
-  // viscosity the system is close to the identity, the previous step's
-  // velocities are already a converged solution, and this solve exits at zero
-  // iterations on every step of the dam break. It was still paying for
-  // computeInverseDiagonal -- a full edge sweep plus a 3x3 inverse per
-  // particle -- and for applying that preconditioner, every step, to reach a
-  // loop that never ran.
+  // With a steady viscous force the warm start often already is a solution,
+  // and computeInverseDiagonal -- a full edge sweep plus a 3x3 inverse per
+  // particle -- would then be paid for a loop that never runs.
   Real residual_preconditioned = Real{0};
   std::int64_t iteration = 0;
   if (parameters.maximum_viscosity_iterations > 0 &&

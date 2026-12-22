@@ -181,6 +181,24 @@ void requireBodyInsideDomain(const RigidBoundaryBody &body,
   }
 }
 
+// The sampled walls of a container are known planes; the solver uses them for
+// wall normals and distances.
+void describeContainer(const std::array<Real, 3> &domain_minimum,
+                       const std::array<Real, 3> &domain_maximum,
+                       const std::array<std::int32_t, 6> &closed_faces,
+                       bool simulation_2d, RigidBoundaryBody &body) {
+  BenderBoundaryMap &map = body.bender_boundary_map;
+  for (int axis = 0; axis < 3; ++axis) {
+    map.box_min[axis] = domain_minimum[axis] - body.position[axis];
+    map.box_max[axis] = domain_maximum[axis] - body.position[axis];
+  }
+  map.closed_faces = closed_faces;
+  if (simulation_2d)
+    map.closed_faces[4] = map.closed_faces[5] = 0;
+  map.solid_inside = false;
+  map.contact_geometry_kind = 2;
+}
+
 } // namespace
 
 FluidInitialState SceneLoader::sampleFluidBlock(const FluidBlock &fluid_block) {
@@ -251,7 +269,6 @@ SceneLoader::resolveDamBreakScene(const DamBreakSceneParameters &parameters) {
   fluid_block.initial_angular_velocity =
       parameters.initial_fluid_angular_velocity;
   fluid_block.sampling_mode = parameters.volume_sampling_mode;
-  fluid_block.volume_factor = parameters.fluid_volume_factor;
   fluid_block.simulation_2d = parameters.simulation_2d;
 
   Real particle_diameter = parameters.simulation_parameters.particle_diameter;
@@ -329,7 +346,7 @@ SceneLoader::loadDamBreakScene(const DamBreakSceneParameters &parameters,
   }
   if (scene.boundary_handling_method == BoundaryHandlingMethod::Akinci2012) {
     dynamic_bodies.insert(dynamic_bodies.begin(),
-                          createAkinciBoxBoundarySurface(
+                          createAkinciBoxLatticeWalls(
                               scene.domain_minimum, scene.domain_maximum,
                               scene.boundary_particle_spacing,
                               scene.boundary_map_parameters,
@@ -363,6 +380,70 @@ std::unique_ptr<BoundaryModel> SceneLoader::createAkinciBoxBoundary(
                               map_parameters.simulation_2d, kernel_method);
 }
 
+RigidBoundaryBody SceneLoader::createAkinciBoxLatticeWalls(
+    const std::array<Real, 3> &domain_minimum,
+    const std::array<Real, 3> &domain_maximum, Real particle_spacing,
+    const BoundaryMapParameters &map_parameters,
+    const std::array<std::int32_t, 6> &closed_faces) {
+  constexpr int kLayers = 2;
+  const int dimension = map_parameters.simulation_2d ? 2 : 3;
+  RigidBoundaryBody result;
+  for (int axis = 0; axis < 3; ++axis) {
+    result.position[axis] =
+        Real{0.5} * (domain_minimum[axis] + domain_maximum[axis]);
+  }
+
+  // Per axis: lattice coordinates and, for those outside the domain, the face
+  // they lie behind (-1 inside).
+  std::array<std::vector<std::pair<Real, int>>, 3> axes;
+  for (int axis = 0; axis < 3; ++axis) {
+    if (axis >= dimension) {
+      axes[axis] = {{Real{0}, -1}};
+      continue;
+    }
+    for (int layer = 0; layer < kLayers; ++layer) {
+      const Real offset =
+          (static_cast<Real>(layer) + Real{0.5}) * particle_spacing;
+      axes[axis].push_back({domain_minimum[axis] - offset, 2 * axis});
+      axes[axis].push_back({domain_maximum[axis] + offset, 2 * axis + 1});
+    }
+    for (Real coordinate = domain_minimum[axis] + Real{0.5} * particle_spacing;
+         coordinate < domain_maximum[axis] - Real{0.25} * particle_spacing;
+         coordinate += particle_spacing)
+      axes[axis].push_back({coordinate, -1});
+  }
+
+  for (const auto &[x, x_face] : axes[0]) {
+    for (const auto &[y, y_face] : axes[1]) {
+      for (const auto &[z, z_face] : axes[2]) {
+        bool outside = false, open = false;
+        for (const int face : {x_face, y_face, z_face}) {
+          if (face < 0)
+            continue;
+          outside = true;
+          open = open || closed_faces[face] == 0;
+        }
+        if (!outside || open)
+          continue;
+        const std::array<Real, 3> point = {x, y, z};
+        for (int axis = 0; axis < 3; ++axis)
+          result.akinci_boundary_particles.push_back(point[axis] -
+                                                     result.position[axis]);
+      }
+    }
+  }
+  // The 2-D plane stays at z = 0 whatever the domain's z extent.
+  if (map_parameters.simulation_2d) {
+    for (std::size_t entry = 2; entry < result.akinci_boundary_particles.size();
+         entry += 3)
+      result.akinci_boundary_particles[entry] = -result.position[2];
+  }
+  result.akinci_sample_volume = std::pow(particle_spacing, dimension);
+  describeContainer(domain_minimum, domain_maximum, closed_faces,
+                    map_parameters.simulation_2d, result);
+  return result;
+}
+
 RigidBoundaryBody SceneLoader::createAkinciBoxBoundarySurface(
     const std::array<Real, 3> &domain_minimum,
     const std::array<Real, 3> &domain_maximum, Real particle_spacing,
@@ -381,6 +462,8 @@ RigidBoundaryBody SceneLoader::createAkinciBoxBoundarySurface(
     result.akinci_boundary_particles[entry] = world_positions[entry] -
                                                result.position[entry % 3];
   }
+  describeContainer(domain_minimum, domain_maximum, closed_faces,
+                    map_parameters.simulation_2d, result);
   return result;
 }
 

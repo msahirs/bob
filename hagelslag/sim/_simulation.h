@@ -73,6 +73,10 @@ public:
     return gradient_correction_matrices_;
   }
 
+  // Recomputes the wall faces for the current positions; fluidModelView() then
+  // carries them.
+  void updateWallFaces();
+
   FluidModelView fluidModelView() const;
 
 private:
@@ -89,6 +93,8 @@ private:
   std::vector<Real> kernel_gradients_;
   std::vector<Real> kernel_gradient_scales_;
   std::vector<Real> gradient_correction_matrices_;
+  WallFaceList wall_faces_;
+  bool has_wall_faces_ = false;
 };
 
 } // namespace hagelslag

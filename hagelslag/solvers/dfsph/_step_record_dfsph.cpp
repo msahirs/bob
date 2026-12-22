@@ -33,6 +33,7 @@ struct DFSPHTransitionContext {
   std::int64_t divergence_iterations = 0;
   std::int64_t pressure_iterations = 0;
   bool simulation_2d = false;
+  Real boundary_pressure_weight = Real{1};
   SimulationParameters simulation_parameters;
   DFSPHProjectionParameters divergence_parameters;
   DFSPHProjectionParameters pressure_parameters;
@@ -80,6 +81,7 @@ struct DFSPHTransitionContext {
   std::vector<Real> map_thickness;
   std::vector<std::int32_t> map_solid_inside;
   std::vector<std::int32_t> map_closed_faces;
+  std::vector<std::int32_t> map_contact_geometry_kinds;
 };
 
 struct DFSPHTransitionContextView {
@@ -93,6 +95,7 @@ struct DFSPHTransitionContextView {
   std::int64_t divergence_iterations;
   std::int64_t pressure_iterations;
   bool simulation_2d;
+  Real boundary_pressure_weight;
   bool recompute_akinci_boundary;
   bool recompute_bender_boundary;
   SimulationParameters simulation_parameters;
@@ -135,6 +138,7 @@ struct DFSPHTransitionContextView {
   const Real *map_thickness;
   const std::int32_t *map_solid_inside;
   const std::int32_t *map_closed_faces;
+  const std::int32_t *map_contact_geometry_kinds;
 };
 
 struct DFSPHTransitionState {
@@ -339,6 +343,7 @@ DFSPHTransitionContextView contextView(const DFSPHTransitionContext &context) {
           context.divergence_iterations,
           context.pressure_iterations,
           context.simulation_2d,
+          context.boundary_pressure_weight,
           context.recompute_akinci_boundary,
           context.recompute_bender_boundary,
           context.simulation_parameters,
@@ -380,7 +385,37 @@ DFSPHTransitionContextView contextView(const DFSPHTransitionContext &context) {
           context.map_particle_radius.data(),
           context.map_thickness.data(),
           context.map_solid_inside.data(),
-          context.map_closed_faces.data()};
+          context.map_closed_faces.data(),
+          context.map_contact_geometry_kinds.data()};
+}
+
+inline BenderBoundaryBatchView
+benderBatchView(const DFSPHTransitionContextView &context) {
+  return {
+      context.boundary_body_count,
+      context.body_positions,
+      context.body_rotations,
+      context.body_velocities,
+      context.body_angular_velocities,
+      context.box_min,
+      context.box_max,
+      context.map_domain_min,
+      context.map_domain_max,
+      context.map_resolution,
+      context.map_cell_size,
+      context.map_inverse_cell_size,
+      context.map_cell_offsets,
+      context.map_cells,
+      context.map_node_offsets,
+      context.signed_distance_nodes,
+      context.volume_nodes,
+      context.map_support_radius,
+      context.map_particle_radius,
+      context.map_thickness,
+      context.map_solid_inside,
+      context.map_closed_faces,
+      context.map_contact_geometry_kinds,
+      context.simulation_2d};
 }
 
 __attribute__((noinline)) void
@@ -401,29 +436,7 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   }
 
   if (context->recompute_bender_boundary) {
-    const BenderBoundaryBatchView boundary_batch{
-        context->boundary_body_count,
-        context->body_positions,
-        context->body_rotations,
-        context->body_velocities,
-        context->body_angular_velocities,
-        context->box_min,
-        context->box_max,
-        context->map_domain_min,
-        context->map_domain_max,
-        context->map_resolution,
-        context->map_cell_size,
-        context->map_inverse_cell_size,
-        context->map_cell_offsets,
-        context->map_cells,
-        context->map_node_offsets,
-        context->signed_distance_nodes,
-        context->volume_nodes,
-        context->map_support_radius,
-        context->map_particle_radius,
-        context->map_thickness,
-        context->map_solid_inside,
-        context->map_closed_faces};
+    const BenderBoundaryBatchView boundary_batch = benderBatchView(*context);
     computeBenderBoundaryStateBatchedReplay(
         state->positions, state->velocities, context->active, particle_count,
         particle_count, boundary_batch, state->boundary_positions,
@@ -486,6 +499,7 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
   fluid.density0 = simulation_parameters.rest_density;
   fluid.support_radius = simulation_parameters.support_radius;
   fluid.sim2d = context->simulation_2d;
+  fluid.boundary_pressure_weight = context->boundary_pressure_weight;
   fluid.kernel_method = simulation_parameters.kernel_method;
   fluid.neighborhood = {
       context->fluid_neighbor_offsets,
@@ -558,6 +572,11 @@ evaluateDFSPHStateTransition(const DFSPHTransitionContextView *context,
       fluid, simulation_data, context->time_step_size,
       context->pressure_parameters, context->pressure_iterations,
       state->output_velocities, state->pressure_multipliers);
+  if (context->recompute_bender_boundary) {
+    fluid.velocities = state->output_velocities;
+    limitWallApproach(benderBatchView(*context), fluid, context->time_step_size,
+                      state->output_velocities, false);
+  }
   for (std::int64_t particle = 0; particle < particle_count; ++particle) {
     state->integrated_pressure_multipliers[particle] =
         state->pressure_multipliers[particle];
@@ -644,6 +663,8 @@ DFSPHTransitionContext makeShadowContext(const DFSPHTransitionContext &primal) {
   resizeShadowField(primal.map_thickness, shadow.map_thickness);
   resizeShadowField(primal.map_solid_inside, shadow.map_solid_inside);
   resizeShadowField(primal.map_closed_faces, shadow.map_closed_faces);
+  resizeShadowField(primal.map_contact_geometry_kinds,
+                    shadow.map_contact_geometry_kinds);
   return shadow;
 }
 
@@ -685,6 +706,7 @@ void DFSPHStepRecord::captureInitialState(const FluidModelView &fluid) {
   DFSPHTransitionContext &context = implementation_->context;
   context.particle_count = fluid.active_count;
   context.simulation_2d = fluid.sim2d;
+  context.boundary_pressure_weight = fluid.boundary_pressure_weight;
   context.positions.assign(fluid.positions,
                            fluid.positions + 3 * fluid.active_count);
   context.velocities.assign(fluid.velocities,
@@ -833,6 +855,8 @@ void DFSPHStepRecord::capture(const FluidModelView &fluid,
                     context.map_solid_inside);
   copyOptionalField(boundary.map_closed_faces, 6 * boundary.body_count,
                     context.map_closed_faces);
+  copyOptionalField(boundary.map_contact_geometry_kinds, boundary.body_count,
+                    context.map_contact_geometry_kinds);
 }
 
 void DFSPHStepRecord::complete(std::int64_t divergence_iterations,

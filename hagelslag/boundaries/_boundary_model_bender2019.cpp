@@ -1,4 +1,5 @@
 #include "hagelslag/boundaries/_boundary_model_bender2019.h"
+#include "hagelslag/boundaries/_box_wall_integral.h"
 
 #include <algorithm>
 
@@ -36,6 +37,7 @@ BoundaryReplayView BoundaryModelBender2019::replayView() const {
   view.map_thickness = batch.map_thickness;
   view.map_solid_inside = batch.solid_inside;
   view.map_closed_faces = batch.closed_faces;
+  view.map_contact_geometry_kinds = batch.contact_geometry_kinds;
   return view;
 }
 namespace {
@@ -77,6 +79,7 @@ BoundaryModelBender2019::BoundaryModelBender2019(
                                   Real{0}),
       updated_fluid_positions_(3 * fluid_particle_count, Real{0}),
       updated_fluid_velocities_(3 * fluid_particle_count, Real{0}) {
+  buildBoxWallTables();
   for (std::size_t body = 0; body < bodies.size(); ++body) {
     RigidBoundaryBody &descriptor = bodies[body];
     std::copy(descriptor.position.begin(), descriptor.position.end(),
@@ -182,7 +185,9 @@ BenderBoundaryBatchView BoundaryModelBender2019::boundaryBatchView() const {
           particle_radii_.data(),
           thicknesses_.data(),
           solid_inside_.data(),
-          closed_faces_.data()};
+          closed_faces_.data(),
+          contact_geometry_kinds_.data(),
+          simulation_2d_};
 }
 
 void BoundaryModelBender2019::update(FluidModel &fluid_model,
@@ -209,6 +214,17 @@ void BoundaryModelBender2019::addToFluidModelView(FluidModelView &view) {
   // points of Bender et al. 2020 Sec. 4.4, each carrying the Adami et al.
   // (2012) mirrored velocity rather than Eq. 17's raw body velocity.
   view.boundary_no_slip = true;
+  // Exactly integrated walls carry the mirrored fluid state: p_wall = p_i and
+  // v_wall = 2 v_body - v_i, which doubles the wall term of the pressure force
+  // and of the divergence. With a single count a uniform pressure pushes fluid
+  // into the wall and a submerged body feels half its buoyancy. Sampled shapes
+  // keep their single-count contact heuristic.
+  view.boundary_pressure_weight =
+      std::none_of(contact_geometry_kinds_.begin(),
+                   contact_geometry_kinds_.end(),
+                   [](std::int32_t kind) { return kind == 1; })
+          ? Real{2}
+          : Real{1};
   view.boundary_volumes = boundary_volumes_.data();
   view.boundary_count = fluid_particle_count_;
   view.boundary_body_count = body_count_;
@@ -222,6 +238,19 @@ void BoundaryModelBender2019::addToFluidModelView(FluidModelView &view) {
   view.body_torque = has_dynamic_body_ ? reaction_torques_.data() : nullptr;
   view.force_thread_stride = force_thread_count_;
   view.force_slot_reals = force_slot_size_;
+}
+
+void BoundaryModelBender2019::limitWallApproach(const FluidModelView &fluid,
+                                                Real time_step_size,
+                                                Real *velocities) {
+  hagelslag::limitWallApproach(boundaryBatchView(), fluid, time_step_size,
+                               velocities, true);
+}
+
+int BoundaryModelBender2019::wallFaces(std::int64_t body, const Real *x,
+                                       const Real *gradient,
+                                       WallFace *faces) const {
+  return containerWallFaces(boundaryBatchView(), body, x, gradient, faces);
 }
 
 void BoundaryModelBender2019::clearReactionForces() {

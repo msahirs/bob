@@ -2,9 +2,12 @@
 
 #include <cstdint>
 
+#include "hagelslag/boundaries/_wall_face.h"
 #include "hagelslag/solvers/sph/_types.h"
 
 namespace hagelslag {
+
+struct FluidModelView;
 
 struct BenderBoundaryView {
   const Real *rigid_position = nullptr;
@@ -25,7 +28,11 @@ struct BenderBoundaryView {
   Real particle_radius = Real{0};
   Real map_thickness = Real{0};
   bool solid_inside = false;
-  bool closed_faces[6] = {true, true, true, true, true, true};
+  int32_t closed_faces[6] = {1, 1, 1, 1, 1, 1}; // see kFaceClosed
+  // The geometry is a known box, so the wall is integrated exactly rather than
+  // read from the sampled maps above.
+  bool analytic_box = false;
+  bool simulation_2d = false;
 };
 
 // Per-body arrays for a batched boundary update. Fixed-size fields are stacked
@@ -56,6 +63,10 @@ struct BenderBoundaryBatchView {
   const Real *map_thickness = nullptr;         // [B]
   const int32_t *solid_inside = nullptr;       // [B]
   const int32_t *closed_faces = nullptr;       // [B,6]
+  // [B]; 0 solid box, 1 sampled shape, 2 container box. Boxes use the exact
+  // wall integral, which needs buildBoxWallTables() to have run.
+  const int32_t *contact_geometry_kinds = nullptr;
+  bool simulation_2d = false;
 };
 
 // Runs the boundary update for every body in one call. Only the contact point
@@ -75,5 +86,23 @@ void computeBenderBoundaryStateBatchedReplay(
     Real *boundary_positions, Real *boundary_volumes,
     Real *boundary_velocities, Real *boundary_surface_distances,
     Real *diagnostics);
+
+// A box wall is impermeable: no particle is moved closer to it than the
+// particle's own radius. The density constraint cannot ensure that, because a
+// splash particle with few neighbours is below rest density even when it
+// touches a wall. Only the part of the normal velocity (relative to the wall)
+// that would cross that distance within dt is removed: no bounce, no
+// tangential change. Dynamic bodies receive the reaction. Sampled shapes are
+// left alone. `parallel` is false for the differentiable replay.
+// The faces of a container near x, one per axis along which grad(lambda) points
+// at a closed face. Returns 0 for every other body.
+int containerWallFaces(const BenderBoundaryBatchView &batch, int64_t body,
+                       const Real *x, const Real *gradient, WallFace *faces);
+int containerWallFaces(const BenderBoundaryView &boundary, int64_t body,
+                       const Real *x, const Real *gradient, WallFace *faces);
+
+void limitWallApproach(const BenderBoundaryBatchView &batch,
+                       const FluidModelView &fluid, Real time_step_size,
+                       Real *velocities, bool parallel);
 
 } // namespace hagelslag

@@ -58,6 +58,10 @@ public:
 
   void beginFluidStep() override;
   void accumulateFluidReaction() override;
+  int wallFaces(std::int64_t body, const Real *x, const Real *gradient,
+                WallFace *faces) const override;
+  void limitWallApproach(const FluidModelView &fluid, Real time_step_size,
+                         Real *velocities) override;
   void integrateRigidBodies(Real time_step_size, const Real *gravity,
                             Real contact_tolerance,
                             int maximum_contact_iterations,

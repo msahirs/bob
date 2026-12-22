@@ -178,6 +178,7 @@ class DFSPH:
             "bender2017": self._native.ViscosityMethod.Bender2017,
             "weiler2018": self._native.ViscosityMethod.Weiler2018,
             "takahashi2015": self._native.ViscosityMethod.Takahashi2015,
+            "morris1997": self._native.ViscosityMethod.Morris1997,
         }
         parameters.viscosity_method = viscosity_methods[
             self.config.viscosity_method.lower()
@@ -242,7 +243,6 @@ class DFSPH:
             self._native.VolumeSamplingMode.HexagonalClosePacked,
         )
         scene.volume_sampling_mode = sampling_modes[self.config.fluid_block_mode]
-        scene.fluid_volume_factor = float(self.config.fluid_volume_factor)
         boundary_methods = {
             "akinci2012": self._native.BoundaryHandlingMethod.Akinci2012,
             "bender2019": self._native.BoundaryHandlingMethod.Bender2019,
@@ -314,6 +314,8 @@ class DFSPH:
         parameters.pressure_warmstart = self.config.enable_pressure_warmstart
         parameters.divergence_warmstart = self.config.enable_divergence_warmstart
         parameters.free_surface = self.config.free_surface
+        parameters.divergence_free_scheme = self.config.scheme == "divergence_free"
+        parameters.projection_theta = self.config.projection_theta
         return parameters
 
     @property

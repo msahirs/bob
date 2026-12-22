@@ -1,0 +1,21 @@
+# Martin & Moyce, 'An experimental study of the collapse of liquid columns on a
+# rigid horizontal plane', Phil. Trans. R. Soc. A 244 (1952) 312-324, as plotted in
+# Fig. 12 of Lobovsky et al., J. Fluids Struct. 48 (2014), arXiv:1308.0115.
+# Water column H = 0.057 m.
+# t (g/H)^(1/2)   surge front x/H, measured from the initial column face
+0.4298 0.1100
+0.6198 0.2201
+0.7999 0.4401
+0.9699 0.6700
+1.1399 0.8901
+1.2897 1.1102
+1.4499 1.3302
+1.6199 1.5601
+1.7599 1.7802
+1.9300 2.0003
+2.0700 2.2203
+2.2400 2.4404
+2.3999 2.6703
+2.5399 2.8904
+2.7099 3.1104
+2.8698 3.3305

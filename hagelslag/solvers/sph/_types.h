@@ -19,6 +19,7 @@ enum class ViscosityMethod : std::int32_t {
   Bender2017 = 2,
   Weiler2018 = 3,
   Takahashi2015 = 4,
+  Morris1997 = 5,
 };
 
 enum class KernelMethod : std::int32_t {

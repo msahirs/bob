@@ -13,6 +13,11 @@ namespace hagelslag {
 struct RigidBoundaryBody {
   BenderBoundaryMap bender_boundary_map;
   std::vector<Real> akinci_boundary_particles;
+  // Volume of every Akinci sample of this body. 0 estimates it from the
+  // sample spacing, V_b = 1 / sum_b' W_bb' (Akinci et al. 2012), which is for
+  // a single sheet on a surface; samples that fill a lattice behind a wall
+  // own their lattice cell instead.
+  Real akinci_sample_volume = Real{0};
   std::array<Real, 3> position{};
   std::array<Real, 9> rotation{Real{1}, Real{0}, Real{0}, Real{0}, Real{1},
                                Real{0}, Real{0}, Real{0}, Real{1}};

@@ -112,7 +112,8 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .value("Standard", ViscosityMethod::Standard)
       .value("Bender2017", ViscosityMethod::Bender2017)
       .value("Weiler2018", ViscosityMethod::Weiler2018)
-      .value("Takahashi2015", ViscosityMethod::Takahashi2015);
+      .value("Takahashi2015", ViscosityMethod::Takahashi2015)
+      .value("Morris1997", ViscosityMethod::Morris1997);
   nb::enum_<VorticityMethod>(module, "VorticityMethod")
       .value("Disabled", VorticityMethod::Disabled)
       .value("Liu2021", VorticityMethod::Liu2021);
@@ -254,7 +255,10 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .def_rw("relaxation", &DFSPHParameters::relaxation)
       .def_rw("pressure_warmstart", &DFSPHParameters::pressure_warmstart)
       .def_rw("divergence_warmstart", &DFSPHParameters::divergence_warmstart)
-      .def_rw("free_surface", &DFSPHParameters::free_surface);
+      .def_rw("free_surface", &DFSPHParameters::free_surface)
+      .def_rw("divergence_free_scheme",
+              &DFSPHParameters::divergence_free_scheme)
+      .def_rw("projection_theta", &DFSPHParameters::projection_theta);
 
   nb::class_<RigidBodyParameters>(module, "RigidBodyParameters")
       .def(nb::init<>())
@@ -300,8 +304,6 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
               &DamBreakSceneParameters::has_sampling_spacing)
       .def_rw("volume_sampling_mode",
               &DamBreakSceneParameters::volume_sampling_mode)
-      .def_rw("fluid_volume_factor",
-              &DamBreakSceneParameters::fluid_volume_factor)
       .def_rw("boundary_handling_method",
               &DamBreakSceneParameters::boundary_handling_method)
       .def_rw("boundary_particle_spacing",
@@ -342,7 +344,6 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .def_ro("spacing", &FluidBlock::spacing)
       .def_ro("particle_counts", &FluidBlock::particle_counts)
       .def_ro("particle_diameter", &FluidBlock::particle_diameter)
-      .def_ro("volume_factor", &FluidBlock::volume_factor)
       .def_ro("simulation_2d", &FluidBlock::simulation_2d);
 
   module.def("resolve_dam_break_scene", &SceneLoader::resolveDamBreakScene,
@@ -413,13 +414,12 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
                    })
       .def_prop_ro("pressure",
                    [](Simulation &simulation) {
-                     TimeStepDFSPH &time_step = dfsphTimeStep(simulation);
-                     const std::int64_t count =
-                         simulation.fluidModel().particleCount();
-                     Real *values = time_step.simulationData().physicalPressure(
-                         simulation.fluidModel().densities(), count);
-                     return arrayView(simulation, values,
-                                      static_cast<std::size_t>(count));
+                     Real *values =
+                         dfsphTimeStep(simulation).physicalPressure();
+                     return arrayView(
+                         simulation, values,
+                         static_cast<std::size_t>(
+                             simulation.fluidModel().particleCount()));
                    })
       .def_prop_ro("factors",
                    [](Simulation &simulation) {

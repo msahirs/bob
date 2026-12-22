@@ -17,6 +17,8 @@ enum class BoundaryRepresentation : std::int32_t {
   VolumeMap = 1,
 };
 
+struct WallFace;
+
 struct FluidModelView {
   const Real *positions = nullptr;
   const Real *velocities = nullptr;
@@ -46,6 +48,10 @@ struct FluidModelView {
   // surface itself. Null for a particle-sample boundary.
   const Real *boundary_surface_distance = nullptr;
   const Real *boundary_volumes = nullptr;
+  // Weight of the wall terms in the projection operators (pressure gradient,
+  // velocity divergence and factor; never the density sum). 2 is the mirrored
+  // ghost state p_b = p_i, v_b = 2 v_wall - v_i; 1 is Akinci/DFSPH.
+  Real boundary_pressure_weight = Real{1};
   int64_t capacity = 0;
   int64_t active_count = 0;
   int64_t boundary_count = 0;
@@ -58,6 +64,14 @@ struct FluidModelView {
   KernelMethod kernel_method = KernelMethod::PrecomputedCubic;
 
   NeighborhoodData neighborhood;
+
+  // Faces of particle i: wall_faces[wall_face_offsets[i] ... [i + 1]). Set only
+  // for methods that use them (see TimeStepDFSPH::usesWallFaces).
+  const std::int64_t *wall_face_offsets = nullptr;
+  const WallFace *wall_faces = nullptr;
+  // Whether computeNonPressureForces adds the hydrostatic part of the mirrored
+  // wall pressure (Adami et al. 2012, Eq. 27).
+  bool wall_hydrostatic_term = true;
 
   // Linearized RKPM gradient correction (see _gradient_correction.h), opt-in.
   // When enabled, gradient_correction_matrices holds one row-major 3x3 J_i

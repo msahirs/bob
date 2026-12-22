@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
+#include <stdexcept>
 
 #include <omp.h>
 
@@ -39,6 +41,13 @@ void TimeStepDFSPH::step() {
   diagnostics[3] =
       std::max(Real{0}, static_cast<Real>(omp_get_wtime() - density_start) -
                             diagnostics[0]);
+  if (usesWallFaces())
+    simulation_.updateWallFaces();
+  if (parameters_.divergence_free_scheme) {
+    stepDivergenceFree();
+    return;
+  }
+  last_time_step_size_ = time_step_size;
   if (active_step_record_ != nullptr) {
     active_step_record_->capture(simulation_.fluidModelView(), boundary_model,
                                  simulation_data_, simulation_.vorticityState(),
@@ -76,7 +85,8 @@ void TimeStepDFSPH::step() {
   const double cfl_start = omp_get_wtime();
   updateTimeStepSizeCFL(model.velocities(), model.accelerations(),
                         model.active(), active_particle_count,
-                        boundary_model.maximumPointVelocitySquared(),
+                        std::max(boundary_model.maximumPointVelocitySquared(),
+                                 gravitySpeedSquared()),
                         time_step_size, simulation_parameters,
                         &next_time_step_size, diagnostics.data());
   diagnostics[16] = static_cast<Real>(omp_get_wtime() - cfl_start);
@@ -106,6 +116,8 @@ void TimeStepDFSPH::step() {
                 simulation_data_.pressureMultipliers().data(),
                 diagnostics.data());
   diagnostics[17] = static_cast<Real>(omp_get_wtime() - pressure_start);
+  boundary_model.limitWallApproach(simulation_.fluidModelView(), time_step_size,
+                                   model.velocities());
   boundary_model.accumulateFluidReaction();
 
   const double integration_start = omp_get_wtime();
@@ -129,7 +141,70 @@ void TimeStepDFSPH::step() {
   }
 }
 
+Real *TimeStepDFSPH::physicalPressure() {
+  const std::int64_t count = simulation_.fluidModel().particleCount();
+  const Real rest_density = simulation_.fluidModel().restDensity();
+  const Real *density_multipliers =
+      simulation_data_.pressureMultipliers().data();
+  const Real *divergence_multipliers =
+      simulation_data_.divergenceMultipliers().data();
+  Real *pressure = simulation_data_.physicalPressureStorage().data();
+  const Real dt = last_time_step_size_;
+#pragma omp parallel for schedule(static)
+  for (std::int64_t i = 0; i < count; ++i) {
+    if (parameters_.divergence_free_scheme) {
+      // The projection multiplier is kappa = p / rho0 itself.
+      pressure[i] = rest_density * density_multipliers[i];
+    } else {
+      // Stored as kappa_density dt^2 and kappa_divergence dt.
+      pressure[i] = dt > Real{0}
+                        ? rest_density * (density_multipliers[i] / (dt * dt) +
+                                          divergence_multipliers[i] / dt)
+                        : Real{0};
+    }
+  }
+  return pressure;
+}
+
+bool TimeStepDFSPH::usesWallFaces() const {
+  return parameters_.divergence_free_scheme ||
+         simulation_.parameters().viscosity_method ==
+             ViscosityMethod::Morris1997;
+}
+
+Real TimeStepDFSPH::gravitySpeedSquared() const {
+  const FluidModel &model = simulation_.fluidModel();
+  const std::int64_t count = model.activeParticleCount();
+  const SimulationParameters &parameters = simulation_.parameters();
+  const Real gravity[3] = {parameters.gravity[0], parameters.gravity[1],
+                           simulation_.is2D() ? Real{0}
+                                              : parameters.gravity[2]};
+  const Real *positions = model.positions();
+  Real highest = std::numeric_limits<Real>::lowest();
+  Real lowest = std::numeric_limits<Real>::max();
+#pragma omp parallel for schedule(static) reduction(max : highest)             \
+    reduction(min : lowest)
+  for (std::int64_t i = 0; i < count; ++i) {
+    const Real depth = gravity[0] * positions[3 * i] +
+                       gravity[1] * positions[3 * i + 1] +
+                       gravity[2] * positions[3 * i + 2];
+    highest = std::max(highest, depth);
+    lowest = std::min(lowest, depth);
+  }
+  // depth = g . x already carries |g|.
+  return count > 0 ? Real{2} * (highest - lowest) : Real{0};
+}
+
 std::unique_ptr<StepRecord> TimeStepDFSPH::recordStep() {
+  if (parameters_.divergence_free_scheme) {
+    throw std::logic_error(
+        "record_step is only differentiable for scheme='dfsph'");
+  }
+  if (simulation_.parameters().viscosity_method ==
+      ViscosityMethod::Morris1997) {
+    throw std::logic_error(
+        "record_step does not support viscosity_method='morris1997'");
+  }
   auto record = std::make_unique<DFSPHStepRecord>(
       simulation_.parameters(), parameters_, simulation_.timeStepSize());
   active_step_record_ = record.get();
@@ -169,6 +244,8 @@ bool TimeStepDFSPH::sortParticles() {
       std::span<Real *const>(vector_fields.data(), vector_field_count));
   if (sorted)
     motion_since_sort_ = Real{0};
+  if (sorted)
+    simulation_data_.divergenceFreeWorkspace().projection.restart();
   return sorted;
 }
 
