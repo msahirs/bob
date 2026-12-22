@@ -36,6 +36,14 @@ viscosity model and has no calibrated coefficient.
 - **Pressure solve.** `D D^T kappa = -D v*/dt`, conjugate gradients in a closed
   domain. With a free surface the pressure is nonnegative and the solver is
   MPRGP. `p = rho0 kappa` is the physical pressure.
+- **Coarse level.** One iteration carries pressure across one kernel, so with a
+  free surface the pressure is also solved on a grid of a few kernels, which
+  carries it across the whole depth at once. It is a preconditioner: it changes
+  the number of iterations, not the solution. A dam break takes 3 iterations per
+  step on average at `H / d` = 30, 60 and 120, still water one.
+- **Energy.** The computed pressure is scaled so that `kappa . D v = 0` holds to
+  round-off. Pressure then does no work on the projected velocity and conserves
+  momentum, however early the iteration stops.
 - **Gravity between walls.** Only adds the hydrostatic pressure, which is added
   analytically. Water filling a tank stays at rest to round-off.
 - **Density.** Constrained by moving positions only. In a closed domain the
@@ -53,8 +61,8 @@ viscosity model and has no calibrated coefficient.
   surface, water that hits a wall is stopped one particle radius from it. In a
   closed domain nothing changes the velocity after the projection.
 
-The code is in `_body_coupling`, `_face_areas`, `_corrected_projection` and
-`_time_step_divergence_free` in `solvers/dfsph/`.
+The code is in `_body_coupling`, `_coarse_pressure`, `_corrected_projection`,
+`_face_areas` and `_time_step_divergence_free` in `solvers/dfsph/`.
 
 ## Validation
 
@@ -101,11 +109,13 @@ levels until the returning wave arrives at `t sqrt(g/H) = 5`:
 
 | `H / d` | front | H1 | H2 | H3 | H4 |
 |---|---|---|---|---|---|
-| 30, 2D | 0.040 | 0.010 | 0.011 | 0.013 | 0.027 |
-| 60, 2D | 0.060 | 0.006 | 0.007 | 0.007 | 0.025 |
-| 120, 2D | 0.075 | 0.004 | 0.007 | 0.005 | 0.026 |
-| 30, 3D | 0.053 | 0.015 | 0.019 | 0.021 | 0.028 |
-| 60, 2D, no gate | 0.172 | 0.006 | 0.013 | 0.015 | 0.016 |
+| 30, 2D | 0.040 | 0.011 | 0.012 | 0.012 | 0.028 |
+| 60, 2D | 0.055 | 0.006 | 0.007 | 0.007 | 0.026 |
+| 120, 2D | 0.071 | 0.004 | 0.007 | 0.005 | 0.026 |
+| 30, 3D | 0.042 | 0.018 | 0.018 | 0.021 | 0.029 |
+| 60, 2D, no gate (*) | 0.172 | 0.006 | 0.013 | 0.015 | 0.016 |
+
+(*) Measured before the coarse level of the pressure solve.
 
 The measurements disagree among themselves at the far end. Gauge H4 gets wet at
 1.87, but the measured front passes it at 2.11; the simulation does at 2.06. The
@@ -131,12 +141,21 @@ simulated front does at 2.50 to 2.56.
   areas would cure this, but they need at least `2 (1 + dimension)` neighbours
   per particle on average, which stretched and splashing water does not have
   with `h = 2 d`.
-- Dam break: wall pressure in the run-up fluctuates by 13 to 16 % of `rho g H` at
-  `H / d = 60` in the lower three sensors and by 23 to 27 % at 30, against 2 to
-  3 % in the experiment.
+- Dam break: wall pressure in the run-up fluctuates by 23 to 29 % of `rho g H`
+  at `H / d = 30` in the lower three sensors, by 10 to 16 % at 60 and by 6 to 7 %
+  at 120, against 2 to 3 % in the experiment.
+- With a free surface, elements that would come closer to a wall than their
+  radius are stopped after the projection. That undoes part of `D v = 0` there,
+  and the next step repairs it. In a dam break it costs 1.5 % of the energy at
+  `H / d = 60` and causes about a fifth of the variance of the wall pressure.
+  Without it, elements held at the wall keep a velocity they do not move with, and
+  the pressure fluctuates two to three times as much.
+- The density is held at the elements, where the kernel sum of a disordered
+  arrangement is above its average. The water therefore swells while it deforms,
+  by up to 1.0 % at `H / d = 30` and 0.5 % at 60.
 - Dam break: the front error grows with resolution because the solution converges
   to that of nearly frictionless water, about 4 % faster than the experiment late
-  in the run. At `t = 2.2` the front is at 2.74, 2.79 and 2.82 for `H / d` = 30, 60
+  in the run. At `t = 2.2` the front is at 2.72, 2.78 and 2.81 for `H / d` = 30, 60
   and 120, and at 2.70 in the experiment. The likely cause is the friction of the
   bed, whose boundary layer of about 0.6 mm is not resolved.
 - Dam break: the pressure 80 mm above the bed is too low between `t = 3` and 4.5,

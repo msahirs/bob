@@ -37,6 +37,7 @@
 // A wall face is the fluid mirrored at the wall: the normal velocity relative
 // to the wall changes sign. The pressure force of a wall is along its normal.
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -44,6 +45,13 @@
 #include "hagelslag/solvers/sph/_fluid_model.h"
 
 namespace hagelslag {
+
+// Symmetric 3x3 stored as xx yy zz xy xz yz.
+inline void multiplySymmetric(const Real *m, const Real *x, Real *out) {
+  out[0] = m[0] * x[0] + m[3] * x[1] + m[4] * x[2];
+  out[1] = m[3] * x[0] + m[1] * x[1] + m[5] * x[2];
+  out[2] = m[4] * x[0] + m[5] * x[1] + m[2] * x[2];
+}
 
 class CorrectedProjection final {
 public:
@@ -69,6 +77,27 @@ public:
     void acceleration(const Real *multiplier, const Real *stress,
                       std::int64_t i, Real *out) const;
     void prepare(const Real *multiplier, std::int64_t i, Real *stress) const;
+    // Acceleration of element i by a unit multiplier of its own, and of its
+    // neighbour j across `edge`. Not for face areas.
+    void ownResponse(std::int64_t i, Real *out) const {
+      const Real *g = gradient_sum + 3 * i;
+      Real own[3] = {g[0], g[1], g[2]};
+      if (correction != nullptr)
+        multiplySymmetric(correction + 6 * i, g, own);
+      for (int c = 0; c < 3; ++c)
+        out[c] = wall[3 * i + c] - own[c];
+    }
+    void neighborResponse(std::int64_t i, std::int64_t j, std::int64_t edge,
+                          Real *out) const {
+      Real g[3];
+      for (int c = 0; c < 3; ++c)
+        g[c] = edge_scale[edge] *
+               (fluid->positions[3 * j + c] - fluid->positions[3 * i + c]);
+      if (correction != nullptr)
+        multiplySymmetric(correction + 6 * j, g, out);
+      else
+        std::copy_n(g, 3, out);
+    }
     // (D v)_i; without the wall motion when `linear`.
     Real divergence(const Real *velocities, std::int64_t i, bool linear) const;
     // Diagonal of D D^T, the matrix of the projection.

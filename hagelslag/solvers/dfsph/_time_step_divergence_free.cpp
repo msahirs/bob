@@ -51,11 +51,9 @@
 namespace hagelslag {
 namespace {
 
-// Smaller residuals change neither the energy of a Taylor-Green vortex nor the
-// front and levels of a dam break.
-constexpr Real kRelativeResidual = Real{0.1};
-// Closed domains: error of the pressure acceleration relative to itself. Three
-// times less changes neither the cavity profiles nor a Taylor-Green vortex.
+// Accepted error of the pressure acceleration relative to itself. Three times
+// less changes neither the cavity profiles nor a Taylor-Green vortex. Neither
+// the conservation of momentum nor that of energy depends on it.
 constexpr double kVelocityError = 0.1;
 // Errors that move a particle less than this fraction of h per step are left.
 constexpr double kNegligibleTravel = 1.0e-7;
@@ -75,12 +73,13 @@ public:
                    Real *acceleration, DivergenceFreeWorkspace &work,
                    Real compliance = Real{0}, bool floating = false,
                    double negligible_acceleration = 0.0,
-                   BodyCoupling *bodies = nullptr)
+                   BodyCoupling *bodies = nullptr,
+                   CoarsePressure *coarse = nullptr)
       : fluid_(fluid), matrix_(matrix), stress_(stress),
         acceleration_(acceleration), work_(work), compliance_(compliance),
         floating_(floating),
         bodies_(bodies != nullptr && !bodies->empty() ? bodies : nullptr),
-        count_(fluid.active_count) {
+        coarse_(coarse), count_(fluid.active_count) {
 #pragma omp parallel for schedule(static) reduction(+ : negligible_energy_)
     for (std::int64_t i = 0; i < count_; ++i)
       negligible_energy_ += fluid.volumes[i] * negligible_acceleration *
@@ -106,13 +105,12 @@ public:
 
   // Finds x with M x >= b, x >= 0 and complementarity (bounded), or M x = b.
   // The reported error is the mean projected residual of M x - b. Iterates until
-  // that is below `tolerance` and the residual is below `relative_tolerance`
-  // times b, both in the norm of the preconditioned system. The mean alone is
-  // not enough: a column of water that starts to fall violates the constraint
-  // in its bottom row only, and the finer the resolution, the less one row
-  // counts in the mean.
+  // that is below `tolerance` and the acceleration D^T x has a relative error
+  // below `velocity_error` (0: any). The residual alone is not enough: water at
+  // rest violates the constraint in its bottom row only, so a small residual can
+  // leave a good part of the weight of the whole column unsupported.
   SolveResult solve(const Real *b, Real *x, bool bounded, Real tolerance,
-                    Real relative_tolerance,
+                    double velocity_error,
                     std::int64_t minimum_iterations,
                     std::int64_t maximum_iterations, Real &largest_eigenvalue) {
     Real *y = work_.y.data();
@@ -132,35 +130,28 @@ public:
         y[i] = std::max(y[i], Real{0});
     }
     refreshGradient(b);
-    freeGradient(bounded, p);
-
-    double source = 0.0;
-#pragma omp parallel for schedule(static) reduction(+ : source)
-    for (std::int64_t i = 0; i < count_; ++i) {
-      const double value = s[i] * (bounded ? std::max(b[i], Real{0}) : b[i]);
-      source += fluid_.volumes[i] * value * value;
+    if (coarse_ != nullptr && coarse_->outdated(fluid_)) {
+      // The part under pressure, as far as it is known from the last step.
+      const bool known = dot(y, y) > 0.0;
+#pragma omp parallel for schedule(static)
+      for (std::int64_t i = 0; i < count_; ++i)
+        work_.free[i] = s[i] > Real{0} && (!known || y[i] > Real{0});
+      coarse_->update(fluid_, matrix_, work_.free.data());
     }
-    const double threshold = source * relative_tolerance * relative_tolerance;
-
-    SolveResult result;
-    double residual;
-    // Conjugate gradients reduce the squared velocity error by alpha g.p per
-    // iteration; the last few reductions estimate what is left (Hestenes &
-    // Stiefel, 1952). A small residual can hide a large error in smooth modes.
+    searchDirection(bounded, p);
+    // Estimate of the squared error of the acceleration. With the coarse level
+    // the preconditioner P is close to M^-1 at every wavelength, so r.P r
+    // measures r.M^-1 r up to a factor that does not depend on the resolution.
+    // Without it a small residual can hide a large error in smooth modes; there
+    // the last few reductions, alpha g.p each, estimate what is left (Hestenes &
+    // Stiefel, 1952).
+    double remaining = dot(g, p);
     double recent[3];
     std::fill_n(recent, 3, std::numeric_limits<double>::max());
-    while (true) {
-      result.mean_error = measureError(bounded, residual);
-      if (result.iterations >= maximum_iterations ||
-          (result.iterations >= minimum_iterations &&
-           result.mean_error <= tolerance &&
-           (floating_ ? std::max({recent[0], recent[1], recent[2]}) <=
-                            std::max(kVelocityError * kVelocityError * energy(b),
-                                     negligible_energy_)
-                      : residual <= threshold)))
-        break;
-      const Real step_bound = Real{1.8} / largest_eigenvalue;
 
+    SolveResult result;
+    while (true) {
+      const Real step_bound = Real{1.8} / largest_eigenvalue;
       // Proportioning test: is the violation on the active set larger than
       // what is left to do on the free set?
       double chopped = 0.0, reduced = 0.0;
@@ -178,6 +169,18 @@ public:
           chopped += weight * violation * violation;
         }
       }
+      const double error = coarse_ != nullptr
+                               ? remaining + chopped
+                               : std::max({recent[0], recent[1], recent[2]});
+      result.mean_error = measureError(bounded);
+      if (result.iterations >= maximum_iterations ||
+          (result.iterations >= minimum_iterations &&
+           result.mean_error <= tolerance &&
+           (!(velocity_error > 0.0) ||
+            error <=
+                std::max(velocity_error * velocity_error * energy(b),
+                         negligible_energy_))))
+        break;
 
       if (chopped <= reduced) {
         apply(p, q);
@@ -200,7 +203,8 @@ public:
         }
         if (alpha <= feasible) {
           update(alpha, p, q, bounded);
-          freeGradient(bounded, d);
+          searchDirection(bounded, d);
+          remaining = dot(g, d);
           const Real gamma = static_cast<Real>(dot(d, q) / curvature);
 #pragma omp parallel for schedule(static)
           for (std::int64_t i = 0; i < count_; ++i)
@@ -214,7 +218,8 @@ public:
           for (std::int64_t i = 0; i < count_; ++i)
             y[i] = std::max(y[i] - step_bound * d[i], Real{0});
           refreshGradient(b);
-          freeGradient(bounded, p);
+          searchDirection(bounded, p);
+          remaining = dot(g, p);
         }
       } else {
         // Release constraints that the gradient pulls off the bound.
@@ -226,14 +231,25 @@ public:
         if (!(curvature > 0.0))
           break;
         update(static_cast<Real>(dot(g, d) / curvature), d, q, bounded);
-        freeGradient(bounded, p);
+        searchDirection(bounded, p);
+        remaining = dot(g, p);
       }
       ++result.iterations;
     }
 
+    if (coarse_ != nullptr)
+      coarse_->report(result.iterations);
+
+    // The projected velocity satisfies D v = dt (M x - b), so the pressure does
+    // the work dt^2 x.(b - M x) in a step. Take the multiple of x for which that
+    // is zero. Then the pressure neither adds nor removes energy, however early
+    // the iteration ended; the multiple is one for the exact solution.
+    const double stiffness = energy(b);
+    const Real multiple = static_cast<Real>(
+        stiffness > 0.0 ? std::max(load(b) / stiffness, 0.0) : 0.0);
 #pragma omp parallel for schedule(static)
     for (std::int64_t i = 0; i < count_; ++i)
-      x[i] = s[i] * y[i];
+      x[i] = multiple * s[i] * y[i];
     return result;
   }
 
@@ -311,6 +327,16 @@ private:
     return sum;
   }
 
+  // b.x
+  double load(const Real *b) const {
+    double sum = 0.0;
+#pragma omp parallel for schedule(static) reduction(+ : sum)
+    for (std::int64_t i = 0; i < count_; ++i)
+      sum += static_cast<double>(fluid_.volumes[i]) * work_.y[i] *
+             work_.scale[i] * b[i];
+    return sum;
+  }
+
   Real estimateLargestEigenvalue() {
     Real *v = work_.direction.data();
     Real *w = work_.product.data();
@@ -353,6 +379,19 @@ private:
     }
   }
 
+  // The preconditioned free gradient.
+  void searchDirection(bool bounded, Real *out) {
+    freeGradient(bounded, out);
+    if (coarse_ == nullptr)
+      return;
+#pragma omp parallel for schedule(static)
+    for (std::int64_t i = 0; i < count_; ++i)
+      work_.free[i] =
+          work_.scale[i] > Real{0} && (!bounded || work_.y[i] > Real{0});
+    coarse_->add(fluid_, work_.scale.data(), work_.free.data(),
+                 work_.gradient.data(), out);
+  }
+
   void update(Real alpha, const Real *direction, const Real *product,
               bool bounded) {
 #pragma omp parallel for schedule(static)
@@ -368,11 +407,10 @@ private:
     }
   }
 
-  // Mean residual, and the squared norm of the scaled one.
-  Real measureError(bool bounded, double &squared) const {
-    double sum = 0.0, norm = 0.0;
+  Real measureError(bool bounded) const {
+    double sum = 0.0;
     std::int64_t active = 0;
-#pragma omp parallel for schedule(static) reduction(+ : sum, norm, active)
+#pragma omp parallel for schedule(static) reduction(+ : sum, active)
     for (std::int64_t i = 0; i < count_; ++i) {
       if (!fluid_.active[i])
         continue;
@@ -383,10 +421,7 @@ private:
       if (bounded && work_.y[i] <= Real{0})
         violation = std::min(violation, Real{0});
       sum += std::fabs(violation);
-      const double scaled = violation * work_.scale[i];
-      norm += fluid_.volumes[i] * scaled * scaled;
     }
-    squared = norm;
     return static_cast<Real>(sum / std::max<std::int64_t>(active, 1));
   }
 
@@ -399,6 +434,7 @@ private:
   bool floating_;
   double negligible_energy_ = 0.0;
   BodyCoupling *bodies_;
+  CoarsePressure *coarse_;
   std::int64_t count_;
 };
 
@@ -516,14 +552,14 @@ void TimeStepDFSPH::stepDivergenceFree() {
                                    work, Real{0}, !bounded,
                                    kNegligibleTravel *
                                        parameters.support_radius / (dt * dt),
-                                   &work.bodies);
+                                   &work.bodies, bounded ? &work.coarse : nullptr);
   // The tolerance bounds the relative volume change per step, dt |D v|.
   const Real inverse_dt2 = Real{1} / (dt * dt);
   const SolveResult velocity_result = velocity_solver.solve(
       work.source.data(), kappa, bounded,
       parameters_.maximum_divergence_error_percent * Real{0.01} * inverse_dt2 /
           theta,
-      kRelativeResidual,
+      kVelocityError,
       parameters_.minimum_divergence_iterations,
       parameters_.maximum_divergence_iterations, work.velocity_eigenvalue);
   evaluateAcceleration(fluid, corrected, kappa, stress, acceleration);
@@ -600,7 +636,7 @@ void TimeStepDFSPH::stepDivergenceFree() {
   const SolveResult position_result = position_solver.solve(
       work.source.data(), potential, bounded,
       parameters_.maximum_density_error_percent * Real{0.01} * inverse_dt2,
-      std::numeric_limits<Real>::max(),
+      0.0,
       parameters_.minimum_pressure_iterations,
       parameters_.maximum_pressure_iterations, work.position_eigenvalue);
   diagnostics[8] = static_cast<Real>(position_result.iterations);

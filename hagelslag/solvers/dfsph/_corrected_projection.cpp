@@ -21,13 +21,6 @@ constexpr Real kMirror = Real{2};
 // eigenvalues are not inverted but bounded.
 constexpr Real kSmallestMoment = Real{0.3};
 
-// Symmetric 3x3 stored as xx yy zz xy xz yz.
-inline void multiply(const Real *m, const Real *x, Real *out) {
-  out[0] = m[0] * x[0] + m[3] * x[1] + m[4] * x[2];
-  out[1] = m[3] * x[0] + m[1] * x[1] + m[5] * x[2];
-  out[2] = m[4] * x[0] + m[5] * x[1] + m[2] * x[2];
-}
-
 inline void invertMoment(const Real *m, Real *inverse) {
   const Real reach = std::min(
       {m[0] - std::fabs(m[3]) - std::fabs(m[4]),
@@ -114,7 +107,7 @@ inline void reactOnBody(const FluidModelView &fluid, std::int64_t i,
 
 inline Real normalCorrection(const Real *correction, const Real *n) {
   Real ln[3];
-  multiply(correction, n, ln);
+  multiplySymmetric(correction, n, ln);
   return n[0] * ln[0] + n[1] * ln[1] + n[2] * ln[2];
 }
 
@@ -303,7 +296,7 @@ void CorrectedProjection::Operator::acceleration(const Real *multiplier,
         az -= t[4] * gx + t[5] * gy + t[2] * gz;
       }
       Real own[3];
-      multiply(stress + 6 * i, g, own);
+      multiplySymmetric(stress + 6 * i, g, own);
       ax += multiplier[i] * wall[3 * i] - own[0];
       ay += multiplier[i] * wall[3 * i + 1] - own[1];
       az += multiplier[i] * wall[3 * i + 2] - own[2];
@@ -356,7 +349,7 @@ Real CorrectedProjection::Operator::divergence(const Real *velocities,
     // L_i is constant over the row: contract the velocity gradient with it.
     const Real *l = correction + 6 * i;
     Real own[3];
-    multiply(l, g, own);
+    multiplySymmetric(l, g, own);
     if (fluid->sim2d) {
       Real xx = Real{0}, yy = Real{0}, xy = Real{0};
 #pragma omp simd reduction(+ : xx, yy, xy)
@@ -418,7 +411,7 @@ Real CorrectedProjection::Operator::diagonal(std::int64_t i) const {
     Real g[3] = {scale * dx[0], scale * dx[1], scale * dx[2]};
     if (l != nullptr) {
       const Real plain[3] = {g[0], g[1], g[2]};
-      multiply(l, plain, g);
+      multiplySymmetric(l, plain, g);
     }
     for (int c = 0; c < 3; ++c)
       own[c] -= g[c];
@@ -455,7 +448,7 @@ void CorrectedProjection::velocityChange(const FluidModelView &fluid,
   if (!fluid.active[i])
     return;
   Real direction[3];
-  multiply(correction_.data() + 6 * i, displacement, direction);
+  multiplySymmetric(correction_.data() + 6 * i, displacement, direction);
   const Real *v = velocities + 3 * i;
   forEachFluidEdge(fluid, i, [&](std::int64_t j, Real scale, const Real *dx) {
     const Real weight = scale * (dx[0] * direction[0] + dx[1] * direction[1] +

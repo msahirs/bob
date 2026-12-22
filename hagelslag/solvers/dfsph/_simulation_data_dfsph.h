@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "hagelslag/solvers/dfsph/_body_coupling.h"
+#include "hagelslag/solvers/dfsph/_coarse_pressure.h"
 #include "hagelslag/solvers/dfsph/_corrected_projection.h"
 #include "hagelslag/solvers/sph/_types.h"
 
@@ -21,9 +22,11 @@ struct SimulationDataDFSPHView {
 // first use, so the default scheme pays nothing for it.
 struct DivergenceFreeWorkspace {
   CorrectedProjection projection;
+  CoarsePressure coarse;
   BodyCoupling bodies;
   std::vector<Real> source, potential, scale, y, gradient, direction, product,
       scratch, multiplier, body_rate;
+  std::vector<std::uint8_t> free;
   Real velocity_eigenvalue = Real{0};
   bool hydrostatic = false; // the stored pressure includes g.x
   Real position_eigenvalue = Real{0};
@@ -33,6 +36,7 @@ struct DivergenceFreeWorkspace {
          {&source, &potential, &scale, &y, &gradient, &direction, &product,
           &scratch, &multiplier, &body_rate})
       field->resize(count, Real{0});
+    free.resize(count, 0);
   }
 };
 

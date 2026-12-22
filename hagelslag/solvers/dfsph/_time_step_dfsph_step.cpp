@@ -249,6 +249,7 @@ bool TimeStepDFSPH::sortParticles() {
   if (sorted) {
     motion_since_sort_ = Real{0};
     simulation_data_.divergenceFreeWorkspace().projection.restart();
+    simulation_data_.divergenceFreeWorkspace().coarse.restart();
   }
   return sorted;
 }
