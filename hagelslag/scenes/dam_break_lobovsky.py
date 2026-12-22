@@ -10,8 +10,9 @@ water level at four gauges and the pressure at four sensors on the downstream
 wall. The reference curves are in data/lobovsky2014_*.txt.
 
 Every parameter is a measured property of water or a dimension of the tank.
-There is no calibration. The gate is not modelled: the water is released at
-t = 0, while the real gate needed about 0.1 s to clear the water column.
+There is no calibration. The gate is a wall that rises at its measured speed.
+Its motion starts at t = 0, as in the experiment; the water flows out below it
+until it leaves the surface. `--no-gate` removes it at once instead.
 
 Run:
     python -m hagelslag.scenes.dam_break_lobovsky --resolution 60
@@ -26,7 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ..config import DamBreakConfig
+from ..config import BoxGeometry, DamBreakConfig, RigidBodyDefinition
 from ..simulation import DFSPH
 
 DEPTH = 0.3
@@ -34,7 +35,13 @@ RESERVOIR = 0.6
 TANK_LENGTH = 1.61
 TANK_WIDTH = 0.15
 GRAVITY = 9.81
-WATER_VISCOSITY = 1.0e-6
+# Fresh water at 25 C (Sec. 2.4 of the paper).
+WATER_DENSITY = 997.0
+WATER_VISCOSITY = 8.9e-7
+# PMMA plate, downstream of x = RESERVOIR. A falling weight jerks it up through
+# a slack wire; it covered 240 mm in 0.069 s, the median of 100 runs (Sec. 4.2).
+GATE_THICKNESS = 0.010
+GATE_SPEED = 0.240 / 0.069
 GAUGES = {
     "h1": RESERVOIR - 0.300,
     "h2": RESERVOIR + 0.265,
@@ -42,6 +49,13 @@ GAUGES = {
     "h4": RESERVOIR + 0.7625,
 }
 SENSOR_HEIGHTS = (0.003, 0.015, 0.030, 0.080)
+# Peak pressure in 100 runs in mbar: 2.5 %, median, 97.5 % (Table 2).
+PEAK_PRESSURES = (
+    (75.06, 91.44, 130.98),
+    (53.26, 57.49, 63.31),
+    (39.79, 43.76, 49.62),
+    (24.18, 30.15, 36.32),
+)
 TIME_SCALE = (DEPTH / GRAVITY) ** 0.5
 DATA = Path(__file__).resolve().parents[2] / "data"
 
@@ -50,6 +64,7 @@ def build_configuration(
     resolution: int = 60,
     *,
     three_d: bool = False,
+    gate: bool = True,
     scheme: str = "divergence_free",
     viscosity_method: str = "morris1997",
     boundary_method: str = "bender2019",
@@ -66,10 +81,32 @@ def build_configuration(
     low_z = 0.0 if three_d else -0.5 * d
     # The step is limited by the front, about 2 sqrt(g H).
     dt = 0.4 * d / (2.0 * (GRAVITY * DEPTH) ** 0.5)
+    height = 1.2  # Enough for the run-up; the lid is never reached.
+    plate = DEPTH + 8.0 * d
+    bodies = ()
+    if gate:
+
+        def path(t: float) -> tuple[float, float, float]:
+            lift = min(GATE_SPEED * t, height - plate)
+            return (
+                RESERVOIR + 0.5 * GATE_THICKNESS,
+                0.5 * plate + lift,
+                low_z + 0.5 * width,
+            )
+
+        bodies = (
+            RigidBodyDefinition(
+                geometry=BoxGeometry((GATE_THICKNESS, plate, width)),
+                center=path(0.0),
+                density=1.0,
+                path=path,
+            ),
+        )
     return DamBreakConfig(
         domain_min=(0.0, 0.0, low_z),
-        # High enough for the run-up; the lid is never reached.
-        domain_max=(TANK_LENGTH, 1.2, low_z + width),
+        domain_max=(TANK_LENGTH, height, low_z + width),
+        rigid_bodies=bodies,
+        density0=WATER_DENSITY,
         # One spacing outside the first particle, which rests half a spacing
         # from the walls: the water fills the reservoir exactly.
         fluid_min=(-0.5 * d, -0.5 * d, -0.5 * d),
@@ -280,8 +317,14 @@ def plot(results: dict[str, dict], output: Path) -> None:
     for k, panel in enumerate(panels[5:9]):
         panel.plot(reference[:, 0], reference[:, 1 + k], "k", lw=1.6,
                    label="Lobovsky et al. 2014, one test")
+        low, median, high = (
+            100.0 * value / (WATER_DENSITY * GRAVITY * DEPTH)
+            for value in PEAK_PRESSURES[k]
+        )
+        panel.axhspan(low, high, color="0.88", lw=0, label="peaks of 95 of 100 tests")
+        panel.axhline(median, color="0.6", lw=0.8, ls="--")
         panel.set(title=f"Pressure, {SENSOR_HEIGHTS[k] * 1e3:.0f} mm above the bed",
-                  ylabel="p / (rho g H)", ylim=(-0.2, 3.5))
+                  ylabel="p / (rho g H)", ylim=(-0.2, 4.6 if k == 0 else 3.0))
     for colour, (label, result) in zip(colours, results.items()):
         t = result["t"]
         panels[0].plot(t, result["front"], color=colour, lw=1.4, label=label)
@@ -310,6 +353,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resolution", type=int, nargs="+", default=[60])
     parser.add_argument("--three-d", action="store_true")
+    parser.add_argument("--no-gate", action="store_true")
     parser.add_argument("--end-time", type=float, default=7.0)
     parser.add_argument(
         "--scheme", choices=("dfsph", "divergence_free"), default="divergence_free"
@@ -326,6 +370,7 @@ def main() -> None:
             build_configuration(
                 resolution,
                 three_d=arguments.three_d,
+                gate=not arguments.no_gate,
                 scheme=arguments.scheme,
                 viscosity_method=arguments.viscosity_model,
             ),

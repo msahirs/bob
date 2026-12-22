@@ -30,6 +30,9 @@ struct RigidBoundaryBody {
   // the Akinci volumes are grouped (Simulation::updateBoundaryVolume) and
   // whether the body bounds the CFL step.
   bool animated = false;
+  // Whether an animated body moves with its velocity, like a gate being pulled
+  // up. A lid that slides along itself stays where it is.
+  bool travels = false;
   Real inverse_mass = Real{0};
   std::array<Real, 9> local_inverse_inertia{};
   Real maximum_distance = Real{0};

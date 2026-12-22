@@ -82,6 +82,7 @@ public:
                 WallFace *faces) const override;
   void beginFluidStep() override;
   void accumulateFluidReaction() override;
+  void addBodyVelocities(const Real *change, Real factor) override;
   void integrateRigidBodies(Real time_step_size, const Real *gravity,
                             Real contact_tolerance,
                             int maximum_contact_iterations,
@@ -96,6 +97,7 @@ private:
   std::int64_t body_count_ = 0;
   std::int64_t particle_count_ = 0;
   bool has_dynamic_body_ = false;
+  bool has_travelling_body_ = false;
   bool simulation_2d_ = false;
   std::vector<Real> local_positions_;
   std::vector<Real> positions_;
@@ -111,6 +113,8 @@ private:
   std::vector<Real> body_angular_velocities_;
   std::unique_ptr<bool[]> body_dynamic_;
   std::unique_ptr<bool[]> body_animated_;
+  std::unique_ptr<bool[]> body_travels_;
+  std::unique_ptr<bool[]> body_held_;
   std::vector<Real> body_inverse_masses_;
   std::vector<Real> body_local_inverse_inertia_;
   std::vector<Real> body_world_inverse_inertia_;

@@ -111,6 +111,8 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
       body_angular_velocities_(3 * bodies.size()),
       body_dynamic_(std::make_unique<bool[]>(bodies.size())),
       body_animated_(std::make_unique<bool[]>(bodies.size())),
+      body_travels_(std::make_unique<bool[]>(bodies.size())),
+      body_held_(std::make_unique<bool[]>(bodies.size())),
       body_inverse_masses_(bodies.size()),
       body_local_inverse_inertia_(9 * bodies.size()),
       body_world_inverse_inertia_(9 * bodies.size()),
@@ -133,6 +135,8 @@ BoundaryModelAkinci2012::BoundaryModelAkinci2012(
     }
     body_dynamic_[body] = source.dynamic;
     body_animated_[body] = source.animated;
+    body_travels_[body] = source.animated && source.travels;
+    has_travelling_body_ |= body_travels_[body];
     has_dynamic_body_ |= source.dynamic;
     body_inverse_masses_[body] = source.dynamic ? source.inverse_mass : Real{0};
     std::copy_n(source.local_inverse_inertia.data(), 9,
@@ -278,6 +282,7 @@ void BoundaryModelAkinci2012::addToFluidModelView(FluidModelView &view) {
   view.body_inv_mass = body_inverse_masses_.data();
   view.body_world_inertia_inverse = body_world_inverse_inertia_.data();
   view.body_dynamic = body_dynamic_.get();
+  view.body_held = body_held_.get();
   view.body_angular_velocity = body_angular_velocities_.data();
   view.body_force = has_dynamic_body_ ? reaction_forces_.data() : nullptr;
   view.body_torque = has_dynamic_body_ ? reaction_torques_.data() : nullptr;
@@ -302,6 +307,16 @@ void BoundaryModelAkinci2012::beginFluidStep() {
   clearReactionForces();
   std::fill(accumulated_forces_.begin(), accumulated_forces_.end(), Real{0});
   std::fill(accumulated_torques_.begin(), accumulated_torques_.end(), Real{0});
+}
+
+void BoundaryModelAkinci2012::addBodyVelocities(const Real *change,
+                                                Real factor) {
+  for (std::int64_t body = 0; body < body_count_; ++body)
+    for (int c = 0; c < 3; ++c) {
+      body_velocities_[3 * body + c] += factor * change[6 * body + c];
+      body_angular_velocities_[3 * body + c] +=
+          factor * change[6 * body + 3 + c];
+    }
 }
 
 void BoundaryModelAkinci2012::accumulateFluidReaction() {
@@ -386,11 +401,14 @@ void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, const Real *gravity,
                                                    Real tolerance,
                                                    int maximum_iterations,
                                                    Real *diagnostics) {
-  if (!has_dynamic_body_)
+  if (!has_dynamic_body_ && !has_travelling_body_)
     return;
   applyAccumulatedReactionForces(dt, gravity);
   updateWorldInverseInertia();
-  solveNativeRigidContacts(
+  if (has_dynamic_body_) {
+    const std::vector<Real> velocities = body_velocities_;
+    const std::vector<Real> angular_velocities = body_angular_velocities_;
+    solveNativeRigidContacts(
       contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
       closed_faces_.data(), contact_local_points_.data(),
       contact_weights_.data(), contact_point_offsets_.data(),
@@ -403,6 +421,15 @@ void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, const Real *gravity,
       body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
       body_velocities_.data(), body_angular_velocities_.data(), dt, tolerance,
       maximum_iterations, diagnostics);
+    for (std::int64_t body = 0; body < body_count_; ++body)
+      body_held_[body] =
+          !std::equal(velocities.begin() + 3 * body,
+                      velocities.begin() + 3 * body + 3,
+                      body_velocities_.begin() + 3 * body) ||
+          !std::equal(angular_velocities.begin() + 3 * body,
+                      angular_velocities.begin() + 3 * body + 3,
+                      body_angular_velocities_.begin() + 3 * body);
+  }
   if (simulation_2d_) {
     for (std::int64_t body = 0; body < body_count_; ++body) {
       if (!body_dynamic_[body])
@@ -414,7 +441,7 @@ void BoundaryModelAkinci2012::integrateRigidBodies(Real dt, const Real *gravity,
   }
 #pragma omp parallel for schedule(static)
   for (std::int64_t body = 0; body < body_count_; ++body) {
-    if (!body_dynamic_[body])
+    if (!body_dynamic_[body] && !body_travels_[body])
       continue;
     Real position[3], rotation[9];
     predictRigidPose(

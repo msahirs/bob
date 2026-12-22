@@ -62,6 +62,8 @@ BoundaryModelBender2019::BoundaryModelBender2019(
       body_angular_velocities_(3 * bodies.size(), Real{0}),
       body_dynamic_(std::make_unique<bool[]>(bodies.size())),
       body_animated_(std::make_unique<bool[]>(bodies.size())),
+      body_travels_(std::make_unique<bool[]>(bodies.size())),
+      body_held_(std::make_unique<bool[]>(bodies.size())),
       body_inverse_masses_(bodies.size(), Real{0}),
       body_local_inverse_inertia_(9 * bodies.size(), Real{0}),
       body_world_inverse_inertia_(9 * bodies.size(), Real{0}),
@@ -99,6 +101,8 @@ BoundaryModelBender2019::BoundaryModelBender2019(
     }
     body_dynamic_[body] = descriptor.dynamic;
     body_animated_[body] = descriptor.animated;
+    body_travels_[body] = descriptor.animated && descriptor.travels;
+    has_travelling_body_ = has_travelling_body_ || body_travels_[body];
     has_dynamic_body_ = has_dynamic_body_ || descriptor.dynamic;
     body_inverse_masses_[body] =
         descriptor.dynamic ? descriptor.inverse_mass : Real{0};
@@ -233,6 +237,7 @@ void BoundaryModelBender2019::addToFluidModelView(FluidModelView &view) {
   view.body_inv_mass = body_inverse_masses_.data();
   view.body_world_inertia_inverse = body_world_inverse_inertia_.data();
   view.body_dynamic = body_dynamic_.get();
+  view.body_held = body_held_.get();
   view.body_angular_velocity = body_angular_velocities_.data();
   view.body_force = has_dynamic_body_ ? reaction_forces_.data() : nullptr;
   view.body_torque = has_dynamic_body_ ? reaction_torques_.data() : nullptr;
@@ -272,6 +277,16 @@ void BoundaryModelBender2019::beginFluidStep() {
   clearReactionForces();
   std::fill(accumulated_forces_.begin(), accumulated_forces_.end(), Real{0});
   std::fill(accumulated_torques_.begin(), accumulated_torques_.end(), Real{0});
+}
+
+void BoundaryModelBender2019::addBodyVelocities(const Real *change,
+                                                Real factor) {
+  for (std::int64_t body = 0; body < body_count_; ++body)
+    for (int c = 0; c < 3; ++c) {
+      body_velocities_[3 * body + c] += factor * change[6 * body + c];
+      body_angular_velocities_[3 * body + c] +=
+          factor * change[6 * body + 3 + c];
+    }
 }
 
 void BoundaryModelBender2019::accumulateFluidReaction() {
@@ -360,11 +375,14 @@ void BoundaryModelBender2019::updateWorldInverseInertia() {
 void BoundaryModelBender2019::integrateRigidBodies(
     Real time_step_size, const Real *gravity, Real contact_tolerance,
     int maximum_contact_iterations, Real *diagnostics) {
-  if (!has_dynamic_body_)
+  if (!has_dynamic_body_ && !has_travelling_body_)
     return;
   applyAccumulatedReactionForces(time_step_size, gravity);
   updateWorldInverseInertia();
-  solveNativeRigidContacts(
+  if (has_dynamic_body_) {
+    const std::vector<Real> velocities = body_velocities_;
+    const std::vector<Real> angular_velocities = body_angular_velocities_;
+    solveNativeRigidContacts(
       contact_geometry_kinds_.data(), box_min_.data(), box_max_.data(),
       closed_faces_.data(), contact_local_points_.data(),
       contact_weights_.data(), contact_point_offsets_.data(),
@@ -377,6 +395,15 @@ void BoundaryModelBender2019::integrateRigidBodies(
       body_inverse_masses_.data(), body_world_inverse_inertia_.data(),
       body_velocities_.data(), body_angular_velocities_.data(), time_step_size,
       contact_tolerance, maximum_contact_iterations, diagnostics);
+    for (std::int64_t body = 0; body < body_count_; ++body)
+      body_held_[body] =
+          !std::equal(velocities.begin() + 3 * body,
+                      velocities.begin() + 3 * body + 3,
+                      body_velocities_.begin() + 3 * body) ||
+          !std::equal(angular_velocities.begin() + 3 * body,
+                      angular_velocities.begin() + 3 * body + 3,
+                      body_angular_velocities_.begin() + 3 * body);
+  }
 
   if (simulation_2d_) {
     for (std::int64_t body = 0; body < body_count_; ++body) {
@@ -390,7 +417,7 @@ void BoundaryModelBender2019::integrateRigidBodies(
 
 #pragma omp parallel for schedule(static) if (body_count_ >= 64)
   for (std::int64_t body = 0; body < body_count_; ++body) {
-    if (!body_dynamic_[body])
+    if (!body_dynamic_[body] && !body_travels_[body])
       continue;
     Real next_position[3];
     Real next_rotation[9];

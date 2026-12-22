@@ -91,6 +91,7 @@ set(HAGELSLAG_NATIVE_CORE_SOURCES
   hagelslag/solvers/dfsph/_time_step_dfsph_pressure.cpp
   hagelslag/solvers/dfsph/_time_step_dfsph_step.cpp
   hagelslag/solvers/dfsph/_time_step_divergence_free.cpp
+  hagelslag/solvers/dfsph/_body_coupling.cpp
   hagelslag/solvers/dfsph/_corrected_projection.cpp
   hagelslag/solvers/dfsph/_face_areas.cpp
   hagelslag/solvers/dfsph/_dfsph_simulation_factory.cpp

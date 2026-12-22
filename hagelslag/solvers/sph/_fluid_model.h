@@ -99,6 +99,8 @@ struct FluidModelView {
   const Real *body_inv_mass = nullptr;
   const Real *body_world_inertia_inverse = nullptr;
   const bool *body_dynamic = nullptr;
+  // Whether contact forces acted on the body in the last step.
+  const bool *body_held = nullptr;
   const Real *body_angular_velocity = nullptr;
   const std::int32_t *boundary_body_indices = nullptr;
   int64_t force_thread_stride = 0;

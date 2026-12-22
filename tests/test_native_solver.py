@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -12,6 +13,8 @@ from hagelslag import (
     RigidBodyDefinition,
     SphereFluidGeometry,
 )
+from hagelslag.config import BooleanFluidGeometry, BoxFluidGeometry
+from hagelslag.scenes import dam_break_lobovsky
 
 
 def uniform_configuration(*, simulation_2d: bool) -> DamBreakConfig:
@@ -660,6 +663,79 @@ def test_enclosed_fluid_stays_at_rest_under_gravity(dimension) -> None:
     y = np.asarray(simulation.positions)[:, 1]
     slope = np.polyfit(y, np.asarray(simulation.pressure), 1)[0]
     assert slope == pytest.approx(-9810.0, rel=1.0e-3)
+
+
+@pytest.mark.parametrize("free_surface", [False, True])
+@pytest.mark.parametrize("density", [100.0, 1000.0, 3000.0])
+def test_submerged_cube_accelerates_with_its_added_mass(density, free_surface) -> None:
+    d, side = 0.05, 0.2
+    low, high = 0.5 - side / 2, 0.5 + side / 2
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_max=(1.0, 1.0, 1.0),
+            fluid_counts=(20, 20, 20),
+            fluid_geometry=BooleanFluidGeometry(
+                BoxFluidGeometry((-d / 2,) * 3, (1 + d / 2,) * 3),
+                BoxFluidGeometry((low,) * 3, (high,) * 3),
+                "difference",
+            ),
+            particle_diameter=d,
+            boundary_map_resolution=(20, 20, 20),
+            rigid_bodies=(
+                RigidBodyDefinition(
+                    geometry=BoxGeometry((side,) * 3),
+                    center=(0.5, 0.5, 0.5),
+                    density=density,
+                ),
+            ),
+            viscosity=1.0e-3,
+            dt=1.0e-3,
+            cfl_max_time_step_size=1.0e-3,
+            scheme="divergence_free",
+            free_surface=free_surface,
+        ),
+        precision="f64",
+    )
+    simulation.run_steps(60)
+    ratio = density / 1000.0
+    # A cube carries about 0.64 of its volume of fluid along; the nearby walls
+    # add some more.
+    expected = 9.81 * (1.0 - ratio) / (ratio + 0.64) * simulation._time**2 / 2
+    moved = simulation.rigid_body_positions[1][1] - 0.5
+    if density == 1000.0:
+        assert abs(moved) < 1.0e-3
+    else:
+        assert 0.5 < moved / expected < 1.1
+
+
+@pytest.mark.parametrize("boundary_method", ["bender2019", "akinci2012"])
+def test_gate_holds_the_water_until_it_follows_its_path(boundary_method) -> None:
+    configuration = dam_break_lobovsky.build_configuration(
+        20, boundary_method=boundary_method
+    )
+    (gate,) = configuration.rigid_bodies
+    release = 0.03
+    held = replace(gate, path=lambda t: gate.path(max(t - release, 0.0)))
+    simulation = DFSPH(replace(configuration, rigid_bodies=(held,)), precision="f64")
+    d = configuration.particle_diameter
+
+    def front():
+        return simulation.positions[:, 0].max()
+
+    while simulation._time + simulation.dt < release:
+        simulation.step()
+    assert front() < dam_break_lobovsky.RESERVOIR
+    while simulation._time < release + 0.05:
+        simulation.step()
+    lift = simulation.rigid_body_positions[1][1] - gate.center[1]
+    expected = dam_break_lobovsky.GATE_SPEED * (simulation._time - release)
+    assert lift == pytest.approx(expected, rel=1.0e-9)
+    # The water escapes below the gate and nowhere else.
+    beyond = simulation.positions[:, 0] > (
+        dam_break_lobovsky.RESERVOIR + dam_break_lobovsky.GATE_THICKNESS
+    )
+    assert beyond.any()
+    assert simulation.positions[beyond, 1].max() < lift + d
 
 
 def test_morris1997_vortex_decays_at_the_exact_rate() -> None:

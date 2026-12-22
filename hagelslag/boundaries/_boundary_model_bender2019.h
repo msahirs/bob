@@ -58,6 +58,7 @@ public:
 
   void beginFluidStep() override;
   void accumulateFluidReaction() override;
+  void addBodyVelocities(const Real *change, Real factor) override;
   int wallFaces(std::int64_t body, const Real *x, const Real *gradient,
                 WallFace *faces) const override;
   void limitWallApproach(const FluidModelView &fluid, Real time_step_size,
@@ -77,6 +78,7 @@ private:
   std::int64_t body_count_;
   std::int64_t fluid_particle_count_;
   bool has_dynamic_body_ = false;
+  bool has_travelling_body_ = false;
   bool simulation_2d_ = false;
   std::vector<Real> body_positions_;
   std::vector<Real> body_rotations_;
@@ -84,6 +86,8 @@ private:
   std::vector<Real> body_angular_velocities_;
   std::unique_ptr<bool[]> body_dynamic_;
   std::unique_ptr<bool[]> body_animated_;
+  std::unique_ptr<bool[]> body_travels_;
+  std::unique_ptr<bool[]> body_held_;
   std::vector<Real> body_inverse_masses_;
   std::vector<Real> body_local_inverse_inertia_;
   std::vector<Real> body_world_inverse_inertia_;

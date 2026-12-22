@@ -4,6 +4,8 @@ from dataclasses import replace
 from importlib import import_module
 from time import perf_counter
 
+import numpy as np
+
 from . import _openmp_defaults
 from .config import (
     BooleanFluidGeometry,
@@ -143,6 +145,7 @@ class DFSPH:
         instance.last_step_report = None
         instance.last_step_stats = {}
         instance._time = 0.0
+        instance._paths = {}
         # __new__ bypasses __init__, so every field __init__ establishes has to
         # be set here too. step_index subtracts this, so leaving it unset makes
         # the property raise for any scene built this way that skips the
@@ -262,6 +265,12 @@ class DFSPH:
 
     def _dynamic_bodies(self, resolved_scene):
         bodies = []
+        # The container is body 0, so these are counted from 1.
+        self._paths = {
+            index: definition.path
+            for index, definition in enumerate(self.config.rigid_bodies, start=1)
+            if definition.path is not None
+        }
         for definition in self.config.rigid_bodies:
             rigid_body = self._native.RigidBodyParameters()
             rigid_body.position = definition.center
@@ -292,7 +301,20 @@ class DFSPH:
                     sampled, definition.density, rigid_body
                 )
             )
+        for index in self._paths:
+            body = bodies[index - 1]
+            body.dynamic = False
+            body.animated = body.travels = True
+            body.inverse_mass = 0.0
         return bodies
+
+    def _follow_paths(self, dt: float) -> None:
+        """Give every body with a path the velocity that keeps it on the path."""
+        for index, path in self._paths.items():
+            now = np.asarray(self.rigid_body_positions[index], dtype=float)
+            self.rigid_body_velocities[index] = (
+                np.asarray(path(self._time + dt), dtype=float) - now
+            ) / dt
 
     def _dfsph_parameters(self):
         parameters = self._native.DFSPHParameters()
@@ -395,6 +417,7 @@ class DFSPH:
 
     def record_step(self):
         time_step_size = self.dt
+        self._follow_paths(time_step_size)
         record = self._simulation.record_step()
         self._time += time_step_size
         return record
@@ -412,6 +435,7 @@ class DFSPH:
         for _ in range(steps):
             last_dt_used = self.dt
             step_start = perf_counter()
+            self._follow_paths(last_dt_used)
             self._simulation.step()
             last_step_elapsed_s = perf_counter() - step_start
             self._time += last_dt_used

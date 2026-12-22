@@ -111,10 +111,14 @@ public:
   void addBodyReaction(const FluidModelView &fluid,
                        const Real *multiplier) const;
 
-private:
   // Pressure force of a wall face per unit multiplier, for particle i.
   Real wallStrength(const FluidModelView &fluid, std::int64_t i,
                     std::int64_t face) const;
+  // The same for the plain pair.
+  static Real plainWallStrength(const FluidModelView &fluid,
+                                std::int64_t face);
+
+private:
 
   FaceAreas areas_;
   bool enclosed_ = false;

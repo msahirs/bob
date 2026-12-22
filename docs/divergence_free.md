@@ -43,11 +43,15 @@ viscosity model and has no calibrated coefficient.
 - **Time.** Leapfrog. `projection_theta = 0.5` conserves energy exactly but
   lets the pressure ring between steps; the default is 0.6. With a free surface
   it is 1, because contact with a wall is an inelastic impact.
+- **Rigid bodies.** The motion of a free body is solved together with the
+  pressure, so bodies of any density are stable, also in a full tank.
+- **Moving walls.** `RigidBodyDefinition(path=...)` gives the centre of a body as
+  a function of time, for gates and paddles.
 - **Walls.** The fluid is mirrored at each flat wall face, including the
   hydrostatic pressure difference over the wall distance. Corners shared by two
   bodies are marked `2` in `closed_faces`, so they are counted once.
 
-The code is in `_face_areas`, `_corrected_projection` and
+The code is in `_body_coupling`, `_face_areas`, `_corrected_projection` and
 `_time_step_divergence_free` in `solvers/dfsph/`.
 
 ## Validation
@@ -87,18 +91,22 @@ with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
 
 ### Dam break of Lobovsky et al. (2014), `H = 300 mm`
 
-RMS error of the water level at the four gauges, as a fraction of `H`, until the
-returning wave arrives at `t sqrt(g/H) = 5`:
+The gate is a wall that rises at its measured speed: 240 mm in 0.069 s, the
+median of 100 runs. Nothing is fitted. RMS errors as a fraction of `H`; the water
+levels until the returning wave arrives at `t sqrt(g/H) = 5`:
 
-| `H / d` | H1 | H2 | H3 | H4 |
-|---|---|---|---|---|
-| 30, 2D | 0.005 | 0.018 | 0.019 | 0.018 |
-| 60, 2D | 0.006 | 0.013 | 0.015 | 0.016 |
-| 120, 2D | 0.007 | 0.011 | 0.012 | 0.016 |
-| 30, 3D | 0.008 | 0.027 | 0.028 | 0.022 |
+| `H / d` | front | H1 | H2 | H3 | H4 |
+|---|---|---|---|---|---|
+| 30, 2D | 0.040 | 0.010 | 0.011 | 0.013 | 0.027 |
+| 60, 2D | 0.060 | 0.006 | 0.007 | 0.007 | 0.025 |
+| 120, 2D | 0.075 | 0.004 | 0.007 | 0.005 | 0.026 |
+| 30, 3D | 0.053 | 0.015 | 0.019 | 0.021 | 0.028 |
+| 60, 2D, no gate | 0.172 | 0.006 | 0.013 | 0.015 | 0.016 |
 
-The surge hits the lowest wall sensor at 2.40 at `H / d` = 60, in the experiment
-at 2.45. The impact peaks 3 and 15 mm above the bed match.
+The measurements disagree among themselves at the far end. Gauge H4 gets wet at
+1.87, but the measured front passes it at 2.11; the simulation does at 2.06. The
+wall sensors respond at 2.45, but the measured front reaches the wall at 2.57; the
+simulated front does at 2.50 to 2.56.
 
 ![Dam break](figures/dam_break_lobovsky.png)
 
@@ -108,17 +116,18 @@ at 2.45. The impact peaks 3 and 15 mm above the bed match.
   raises an error; use `dfsph` with a differentiable viscosity.
 - Bodies whose surface is sampled (`akinci2012`) or stored in a map get one
   averaged wall normal per particle. Flat container walls are exact.
-- A body moves with the pressure of the last step. In a tank without free
-  surface this explicit coupling is unstable unless the body is about three
-  times denser than the fluid; `dfsph` also fails for light bodies there. With a
-  free surface, bodies of half the density of water are stable.
+- A body in contact with another body or the container is held by contact
+  forces that the pressure solve does not know. While it touches, its motion is
+  coupled explicitly, as in `dfsph`.
 - With a free surface the pressure gradient is not exact for a constant
   pressure, because closed face areas need a volume without gaps. Pressure
   signals there are noisier than between walls.
-- Dam break: the surge front runs ahead of the experiment after `t = 1` and
-  reaches the wall at about 2.4 instead of 2.6. The gate is not modelled. The
-  pressure 80 mm above the bed is too low between `t = 3` and 4.5, at every
-  resolution. After `t = 5` the overturning water traps air, which is not
-  modelled.
+- Dam break: the front error grows a little with resolution, because the fluid
+  gets closer to frictionless. The boundary layer on the bed is about 0.6 mm
+  thick and not resolved. The pressure 80 mm above the bed is too low between
+  `t = 3` and 4.5, at every resolution. After `t = 5` the overturning water traps
+  air, which is not modelled.
+- Wall pressure in the run-up fluctuates by 15 to 20 % of `rho g H` at
+  `H / d = 60`, and less with more particles. In smooth flow it is 2 to 3 %.
 - Fluid must not be seeded inside a body. Cut it out with
   `BooleanFluidGeometry(..., operation="difference")`.

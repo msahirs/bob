@@ -130,6 +130,11 @@ Real CorrectedProjection::wallStrength(const FluidModelView &fluid,
          normalCorrection(correction_.data() + 6 * i, face.normal);
 }
 
+Real CorrectedProjection::plainWallStrength(const FluidModelView &fluid,
+                                            std::int64_t f) {
+  return kMirror * fluid.wall_faces[f].flux;
+}
+
 void CorrectedProjection::update(const FluidModelView &fluid, bool enclosed) {
   enclosed_ = enclosed;
   const std::int64_t count = fluid.active_count;

@@ -182,6 +182,7 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .def_rw("angular_velocity", &RigidBoundaryBody::angular_velocity)
       .def_rw("dynamic", &RigidBoundaryBody::dynamic)
       .def_rw("animated", &RigidBoundaryBody::animated)
+      .def_rw("travels", &RigidBoundaryBody::travels)
       .def_rw("inverse_mass", &RigidBoundaryBody::inverse_mass)
       .def_rw("local_inverse_inertia",
               &RigidBoundaryBody::local_inverse_inertia)

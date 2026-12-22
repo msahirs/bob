@@ -26,6 +26,8 @@
 //   - pressure conserves linear and angular momentum;
 //   - the system can be solved with preconditioned conjugate gradients.
 //
+// Free rigid bodies are part of the projection, see _body_coupling.h.
+//
 // The density constraint moves positions only. Its potential never touches the
 // velocity, so kappa alone is the physical pressure, p = rho0 kappa.
 //
@@ -72,10 +74,13 @@ public:
                    const CorrectedProjection::Operator &matrix, Real *stress,
                    Real *acceleration, DivergenceFreeWorkspace &work,
                    Real compliance = Real{0}, bool floating = false,
-                   double negligible_acceleration = 0.0)
+                   double negligible_acceleration = 0.0,
+                   BodyCoupling *bodies = nullptr)
       : fluid_(fluid), matrix_(matrix), stress_(stress),
         acceleration_(acceleration), work_(work), compliance_(compliance),
-        floating_(floating), count_(fluid.active_count) {
+        floating_(floating),
+        bodies_(bodies != nullptr && !bodies->empty() ? bodies : nullptr),
+        count_(fluid.active_count) {
 #pragma omp parallel for schedule(static) reduction(+ : negligible_energy_)
     for (std::int64_t i = 0; i < count_; ++i)
       negligible_energy_ += fluid.volumes[i] * negligible_acceleration *
@@ -87,12 +92,16 @@ public:
     {
       const ParticleRange range =
           neighborBalancedParticleRange(fluid_.neighborhood, count_);
-      for (std::int64_t i = range.begin; i < range.end; ++i) {
-        const Real diagonal = matrix_.diagonal(i);
-        work_.scale[i] = diagonal > smallest ? Real{1} / std::sqrt(diagonal)
-                                             : Real{0};
-      }
+      for (std::int64_t i = range.begin; i < range.end; ++i)
+        work_.scale[i] = matrix_.diagonal(i);
     }
+    if (bodies_ != nullptr)
+      bodies_->addDiagonal(work_.scale.data());
+#pragma omp parallel for schedule(static)
+    for (std::int64_t i = 0; i < count_; ++i)
+      work_.scale[i] = work_.scale[i] > smallest
+                           ? Real{1} / std::sqrt(work_.scale[i])
+                           : Real{0};
   }
 
   // Finds x with M x >= b, x >= 0 and complementarity (bounded), or M x = b.
@@ -249,6 +258,16 @@ private:
         out[i] = s[i] * matrix_.divergence(acceleration_, i, true) +
                  compliance_ * in[i];
     }
+    if (bodies_ != nullptr) {
+      Real *rate = work_.body_rate.data();
+#pragma omp parallel for schedule(static)
+      for (std::int64_t i = 0; i < count_; ++i)
+        rate[i] = Real{0};
+      bodies_->addRate(bodies_->response(multiplier), Real{-1}, false, rate);
+#pragma omp parallel for schedule(static)
+      for (std::int64_t i = 0; i < count_; ++i)
+        out[i] += s[i] * rate[i];
+    }
     removeConstant(out);
   }
 
@@ -379,6 +398,7 @@ private:
   Real compliance_;
   bool floating_;
   double negligible_energy_ = 0.0;
+  BodyCoupling *bodies_;
   std::int64_t count_;
 };
 
@@ -471,22 +491,32 @@ void TimeStepDFSPH::stepDivergenceFree() {
       work.source[i] = -corrected.divergence(velocities, i, false) / theta_dt;
   }
   Real *kappa = simulation_data_.pressureMultipliers().data();
-  const auto addHydrostatic = [&](Real sign) {
+  const auto addHydrostatic = [&](Real sign, Real *out) {
     const Real *x = model.positions();
     const Real *g = parameters.gravity;
 #pragma omp parallel for schedule(static)
     for (std::int64_t i = 0; i < count; ++i)
-      kappa[i] += sign * (g[0] * x[3 * i] + g[1] * x[3 * i + 1] +
-                          (simulation_.is2D() ? Real{0} : g[2] * x[3 * i + 2]));
+      out[i] += sign * (g[0] * x[3 * i] + g[1] * x[3 * i + 1] +
+                        (simulation_.is2D() ? Real{0} : g[2] * x[3 * i + 2]));
   };
   if (!parameters_.divergence_warmstart)
     std::fill_n(kappa, count, Real{0});
   else if (work.hydrostatic)
-    addHydrostatic(Real{-1});
+    addHydrostatic(Real{-1}, kappa);
+  if (!bounded) {
+    std::fill_n(work.potential.data(), count, Real{0});
+    addHydrostatic(Real{1}, work.potential.data());
+    work.projection.addBodyReaction(fluid, work.potential.data());
+  }
+  work.bodies.update(fluid, work.projection, parameters.gravity);
+  if (!work.bodies.empty())
+    work.bodies.addRate(work.bodies.known(), Real{1}, false,
+                        work.source.data());
   MultiplierSolver velocity_solver(fluid, corrected, stress, acceleration,
                                    work, Real{0}, !bounded,
                                    kNegligibleTravel *
-                                       parameters.support_radius / (dt * dt));
+                                       parameters.support_radius / (dt * dt),
+                                   &work.bodies);
   // The tolerance bounds the relative volume change per step, dt |D v|.
   const Real inverse_dt2 = Real{1} / (dt * dt);
   const SolveResult velocity_result = velocity_solver.solve(
@@ -497,10 +527,16 @@ void TimeStepDFSPH::stepDivergenceFree() {
       parameters_.minimum_divergence_iterations,
       parameters_.maximum_divergence_iterations, work.velocity_eigenvalue);
   evaluateAcceleration(fluid, corrected, kappa, stress, acceleration);
+  work.projection.addBodyReaction(fluid, kappa);
+  std::vector<Real> body_change;
+  if (!work.bodies.empty()) {
+    body_change = work.bodies.response(kappa);
+    for (std::size_t k = 0; k < body_change.size(); ++k)
+      body_change[k] += work.bodies.known()[k];
+  }
   work.hydrostatic = !bounded;
   if (work.hydrostatic)
-    addHydrostatic(Real{1});
-  work.projection.addBodyReaction(fluid, kappa);
+    addHydrostatic(Real{1}, kappa);
   boundary_model.accumulateFluidReaction();
   // v^{n+1/2} = v^n + (1 - theta) K
 #pragma omp parallel for schedule(static)
@@ -543,6 +579,9 @@ void TimeStepDFSPH::stepDivergenceFree() {
           inverse_dt2;
     }
   }
+  // dt^2 J . (change of the body velocity / dt), in the units of the source.
+  if (!work.bodies.empty())
+    work.bodies.addRate(body_change, Real{1}, true, work.source.data());
   // Stored as q dt^2 (a length squared) so it survives a change of time step.
   Real *stored = simulation_data_.divergenceMultipliers().data();
   Real *potential = work.potential.data();
@@ -582,6 +621,9 @@ void TimeStepDFSPH::stepDivergenceFree() {
   }
   FluidModelView kinematic = fluid;
   kinematic.body_force = nullptr;
+  // Free bodies move with the velocity they have at the end of the step.
+  if (!body_change.empty())
+    boundary_model.addBodyVelocities(body_change.data(), dt);
   boundary_model.limitWallApproach(kinematic, dt, travel);
   // In a closed domain the displacement only rearranges particles within the
   // flow, so each one takes the velocity of the fluid at its new place,
@@ -602,6 +644,8 @@ void TimeStepDFSPH::stepDivergenceFree() {
       velocities[k] += change[k];
   }
   boundary_model.limitWallApproach(fluid, dt, velocities);
+  if (!body_change.empty())
+    boundary_model.addBodyVelocities(body_change.data(), -dt);
   boundary_model.accumulateFluidReaction();
 #pragma omp parallel for schedule(static)
   for (std::int64_t i = 0; i < count; ++i) {

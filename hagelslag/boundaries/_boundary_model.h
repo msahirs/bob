@@ -82,6 +82,9 @@ public:
   // intentionally empty there.
   virtual void beginFluidStep() {}
   virtual void accumulateFluidReaction() {}
+  // Adds factor * change to the velocities of all bodies, [bodies, 6] linear
+  // and angular.
+  virtual void addBodyVelocities(const Real * /*change*/, Real /*factor*/) {}
   // Keeps particles from crossing walls whose geometry is known exactly.
   virtual void limitWallApproach(const FluidModelView & /*fluid*/,
                                  Real /*time_step_size*/,

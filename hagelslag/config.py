@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +89,9 @@ class RigidBodyDefinition:
     rotation: tuple[tuple[float, float, float], ...] | None = None
     velocity: tuple[float, float, float] = (0.0, 0.0, 0.0)
     angular_velocity: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    # Centre as a function of time. A body with a path follows it whatever the
+    # fluid does; its density is not used. `center` must be path(0).
+    path: Callable[[float], tuple[float, float, float]] | None = None
 
 
 def _clean_path_string(value: Optional[str]) -> Optional[str]:
