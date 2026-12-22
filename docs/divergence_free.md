@@ -21,8 +21,8 @@ viscosity model and has no calibrated coefficient.
 
 - **Divergence.** Zero for every translation and rotation and exact for linear
   velocity fields, for any particle arrangement. The plain SPH divergence is
-  not zero for a rotation of disordered particles, so projecting on it removes
-  real motion.
+  not zero for a volume-preserving strain of disordered particles, so projecting
+  on it removes real motion.
 - **Pressure gradient.** The negative adjoint of that divergence. Pressure
   therefore acts in equal and opposite pairs and does no work on a
   divergence-free field.
@@ -72,13 +72,13 @@ to `t = 70`, on 4 cores.
 
 | particles | vs Ghia et al. (1982) | vs Botella & Peyret (1998) | time |
 |---|---|---|---|
-| 70 x 70, to `t = 50` | 0.0344 | 0.0337 | |
-| 100 x 100 (*) | 0.0227 | 0.0216 | |
-| 141 x 141 (*) | 0.0158 | 0.0142 | 12 min |
+| 70 x 70 | 0.0344 | 0.0336 | |
+| 100 x 100 | 0.0220 | 0.0209 | |
+| 141 x 141 | 0.0159 | 0.0141 | |
 | 200 x 200 (*) | 0.0125 | 0.0102 | 33 min |
 
 (*) Measured when velocities next to a wall were still limited after the
-projection, which cost energy; 70 x 70 gave 0.0356 then.
+projection, which cost energy.
 
 Earlier `dfsph` runs recorded in `outputs/`: 0.0342 against Ghia at 141 x 141
 with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
@@ -124,14 +124,23 @@ simulated front does at 2.50 to 2.56.
   forces that the pressure solve does not know. While it touches, its motion is
   coupled explicitly, as in `dfsph`.
 - With a free surface the pressure gradient is not exact for a constant
-  pressure, because closed face areas need a volume without gaps. Pressure
-  signals there are noisier than between walls.
-- Dam break: the front error grows a little with resolution, because the fluid
-  gets closer to frictionless. The boundary layer on the bed is about 0.6 mm
-  thick and not resolved. The pressure 80 mm above the bed is too low between
-  `t = 3` and 4.5, at every resolution. After `t = 5` the overturning water traps
-  air, which is not modelled.
-- Wall pressure in the run-up fluctuates by 15 to 20 % of `rho g H` at
-  `H / d = 60`, and less with more particles. In smooth flow it is 2 to 3 %.
+  pressure. Disordered particles then feel a false acceleration of order
+  `disorder * p / (rho h)`, which does not fall with resolution at a given depth:
+  water that starts at rest in the arrangement a dam break leaves behind carries
+  85 % of its weight in the first step at `H / d = 30` and 76 % at 60. Closed face
+  areas would cure this, but they need at least `2 (1 + dimension)` neighbours
+  per particle on average, which stretched and splashing water does not have
+  with `h = 2 d`.
+- Dam break: wall pressure in the run-up fluctuates by 13 to 16 % of `rho g H` at
+  `H / d = 60` in the lower three sensors and by 23 to 27 % at 30, against 2 to
+  3 % in the experiment.
+- Dam break: the front error grows with resolution because the solution converges
+  to that of nearly frictionless water, about 4 % faster than the experiment late
+  in the run. At `t = 2.2` the front is at 2.74, 2.79 and 2.82 for `H / d` = 30, 60
+  and 120, and at 2.70 in the experiment. The likely cause is the friction of the
+  bed, whose boundary layer of about 0.6 mm is not resolved.
+- Dam break: the pressure 80 mm above the bed is too low between `t = 3` and 4.5,
+  at every resolution. After `t = 5` the overturning water traps air, which is not
+  modelled.
 - Fluid must not be seeded inside a body. Cut it out with
   `BooleanFluidGeometry(..., operation="difference")`.

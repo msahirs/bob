@@ -172,10 +172,8 @@ def wall_pressure(positions, pressure, height, d, z=None) -> float:
         offset[:, 2] = 0.0
     q = np.sqrt((offset**2).sum(axis=1)) / h
     w = np.where(q < 0.5, 6 * (q**3 - q**2) + 1, 2 * np.maximum(1 - q, 0) ** 3)
-    # Full wet wall: half of the kernel. Less than a quarter is spray.
-    full = 1.4 * 2.0**2 / (40 / (7 * np.pi)) if z is None else (np.pi / 8) * 8
     total = w.sum()
-    return float(w @ pressure / total) if total > 0.25 * full else 0.0
+    return float(w @ pressure / total) if total > 0.0 else 0.0
 
 
 def simulate(
