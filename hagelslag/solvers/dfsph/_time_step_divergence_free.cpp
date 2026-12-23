@@ -109,6 +109,7 @@ public:
   // below `velocity_error` (0: any). The residual alone is not enough: water at
   // rest violates the constraint in its bottom row only, so a small residual can
   // leave a good part of the weight of the whole column unsupported.
+  // Leaves D^T x in the acceleration given to the constructor.
   SolveResult solve(const Real *b, Real *x, bool bounded, Real tolerance,
                     double velocity_error,
                     std::int64_t minimum_iterations,
@@ -248,8 +249,11 @@ public:
     const Real multiple = static_cast<Real>(
         stiffness > 0.0 ? std::max(load(b) / stiffness, 0.0) : 0.0);
 #pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < count_; ++i)
+    for (std::int64_t i = 0; i < count_; ++i) {
       x[i] = multiple * s[i] * y[i];
+      for (int c = 0; c < 3; ++c)
+        acceleration_[3 * i + c] = multiple * work_.response[3 * i + c];
+    }
     return result;
   }
 
@@ -365,8 +369,10 @@ private:
   void refreshGradient(const Real *b) {
     apply(work_.y.data(), work_.gradient.data());
 #pragma omp parallel for schedule(static)
-    for (std::int64_t i = 0; i < count_; ++i)
+    for (std::int64_t i = 0; i < count_; ++i) {
       work_.gradient[i] -= work_.scale[i] * b[i];
+      std::copy_n(acceleration_ + 3 * i, 3, work_.response.data() + 3 * i);
+    }
     removeConstant(work_.gradient.data());
   }
 
@@ -392,6 +398,7 @@ private:
                  work_.gradient.data(), out);
   }
 
+  // y -= alpha direction, where `product` is the result of the last apply().
   void update(Real alpha, const Real *direction, const Real *product,
               bool bounded) {
 #pragma omp parallel for schedule(static)
@@ -404,6 +411,8 @@ private:
         next = Real{0};
       work_.y[i] = next;
       work_.gradient[i] -= alpha * product[i];
+      for (int c = 0; c < 3; ++c)
+        work_.response[3 * i + c] -= alpha * acceleration_[3 * i + c];
     }
   }
 
@@ -437,22 +446,6 @@ private:
   CoarsePressure *coarse_;
   std::int64_t count_;
 };
-
-// out = D^T multiplier, the acceleration of a pressure rho0 * multiplier.
-void evaluateAcceleration(const FluidModelView &fluid,
-                          const CorrectedProjection::Operator &matrix,
-                          const Real *multiplier, Real *stress, Real *out) {
-#pragma omp parallel
-  {
-    const ParticleRange range =
-        neighborBalancedParticleRange(fluid.neighborhood, fluid.active_count);
-    for (std::int64_t i = range.begin; i < range.end; ++i)
-      matrix.prepare(multiplier, i, stress);
-#pragma omp barrier
-    for (std::int64_t i = range.begin; i < range.end; ++i)
-      matrix.acceleration(multiplier, stress, i, out);
-  }
-}
 
 // sum_j W(x_j) over a square or cubic lattice of spacing d. Times the particle
 // volume this is the density (over rho0) of the undisturbed fluid as the
@@ -562,7 +555,6 @@ void TimeStepDFSPH::stepDivergenceFree() {
       kVelocityError,
       parameters_.minimum_divergence_iterations,
       parameters_.maximum_divergence_iterations, work.velocity_eigenvalue);
-  evaluateAcceleration(fluid, corrected, kappa, stress, acceleration);
   work.projection.addBodyReaction(fluid, kappa);
   std::vector<Real> body_change;
   if (!work.bodies.empty()) {
@@ -648,7 +640,6 @@ void TimeStepDFSPH::stepDivergenceFree() {
   Real *positions = model.positions();
   work.travel.resize(3 * static_cast<std::size_t>(count));
   Real *travel = work.travel.data();
-  evaluateAcceleration(fluid, plain, potential, stress, acceleration);
 #pragma omp parallel for schedule(static)
   for (std::int64_t i = 0; i < count; ++i) {
     for (int c = 0; c < 3; ++c)

@@ -59,7 +59,9 @@ public:
   // `enclosed`: walls all around and no free surface, so the face areas exist.
   void update(const FluidModelView &fluid, bool enclosed);
   // Call after the particles were reordered.
-  void restart() { areas_.restart(); }
+  void reorder(const std::vector<int> &new_to_old) {
+    areas_.reorder(new_to_old);
+  }
 
   // One operator: one of the pairs above, or the plain pair (L = 1), whose
   // D is the rate of change of the density sum.
@@ -70,6 +72,7 @@ public:
     const Real *wall_motion = nullptr; // [n]   the same for the moving wall
     const Real *gradient_sum = nullptr; // [n, 3] sum_j V_j grad W_ij
     const Real *edge_scale = nullptr;   // V_j W'(r) / r per fluid edge
+    const Real *stored_diagonal = nullptr; // [n]
     const Real *edge_area = nullptr;    // [edges, 3] A_ij, replaces all but
     const Real *own_area = nullptr;     // [n, 3]     wall_motion when set
 
@@ -115,11 +118,12 @@ public:
       return result;
     }
     return {&fluid, correction_.data(), corrected_wall_.data(),
-            corrected_wall_motion_.data(), gradient_sum_.data(), edge_scale_};
+            corrected_wall_motion_.data(), gradient_sum_.data(), edge_scale_,
+            corrected_diagonal_.data()};
   }
   Operator plain(const FluidModelView &fluid) const {
     return {&fluid, nullptr, plain_wall_.data(), plain_wall_motion_.data(),
-            gradient_sum_.data(), edge_scale_};
+            gradient_sum_.data(), edge_scale_, plain_diagonal_.data()};
   }
   Real *stress() { return stress_.data(); }
 
@@ -148,13 +152,13 @@ public:
                                 std::int64_t face);
 
 private:
-
   FaceAreas areas_;
   bool enclosed_ = false;
   std::vector<Real> correction_, stress_, gradient_sum_, edge_scale_storage_;
   const Real *edge_scale_ = nullptr;
   std::vector<Real> corrected_wall_, corrected_wall_motion_;
   std::vector<Real> plain_wall_, plain_wall_motion_;
+  std::vector<Real> corrected_diagonal_, plain_diagonal_;
 };
 
 } // namespace hagelslag

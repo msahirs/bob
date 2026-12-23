@@ -138,6 +138,8 @@ void CorrectedProjection::update(const FluidModelView &fluid, bool enclosed) {
   plain_wall_.resize(3 * count);
   corrected_wall_motion_.resize(count);
   plain_wall_motion_.resize(count);
+  corrected_diagonal_.resize(count);
+  plain_diagonal_.resize(count);
   // The sweeps read one scalar per edge. The search caches it, except when the
   // optional RKPM correction asks for full gradient vectors instead.
   edge_scale_ = fluid.neighborhood.fluid_volume_gradient_scale;
@@ -162,17 +164,18 @@ void CorrectedProjection::update(const FluidModelView &fluid, bool enclosed) {
         neighborBalancedParticleRange(fluid.neighborhood, count);
     for (std::int64_t i = range.begin; i < range.end; ++i) {
       Real moment[6] = {};
+      Real square[6] = {}; // sum_j V_j^2 grad W_ij (x) grad W_ij
       Real *gradient_sum = gradient_sum_.data() + 3 * i;
       std::fill_n(gradient_sum, 3, Real{0});
       forEachFluidEdge(fluid, i, [&](std::int64_t, Real scale, const Real *dx) {
         for (int c = 0; c < 3; ++c)
           gradient_sum[c] += scale * dx[c];
-        moment[0] -= scale * dx[0] * dx[0];
-        moment[1] -= scale * dx[1] * dx[1];
-        moment[2] -= scale * dx[2] * dx[2];
-        moment[3] -= scale * dx[0] * dx[1];
-        moment[4] -= scale * dx[0] * dx[2];
-        moment[5] -= scale * dx[1] * dx[2];
+        const Real product[6] = {dx[0] * dx[0], dx[1] * dx[1], dx[2] * dx[2],
+                                 dx[0] * dx[1], dx[0] * dx[2], dx[1] * dx[2]};
+        for (int k = 0; k < 6; ++k) {
+          moment[k] -= scale * product[k];
+          square[k] += scale * scale * product[k];
+        }
       });
       const std::int64_t begin = fluid.wall_face_offsets[i], end = fluid.wall_face_offsets[i + 1];
       for (std::int64_t f = begin; f < end; ++f) {
@@ -211,6 +214,31 @@ void CorrectedProjection::update(const FluidModelView &fluid, bool enclosed) {
         }
         plain_wall_motion_[i] += flux * speed;
         corrected_wall_motion_[i] += strength * speed;
+      }
+
+      // |D^T e_i|^2: own response and that of the neighbours,
+      // sum_j |L_i V_j grad W_ij|^2 = L_i^2 : square.
+      const Real *l = correction;
+      const Real squared[6] = {
+          l[0] * l[0] + l[3] * l[3] + l[4] * l[4],
+          l[3] * l[3] + l[1] * l[1] + l[5] * l[5],
+          l[4] * l[4] + l[5] * l[5] + l[2] * l[2],
+          l[0] * l[3] + l[3] * l[1] + l[4] * l[5],
+          l[0] * l[4] + l[3] * l[5] + l[4] * l[2],
+          l[3] * l[4] + l[1] * l[5] + l[5] * l[2]};
+      Real &plain_diagonal = plain_diagonal_[i];
+      Real &corrected_diagonal = corrected_diagonal_[i];
+      plain_diagonal = square[0] + square[1] + square[2];
+      corrected_diagonal = Real{0};
+      for (int k = 0; k < 6; ++k)
+        corrected_diagonal += (k < 3 ? Real{1} : Real{2}) * squared[k] * square[k];
+      Real own[3];
+      multiplySymmetric(l, gradient_sum, own);
+      for (int c = 0; c < 3; ++c) {
+        own[c] = corrected[c] - own[c];
+        corrected_diagonal += own[c] * own[c];
+        const Real plain_own = plain[c] - gradient_sum[c];
+        plain_diagonal += plain_own * plain_own;
       }
     }
   }
@@ -404,20 +432,7 @@ Real CorrectedProjection::Operator::diagonal(std::int64_t i) const {
                fluid->volumes[ids[e]];
     return sum / fluid->volumes[i];
   }
-  Real own[3] = {wall[3 * i], wall[3 * i + 1], wall[3 * i + 2]};
-  Real pairs = Real{0};
-  const Real *l = correction == nullptr ? nullptr : correction + 6 * i;
-  forEachFluidEdge(*fluid, i, [&](std::int64_t, Real scale, const Real *dx) {
-    Real g[3] = {scale * dx[0], scale * dx[1], scale * dx[2]};
-    if (l != nullptr) {
-      const Real plain[3] = {g[0], g[1], g[2]};
-      multiplySymmetric(l, plain, g);
-    }
-    for (int c = 0; c < 3; ++c)
-      own[c] -= g[c];
-    pairs += g[0] * g[0] + g[1] * g[1] + g[2] * g[2];
-  });
-  return pairs + own[0] * own[0] + own[1] * own[1] + own[2] * own[2];
+  return stored_diagonal[i];
 }
 
 void CorrectedProjection::addWallHydrostaticPressure(

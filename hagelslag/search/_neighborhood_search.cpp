@@ -2,6 +2,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <numeric>
 #include <span>
 #include <type_traits>
 #include <vector>
@@ -129,11 +130,12 @@ bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
                               Real motion_since_sort, Real support_radius,
                               Real *positions,
                               std::span<Real *const> scalar_fields,
-                              std::span<Real *const> vector_fields) {
+                              std::span<Real *const> vector_fields,
+                              std::vector<int> &new_to_old) {
   if (tree_ != nullptr)
     return tree_->sort(active_particle_count, step_index, sort_interval,
                        motion_since_sort, support_radius, positions,
-                       scalar_fields, vector_fields);
+                       scalar_fields, vector_fields, new_to_old);
   Implementation &state = *implementation_;
   if (!sortIsDue(active_particle_count, step_index, state.last_sort_step,
                  sort_interval, motion_since_sort, support_radius))
@@ -154,6 +156,9 @@ bool NeighborhoodSearch::sort(std::int64_t active_particle_count,
     fluid_particles.sort_field(field);
   for (Real *field : vector_fields)
     fluid_particles.sort_field(reinterpret_cast<Vector3r *>(field));
+  new_to_old.resize(static_cast<std::size_t>(active_particle_count));
+  std::iota(new_to_old.begin(), new_to_old.end(), 0);
+  fluid_particles.sort_field(new_to_old.data());
   state.search = CompactNSearch::NeighborhoodSearch(state.support_radius);
   state.initialized = false;
   state.storage.invalidate();

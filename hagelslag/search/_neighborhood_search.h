@@ -65,11 +65,14 @@ public:
   // counts. Purely locality. In 2-D the same sweep showed nothing, because
   // 20k particles with a dozen neighbours each stay cache-resident whatever
   // the order.
+  //
+  // `new_to_old` receives the former index of every particle.
   bool sort(std::int64_t active_particle_count, std::int64_t step_index,
             std::int64_t sort_interval, Real motion_since_sort,
             Real support_radius, Real *positions,
             std::span<Real *const> scalar_fields,
-            std::span<Real *const> vector_fields);
+            std::span<Real *const> vector_fields,
+            std::vector<int> &new_to_old);
 
 private:
   class Implementation;

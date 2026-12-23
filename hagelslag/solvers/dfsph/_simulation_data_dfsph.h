@@ -26,6 +26,7 @@ struct DivergenceFreeWorkspace {
   BodyCoupling bodies;
   std::vector<Real> source, potential, scale, y, gradient, direction, product,
       scratch, multiplier, body_rate;
+  std::vector<Real> response; // [n, 3] acceleration by the current pressure
   std::vector<std::uint8_t> free;
   Real velocity_eigenvalue = Real{0};
   bool hydrostatic = false; // the stored pressure includes g.x
@@ -36,6 +37,7 @@ struct DivergenceFreeWorkspace {
          {&source, &potential, &scale, &y, &gradient, &direction, &product,
           &scratch, &multiplier, &body_rate})
       field->resize(count, Real{0});
+    response.resize(3 * count, Real{0});
     free.resize(count, 0);
   }
 };

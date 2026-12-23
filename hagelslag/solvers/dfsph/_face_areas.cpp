@@ -62,9 +62,7 @@ void FaceAreas::solve(const FluidModelView &fluid, const Real *edge_scale) {
   const Real half = Real{0.5} / length;
 
   const bool restart =
-      restart_ ||
       multipliers_.size() != static_cast<std::size_t>(U * count);
-  restart_ = false;
   multipliers_.resize(U * count);
   residual_.resize(U * count);
   preconditioned_.resize(U * count);

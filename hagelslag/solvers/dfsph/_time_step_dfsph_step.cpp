@@ -245,11 +245,13 @@ bool TimeStepDFSPH::sortParticles() {
       model.activeParticleCount(), simulation_.stepIndex(),
       simulation_.parameters().sort_interval, motion_since_sort_,
       simulation_.parameters().support_radius, model.positions(), scalar_fields,
-      std::span<Real *const>(vector_fields.data(), vector_field_count));
+      std::span<Real *const>(vector_fields.data(), vector_field_count),
+      new_to_old_);
   if (sorted) {
     motion_since_sort_ = Real{0};
-    simulation_data_.divergenceFreeWorkspace().projection.restart();
-    simulation_data_.divergenceFreeWorkspace().coarse.restart();
+    simulation_data_.divergenceFreeWorkspace().projection.reorder(
+        new_to_old_);
+    simulation_data_.divergenceFreeWorkspace().coarse.reorder(new_to_old_);
   }
   return sorted;
 }

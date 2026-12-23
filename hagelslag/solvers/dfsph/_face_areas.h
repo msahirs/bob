@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "hagelslag/solvers/dfsph/_reorder.h"
 #include "hagelslag/solvers/sph/_fluid_model.h"
 
 namespace hagelslag {
@@ -38,9 +39,11 @@ public:
   // `edge_scale` is V_j W'(r) / r per fluid edge.
   void update(const FluidModelView &fluid, const Real *edge_scale);
 
-  // Forget the previous step, whose multipliers start the next solve. Needed
-  // after the particles were reordered.
-  void restart() { restart_ = true; }
+  // Call after the particles were reordered: the multipliers of the previous
+  // step start the next solve.
+  void reorder(const std::vector<int> &new_to_old) {
+    hagelslag::reorder(multipliers_, new_to_old);
+  }
 
   const Real *edges() const { return edge_areas_.data(); } // [edges, 3]
   const Real *walls() const { return wall_areas_.data(); } // [wall faces]
@@ -56,7 +59,6 @@ private:
   std::vector<Real> multipliers_, residual_, preconditioned_, direction_;
   std::vector<Real> product_, inverse_blocks_;
   std::int64_t iterations_ = 0;
-  bool restart_ = true;
 };
 
 } // namespace hagelslag

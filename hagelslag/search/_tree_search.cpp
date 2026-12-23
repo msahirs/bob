@@ -114,7 +114,8 @@ bool TreeNeighborhoodSearch::sort(std::int64_t active_particle_count,
                                   Real motion_since_sort, Real support_radius,
                                   Real *positions,
                                   std::span<Real *const> scalar_fields,
-                                  std::span<Real *const> vector_fields) {
+                                  std::span<Real *const> vector_fields,
+                                  std::vector<int> &new_to_old) {
   Implementation &state = *implementation_;
   if (!sortIsDue(active_particle_count, step_index, state.last_sort_step,
                  sort_interval, motion_since_sort, support_radius))
@@ -122,8 +123,7 @@ bool TreeNeighborhoodSearch::sort(std::int64_t active_particle_count,
   state.ensureFluidSet(positions, active_particle_count);
   state.search.set_active_search(state.fluid_set, state.fluid_set, true);
   state.search.prepare_zsort();
-  const std::vector<int> &new_to_old =
-      state.search.get_zsort_order(state.fluid_set);
+  new_to_old = state.search.get_zsort_order(state.fluid_set);
 
   // TreeNSearch::apply_zsort allocates a fresh swap buffer on every call, and
   // the solver calls it once per field. One reused scratch buffer here does

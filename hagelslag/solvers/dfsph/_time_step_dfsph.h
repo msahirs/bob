@@ -76,6 +76,7 @@ public:
 
   // Accumulated worst-case particle displacement since the last spatial
   // sort; see NeighborhoodSearch::sort.
+  std::vector<int> new_to_old_;
   Real motion_since_sort_ = Real{0};
 
   const SimulationDataDFSPH &simulationData() const { return simulation_data_; }

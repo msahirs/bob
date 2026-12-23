@@ -15,7 +15,9 @@
 // This is a preconditioner: it changes the path to the solution, not the
 // solution, and nothing in the conservation laws depends on it. The functions
 // move with the elements, so the matrix changes slowly and is kept until a solve
-// needs more iterations than the first one with it.
+// needs more iterations than the first one with it. Not longer, although that
+// would be faster: the solver measures its error with this matrix, and stops too
+// early with an old one.
 //
 // Elements on their bound take no part. Leaving them out of phi on both sides
 // keeps the preconditioner symmetric and positive definite on the free set of
@@ -25,19 +27,28 @@
 #include <vector>
 
 #include "hagelslag/solvers/dfsph/_corrected_projection.h"
+#include "hagelslag/solvers/dfsph/_reorder.h"
 
 namespace hagelslag {
 
 class CoarsePressure final {
 public:
   // Call after the elements were reordered.
-  void restart() { outdated_ = true; }
+  void reorder(const std::vector<int> &new_to_old) {
+    hagelslag::reorder(cell_, new_to_old);
+    hagelslag::reorder(weight_, new_to_old);
+  }
   bool outdated(const FluidModelView &fluid) const {
     return outdated_ ||
-           node_.size() != static_cast<std::size_t>(corners_ * fluid.active_count);
+           cell_.size() != static_cast<std::size_t>(fluid.active_count);
   }
-  // Call after every solve.
+  // Call after every solve. The first one starts without a pressure, so its
+  // iterations are no measure for the others.
   void report(std::int64_t iterations) {
+    if (!started_) {
+      started_ = true;
+      return;
+    }
     if (first_iterations_ < 0)
       first_iterations_ = iterations;
     outdated_ = iterations > first_iterations_;
@@ -59,12 +70,13 @@ private:
   void factorise();
 
   bool outdated_ = true;
-  std::int64_t first_iterations_ = -1; // of the first solve with this matrix
+  bool started_ = false;
+  std::int64_t first_iterations_ = -1; // of the first counted solve with it
   int corners_ = 4;
   std::int64_t size_ = 0;
-  std::vector<std::int32_t> node_; // [n, corners], -1: takes no part
+  std::vector<std::int32_t> cell_; // [n], -1: takes no part
   std::vector<Real> weight_;       // [n, corners]
-  std::vector<std::int32_t> cell_; // [n, dimension]
+  std::vector<std::int32_t> node_; // [cells, corners]
   // Symmetric matrix by rows from the first nonzero to the diagonal.
   std::vector<std::int64_t> first_, row_;
   std::vector<double> matrix_, value_;

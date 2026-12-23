@@ -200,6 +200,16 @@ class DamBreakConfig:
                 raise ValueError("rigid-body density must be positive")
         if self.dt <= 0.0:
             raise ValueError("dt must be > 0")
+        if self.density0 <= 0.0:
+            raise ValueError("density0 must be > 0")
+        if self.cfl_factor <= 0.0:
+            raise ValueError("cfl_factor must be > 0")
+        if not 0.0 < self.cfl_min_time_step_size <= self.cfl_max_time_step_size:
+            raise ValueError(
+                "cfl_min_time_step_size must be > 0 and at most cfl_max_time_step_size"
+            )
+        if self.max_pressure_iterations <= 0 or self.max_divergence_iterations <= 0:
+            raise ValueError("maximum solver iterations must be > 0")
         if self.viscosity < 0.0:
             raise ValueError("viscosity must be >= 0")
         if self.boundary_viscosity < 0.0:

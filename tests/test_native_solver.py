@@ -556,6 +556,79 @@ def test_pressure_carries_the_weight_of_deep_water() -> None:
         assert np.mean(iterations) <= 3
 
 
+def test_scattered_drops_need_no_more_memory_than_a_pool() -> None:
+    d = 0.05
+    far = 2000.0
+    simulation = DFSPH(
+        DamBreakConfig(
+            domain_min=(-1.0e4,) * 3,
+            domain_max=(1.0e4,) * 3,
+            fluid_min=(0.175,) * 3,
+            fluid_max=(0.2 + 6.5 * d,) * 3,
+            fluid_counts=(6, 6, 6),
+            particle_diameter=d,
+            kernel_method="cubic",
+            boundary_map_resolution=(10, 10, 10),
+            dt=1.0e-3,
+            scheme="divergence_free",
+        ),
+        precision="f64",
+    )
+    # Two elements that collide far away from the rest: the coarse level of the
+    # pressure solve must not store the empty space between.
+    simulation.positions[0] = far
+    simulation.positions[1] = (far + 0.8 * d, far, far)
+    simulation.velocities[1, 0] = -1.0
+    simulation.run_steps(3)
+    distant = np.asarray(simulation.positions)[:, 0] > 0.5 * far
+    speeds = np.asarray(simulation.velocities)[distant, 0]
+    assert speeds == pytest.approx([-0.5, -0.5], abs=1.0e-6)
+
+
+@pytest.mark.parametrize("interval", [1, 7])
+def test_reordering_the_elements_changes_nothing(interval) -> None:
+    reference, sorted_often = (
+        # Converged, because the path of the solver does depend on the order.
+        _still_water(
+            20,
+            steps_per_z_sort=n,
+            max_divergence_error_percent=1.0e-9,
+            max_density_error_percent=1.0e-9,
+            max_divergence_iterations=2000,
+            max_pressure_iterations=2000,
+        )
+        for n in (0, interval)
+    )
+    for simulation in (reference, sorted_often):
+        positions = np.asarray(simulation.positions)
+        # A smooth motion that depends on the place only, not on the order.
+        simulation.velocities[:, 0] = 0.3 * np.sin(3.0 * positions[:, 1])
+        simulation.run_steps(8)
+    results = []
+    for simulation in (reference, sorted_often):
+        x, v = np.asarray(simulation.positions), np.asarray(simulation.velocities)
+        order = np.lexsort((x[:, 1].round(6), x[:, 0].round(6)))
+        results.append((x[order], v[order]))
+    assert results[0][0] == pytest.approx(results[1][0], abs=1.0e-6)
+    assert results[0][1] == pytest.approx(results[1][1], abs=1.0e-4)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"cfl_factor": 0.0},
+        {"cfl_min_time_step_size": 0.01, "cfl_max_time_step_size": 0.001},
+        {"cfl_min_time_step_size": 0.0},
+        {"density0": 0.0},
+        {"max_pressure_iterations": 0},
+        {"max_divergence_iterations": 0},
+    ],
+)
+def test_configuration_rejects_settings_without_a_solution(settings) -> None:
+    with pytest.raises(ValueError):
+        DamBreakConfig(**settings)
+
+
 @pytest.mark.parametrize("iterations", [1, 2, 100])
 def test_pressure_does_no_work_however_early_the_solver_stops(iterations) -> None:
     # Water colliding with itself, away from walls and without gravity.

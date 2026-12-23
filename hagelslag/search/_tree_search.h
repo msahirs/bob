@@ -55,7 +55,8 @@ public:
             std::int64_t sort_interval, Real motion_since_sort,
             Real support_radius, Real *positions,
             std::span<Real *const> scalar_fields,
-            std::span<Real *const> vector_fields);
+            std::span<Real *const> vector_fields,
+            std::vector<int> &new_to_old);
 
 private:
   class Implementation;
