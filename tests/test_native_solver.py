@@ -14,7 +14,7 @@ from hagelslag import (
     SphereFluidGeometry,
 )
 from hagelslag.config import BooleanFluidGeometry, BoxFluidGeometry
-from hagelslag.scenes import dam_break_lobovsky
+from hagelslag.scenes import channel_flow, dam_break_lobovsky, standing_wave
 
 
 def uniform_configuration(*, simulation_2d: bool) -> DamBreakConfig:
@@ -966,3 +966,28 @@ def test_dam_break_matches_the_measured_levels() -> None:
     # measured level and the measured front disagree at this gauge.
     assert errors["h4"] < 1.0 / 30.0
     assert np.diff(result["energy"]).max() < 0.003 * result["energy"][0]
+
+
+def test_channel_flow_has_the_exact_profile_and_pressure_gradient() -> None:
+    result = channel_flow.simulate(20, end_time=5.0, start=3.0)
+    assert result["velocity_error"] < 0.02
+    assert result["pressure_gradient"] == pytest.approx(1.0, abs=0.05)
+
+
+def test_wave_theory_reduces_to_lamb_at_small_viscosity() -> None:
+    k = standing_wave.WAVENUMBER
+    n = standing_wave.growth(1.0e-6)
+    assert n.imag == pytest.approx((k * np.tanh(k)) ** 0.5, rel=1.0e-4)
+    assert n.real == pytest.approx(-2.0e-6 * k * k, rel=0.01)
+    # Without the transposed gradient a surface has half the dissipation.
+    half = standing_wave.growth(1.0e-6, stress_free=False)
+    assert half.real == pytest.approx(0.5 * n.real, rel=0.01)
+
+
+def test_standing_wave_has_the_exact_frequency_and_viscous_damping() -> None:
+    viscous = standing_wave.simulate(25)
+    inviscid = standing_wave.simulate(25, viscosity_method="none")
+    assert viscous["growth"].imag == pytest.approx(viscous["exact"].imag, rel=0.005)
+    # What the viscosity adds to the damping by the scheme.
+    added = viscous["growth"].real - inviscid["growth"].real
+    assert added == pytest.approx(viscous["exact"].real, rel=0.15)

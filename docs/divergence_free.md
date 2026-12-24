@@ -12,7 +12,8 @@ viscosity model and has no calibrated coefficient.
 |---|---|---|
 | `scheme` | `divergence_free` | see below |
 | `boundary_method` | `bender2019` | flat walls are integrated exactly |
-| `viscosity_method` | `morris1997` | Laplacian with the measured viscosity |
+| `viscosity_method` | `morris1997` | Laplacian with the measured viscosity; most accurate between walls |
+| | `takahashi2015` | where viscosity at a free surface matters, see the standing wave |
 | `boundary_viscosity` | equal to `viscosity` | no slip; `0` is free slip |
 | `vorticity_method` | `none` | refinement models add energy |
 | `free_surface` | `False` for full, closed domains | pressure may be negative there |
@@ -71,6 +72,8 @@ Run the benchmarks with
 ```
 python run_cavity_production.py --particles-per-axis 141 --end-time 70 --output-dir outputs/cavity
 python -m hagelslag.scenes.dam_break_lobovsky --resolution 30 60 120
+python -m hagelslag.scenes.channel_flow --resolution 20 40 80
+python -m hagelslag.scenes.standing_wave --resolution 25 50 100
 ```
 
 ### Lid-driven cavity, Re = 1000
@@ -100,6 +103,40 @@ with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
 |---|---|---|
 | 50 x 50 | 5.1e-5 | 0.0073 |
 | 100 x 100 | 2.7e-5 | 0.0050 |
+
+### Channel flow, Re = 50
+
+Plane Poiseuille flow between two pistons that move at the mean velocity `U`,
+computed in the frame of the pistons. `Re = U H / nu`. RMS error of the velocity
+profile, and the pressure gradient relative to `-12 rho nu U / H^2`, with
+`morris1997`:
+
+| `H / d` | velocity error / `U` | centre velocity error / `U` | pressure gradient |
+|---|---|---|---|
+| 20 | 0.0108 | -0.014 | 1.011 |
+| 40 | 0.0041 | -0.007 | 1.004 |
+| 80 | 0.0034 | -0.006 | 0.992 |
+
+`takahashi2015` at `H / d = 20`: 0.0390 and 0.967.
+
+### Standing gravity wave, Re = 500
+
+Tank as wide as the water is deep, `k H = pi`, free-slip walls, amplitude
+`0.05 H`, 5 periods. `Re = H sqrt(g H) / nu`. Frequency and damping relative to the
+exact solution of the linearised Navier-Stokes equations:
+
+| `H / d` | frequency, `takahashi2015` | damping, `takahashi2015` | damping, `morris1997` | damping without viscosity |
+|---|---|---|---|---|
+| 25 | 1.001 | 1.30 | 0.85 | 0.40 |
+| 50 | 1.000 | 1.09 | 0.65 | 0.21 |
+| 100 | 1.000 | 1.03 | 0.56 | 0.15 |
+
+`morris1997` converges to the wrong damping. It leaves the stress `nu grad v` at a
+free surface instead of the viscous stress `nu (grad v + grad v^T)`; with that
+condition the linearised equations give 0.52 of the damping. The last column is
+the damping by the scheme itself.
+
+![Channel flow and standing wave](figures/channel_and_wave.png)
 
 ### Dam break of Lobovsky et al. (2014), `H = 300 mm`
 
@@ -141,6 +178,10 @@ simulated front does at 2.50 to 2.56.
   areas would cure this, but they need at least `2 (1 + dimension)` neighbours
   per particle on average, which stretched and splashing water does not have
   with `h = 2 d`.
+- Channel flow: the velocity error levels off at about 0.003 `U` above `H / d = 40`.
+  With `h = 2 d` the viscosity that the elements feel depends on their
+  arrangement and varies by 1 to 3 % across the channel. That gives the shape of the
+  error and about half of its size at `H / d = 40`; the other half is not explained.
 - Dam break: wall pressure in the run-up fluctuates by 23 to 29 % of `rho g H`
   at `H / d = 30` in the lower three sensors, by 10 to 16 % at 60 and by 6 to 7 %
   at 120, against 2 to 3 % in the experiment.
