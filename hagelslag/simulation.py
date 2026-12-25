@@ -172,7 +172,6 @@ class DFSPH:
             "bender2017": self._native.ViscosityMethod.Bender2017,
             "weiler2018": self._native.ViscosityMethod.Weiler2018,
             "takahashi2015": self._native.ViscosityMethod.Takahashi2015,
-            "morris1997": self._native.ViscosityMethod.Morris1997,
         }
         parameters.viscosity_method = viscosity_methods[
             self.config.viscosity_method.lower()

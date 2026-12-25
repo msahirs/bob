@@ -39,7 +39,7 @@ def main() -> None:
     ap.add_argument("--end-time", type=float, default=150.0)
     ap.add_argument("--vorticity", default="none")
     ap.add_argument("--boundary", default="bender2019")
-    ap.add_argument("--viscosity-model", default="morris1997")
+    ap.add_argument("--viscosity-model", default="weiler2018")
     ap.add_argument("--scheme", default="divergence_free")
     ap.add_argument("--log-every", type=int, default=500)
     ap.add_argument("--save-every", type=int, default=10000)

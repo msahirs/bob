@@ -112,8 +112,7 @@ NB_MODULE(HAGELSLAG_NATIVE_MODULE_NAME, module) {
       .value("Standard", ViscosityMethod::Standard)
       .value("Bender2017", ViscosityMethod::Bender2017)
       .value("Weiler2018", ViscosityMethod::Weiler2018)
-      .value("Takahashi2015", ViscosityMethod::Takahashi2015)
-      .value("Morris1997", ViscosityMethod::Morris1997);
+      .value("Takahashi2015", ViscosityMethod::Takahashi2015);
   nb::enum_<VorticityMethod>(module, "VorticityMethod")
       .value("Disabled", VorticityMethod::Disabled)
       .value("Liu2021", VorticityMethod::Liu2021);

@@ -655,7 +655,7 @@ def test_pressure_does_no_work_however_early_the_solver_stops(iterations) -> Non
     assert np.abs(change.sum(axis=0)).max() < 1.0e-12 * np.abs(before).sum()
 
 
-def _viscous_layers(dimension, method, profile, slip=1.0):
+def _viscous_layers(dimension, method, profile, slip=1.0, scheme="dfsph"):
     """Viscous acceleration of u_x(y) above a long floor, layer by layer."""
     two = dimension == 2
     count = 24 if two else 12
@@ -685,6 +685,7 @@ def _viscous_layers(dimension, method, profile, slip=1.0):
             viscosity=viscosity,
             boundary_viscosity=slip * viscosity,
             max_viscosity_iterations=200,
+            scheme=scheme,
         )
         simulation = DFSPH(configuration, precision="f64")
         positions = np.array(simulation.positions)
@@ -726,6 +727,78 @@ def test_weiler2018_applies_viscosity_at_default_tolerance(dimension):
     assert parabola[2] > 0.5 * 2.0e-2
 
 
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_corrected_weiler2018_has_exact_no_slip_and_free_slip_walls(dimension):
+    def layers(profile, slip=1.0):
+        return _viscous_layers(
+            dimension, "weiler2018", profile, slip, scheme="divergence_free"
+        )
+
+    for value in layers(lambda y: y):
+        assert abs(value) < 0.02
+    np.testing.assert_allclose(layers(lambda y: y * y)[1:], 2.0e-2, rtol=0.13)
+    for value in layers(np.ones_like, slip=0.0):
+        assert abs(value) < 1.0e-6
+
+
+@pytest.mark.parametrize("dimension", [2, 3])
+def test_corrected_weiler2018_on_a_disordered_free_blob(dimension):
+    """No friction in rotation, exact dissipation of a shear flow, momentum kept."""
+    flat = dimension == 2
+    d, nu, dt = 0.05, 1.0e-2, 1.0e-5
+    center = np.array([1.0, 1.0, 0.0 if flat else 1.0])
+
+    def viscous_change(gradient, stretch=0.03, disorder=0.05):
+        velocities = []
+        for method in ("weiler2018", "none"):
+            simulation = DFSPH(
+                DamBreakConfig(
+                    domain_max=(2.0, 2.0, d if flat else 2.0),
+                    fluid_geometry=SphereFluidGeometry(tuple(center), 0.4),
+                    particle_diameter=d,
+                    sim2d=flat,
+                    boundary_method="bender2019",
+                    kernel_method="cubic",
+                    gravity=(0.0, 0.0, 0.0),
+                    viscosity=nu,
+                    viscosity_method=method,
+                    dt=dt,
+                    cfl_max_time_step_size=dt,
+                    cfl_min_time_step_size=dt / 10,
+                    scheme="divergence_free",
+                ),
+                precision="f64",
+            )
+            x = np.asarray(simulation.positions)
+            noise = np.random.default_rng(0).uniform(-disorder * d, disorder * d, x.shape)
+            # Below the rest density, so that the step does not rearrange them.
+            simulation.positions[:, :dimension] += (stretch * (x - center) + noise)[
+                :, :dimension
+            ]
+            simulation.velocities[:] = (x - center) @ np.transpose(gradient)
+            simulation.step()  # may sort the elements
+            velocities.append(np.array(simulation.velocities))
+            arm = np.array(simulation.positions) - center
+            mass = np.array(simulation.volumes)
+        return velocities[0] - velocities[1], velocities[1], arm, mass
+
+    spin = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    shear = np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    tilted = np.diag([0.5, -0.5, 0.0])
+    # Also when it is torn into drops and filaments.
+    for stretch, disorder in ((0.03, 0.05), (0.5, 0.4)):
+        change, _, _, _ = viscous_change(spin, stretch, disorder)
+        assert np.abs(change).max() < 1.0e-9
+    for gradient in (shear, tilted):  # nu |grad v + grad v^T|^2 / 2 = nu for both
+        change, velocity, arm, mass = viscous_change(gradient)
+        loss = -(mass * (change * velocity).sum(axis=1)).sum() / (dt * mass.sum())
+        assert loss == pytest.approx(nu, rel=0.02)
+        size = (mass * np.linalg.norm(change, axis=1)).sum()
+        # The arm is taken after the elements moved by dt v.
+        assert np.abs(mass @ change).max() < 1.0e-9 * size
+        assert np.abs(mass @ np.cross(arm, change)).max() < 1.0e-6 * size
+
+
 def _taylor_green(particles, viscosity, end_time):
     """Vortex between free-slip walls; decays as exp(-2 pi^2 nu t)."""
     d = 1.0 / particles
@@ -745,7 +818,7 @@ def _taylor_green(particles, viscosity, end_time):
             cfl_min_time_step_size=1.0e-7,
             viscosity=viscosity,
             boundary_viscosity=0.0,
-            viscosity_method="morris1997" if viscosity else "none",
+            viscosity_method="weiler2018" if viscosity else "none",
             kernel_method="cubic",
             scheme="divergence_free",
             free_surface=False,
@@ -878,7 +951,7 @@ def test_gate_holds_the_water_until_it_follows_its_path(boundary_method) -> None
     assert simulation.positions[beyond, 1].max() < lift + d
 
 
-def test_morris1997_vortex_decays_at_the_exact_rate() -> None:
+def test_weiler2018_vortex_decays_at_the_exact_rate() -> None:
     energy, error, _, time = _taylor_green(40, 0.01, 1.0)
     assert energy == pytest.approx(np.exp(-4.0 * np.pi**2 * 0.01 * time), rel=0.06)
     assert error < 0.02
@@ -933,7 +1006,7 @@ def test_cavity_density_is_uniform_where_the_lid_meets_the_walls() -> None:
     simulation = create_simulation(
         particles_per_axis=20,
         boundary_method="bender2019",
-        viscosity_method="morris1997",
+        viscosity_method="weiler2018",
         scheme="divergence_free",
     )
     densities = np.asarray(simulation.densities)

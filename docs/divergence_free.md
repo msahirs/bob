@@ -12,8 +12,7 @@ viscosity model and has no calibrated coefficient.
 |---|---|---|
 | `scheme` | `divergence_free` | see below |
 | `boundary_method` | `bender2019` | flat walls are integrated exactly |
-| `viscosity_method` | `morris1997` | Laplacian with the measured viscosity; most accurate between walls |
-| | `takahashi2015` | where viscosity at a free surface matters, see the standing wave |
+| `viscosity_method` | `weiler2018` | one viscosity for walls and free surfaces, see below |
 | `boundary_viscosity` | equal to `viscosity` | no slip; `0` is free slip |
 | `vorticity_method` | `none` | refinement models add energy |
 | `free_surface` | `False` for full, closed domains | pressure may be negative there |
@@ -52,6 +51,17 @@ viscosity model and has no calibrated coefficient.
 - **Time.** Leapfrog. `projection_theta = 0.5` conserves energy exactly but
   lets the pressure ring between steps; the default is 0.6. With a free surface
   it is 1, because contact with a wall is an inelastic impact.
+- **Viscosity.** The pair force of Weiler et al. (2018), which acts along the line
+  between two elements: it conserves linear and angular momentum, does not resist
+  rotation and carries the right stress at a free surface. Its viscosity depends on
+  how the elements are arranged: 0.66 `nu` along the axes of a square lattice,
+  1.36 `nu` along the diagonals. Here the linear part of the flow gets its exact
+  dissipation `2 nu D : D` instead, with the strain rate `D` from the same velocity
+  gradient that the pressure projection uses, and the pair force acts on the rest.
+  Between walls a uniform stress then exerts no net force, so plane shear flow is in
+  exact equilibrium for any arrangement. A no-slip wall is a half space of fluid that
+  continues the velocity linearly. Momentum is conserved to round-off however early
+  the iteration stops. `scheme="dfsph"` uses the original model.
 - **Rigid bodies.** The motion of a free body is solved together with the
   pressure, so bodies of any density are stable, also in a full tank.
 - **Moving walls.** `RigidBodyDefinition(path=...)` gives the centre of a body as
@@ -83,13 +93,9 @@ to `t = 70`, on 4 cores.
 
 | particles | vs Ghia et al. (1982) | vs Botella & Peyret (1998) | time |
 |---|---|---|---|
-| 70 x 70 | 0.0344 | 0.0336 | |
-| 100 x 100 | 0.0220 | 0.0209 | |
-| 141 x 141 | 0.0159 | 0.0141 | |
-| 200 x 200 (*) | 0.0125 | 0.0102 | 33 min |
-
-(*) Measured when velocities next to a wall were still limited after the
-projection, which cost energy.
+| 70 x 70 | 0.0329 | 0.0326 | 3 min, 2 cores |
+| 100 x 100 | 0.0196 | 0.0192 | 7 min, 2 cores |
+| 141 x 141 | 0.0133 | 0.0122 | 14 min |
 
 Earlier `dfsph` runs recorded in `outputs/`: 0.0342 against Ghia at 141 x 141
 with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
@@ -101,23 +107,23 @@ with `bender2019` walls (`cav20k_bender`, `t = 91`), 0.0195 at 316 x 316
 
 | particles | numerical viscosity | relative L2 velocity error |
 |---|---|---|
-| 50 x 50 | 5.1e-5 | 0.0073 |
-| 100 x 100 | 2.7e-5 | 0.0050 |
+| 50 x 50 | 3.3e-5 | 0.0074 |
+| 100 x 100 | 1.8e-5 | 0.0047 |
 
 ### Channel flow, Re = 50
 
 Plane Poiseuille flow between two pistons that move at the mean velocity `U`,
 computed in the frame of the pistons. `Re = U H / nu`. RMS error of the velocity
-profile, and the pressure gradient relative to `-12 rho nu U / H^2`, with
-`morris1997`:
+profile, and the pressure gradient relative to `-12 rho nu U / H^2`:
 
 | `H / d` | velocity error / `U` | centre velocity error / `U` | pressure gradient |
 |---|---|---|---|
-| 20 | 0.0108 | -0.014 | 1.011 |
-| 40 | 0.0041 | -0.007 | 1.004 |
-| 80 | 0.0034 | -0.006 | 0.992 |
+| 20 | 0.0055 | -0.008 | 0.992 |
+| 40 | 0.0022 | -0.003 | 0.999 |
+| 80 | 0.0013 | -0.002 | 1.005 |
 
-`takahashi2015` at `H / d = 20`: 0.0390 and 0.967.
+The viscosity that the flow feels, from the balance of stress and pressure, is
+uniform across the channel to within 0.5 % at `H / d` = 20 and 40.
 
 ### Standing gravity wave, Re = 500
 
@@ -125,16 +131,13 @@ Tank as wide as the water is deep, `k H = pi`, free-slip walls, amplitude
 `0.05 H`, 5 periods. `Re = H sqrt(g H) / nu`. Frequency and damping relative to the
 exact solution of the linearised Navier-Stokes equations:
 
-| `H / d` | frequency, `takahashi2015` | damping, `takahashi2015` | damping, `morris1997` | damping without viscosity |
-|---|---|---|---|---|
-| 25 | 1.001 | 1.30 | 0.85 | 0.40 |
-| 50 | 1.000 | 1.09 | 0.65 | 0.21 |
-| 100 | 1.000 | 1.03 | 0.56 | 0.15 |
+| `H / d` | frequency | damping | damping without viscosity |
+|---|---|---|---|
+| 25 | 1.000 | 1.36 | 0.40 |
+| 50 | 1.000 | 1.16 | 0.21 |
+| 100 | 1.000 | 1.06 | 0.15 |
 
-`morris1997` converges to the wrong damping. It leaves the stress `nu grad v` at a
-free surface instead of the viscous stress `nu (grad v + grad v^T)`; with that
-condition the linearised equations give 0.52 of the damping. The last column is
-the damping by the scheme itself.
+The last column is the damping by the scheme itself.
 
 ![Channel flow and standing wave](figures/channel_and_wave.png)
 
@@ -146,13 +149,13 @@ levels until the returning wave arrives at `t sqrt(g/H) = 5`:
 
 | `H / d` | front | H1 | H2 | H3 | H4 |
 |---|---|---|---|---|---|
-| 30, 2D | 0.040 | 0.011 | 0.012 | 0.012 | 0.028 |
-| 60, 2D | 0.055 | 0.006 | 0.007 | 0.007 | 0.026 |
+| 30, 2D | 0.041 | 0.011 | 0.011 | 0.012 | 0.028 |
+| 60, 2D | 0.057 | 0.007 | 0.007 | 0.007 | 0.026 |
 | 120, 2D | 0.071 | 0.004 | 0.007 | 0.005 | 0.026 |
-| 30, 3D | 0.040 | 0.018 | 0.017 | 0.021 | 0.029 |
+| 30, 3D | 0.042 | 0.017 | 0.018 | 0.021 | 0.028 |
 | 60, 2D, no gate (*) | 0.172 | 0.006 | 0.013 | 0.015 | 0.016 |
 
-(*) Measured before the coarse level of the pressure solve.
+(*) Measured before the coarse level of the pressure solve and the present viscosity.
 
 The measurements disagree among themselves at the far end. Gauge H4 gets wet at
 1.87, but the measured front passes it at 2.11; the simulation does at 2.06. The
@@ -163,7 +166,7 @@ simulated front does at 2.50 to 2.56.
 
 ## Limits
 
-- `divergence_free` and `morris1997` cannot be differentiated. `record_step`
+- `divergence_free` cannot be differentiated. `record_step`
   raises an error; use `dfsph` with a differentiable viscosity.
 - Bodies whose surface is sampled (`akinci2012`) or stored in a map get one
   averaged wall normal per particle. Flat container walls are exact.
@@ -178,10 +181,6 @@ simulated front does at 2.50 to 2.56.
   areas would cure this, but they need at least `2 (1 + dimension)` neighbours
   per particle on average, which stretched and splashing water does not have
   with `h = 2 d`.
-- Channel flow: the velocity error levels off at about 0.003 `U` above `H / d = 40`.
-  With `h = 2 d` the viscosity that the elements feel depends on their
-  arrangement and varies by 1 to 3 % across the channel. That gives the shape of the
-  error and about half of its size at `H / d = 40`; the other half is not explained.
 - Dam break: wall pressure in the run-up fluctuates by 23 to 29 % of `rho g H`
   at `H / d = 30` in the lower three sensors, by 10 to 16 % at 60 and by 6 to 7 %
   at 120, against 2 to 3 % in the experiment.

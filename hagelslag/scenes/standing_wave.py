@@ -78,7 +78,7 @@ def create_simulation(
     resolution: int,
     *,
     reynolds: float = REYNOLDS,
-    viscosity_method: str = "takahashi2015",
+    viscosity_method: str = "weiler2018",
     precision: str = "f64",
 ) -> DFSPH:
     """`resolution` is the number of elements over the depth."""
@@ -157,7 +157,7 @@ def main() -> None:
     parser.add_argument("--resolution", type=int, nargs="+", default=[25, 50, 100])
     parser.add_argument("--reynolds", type=float, default=REYNOLDS)
     parser.add_argument("--periods", type=float, default=5.0)
-    parser.add_argument("--viscosity-model", default="takahashi2015")
+    parser.add_argument("--viscosity-model", default="weiler2018")
     arguments = parser.parse_args()
     for resolution in arguments.resolution:
         r = simulate(

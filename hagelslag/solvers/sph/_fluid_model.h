@@ -17,6 +17,7 @@ enum class BoundaryRepresentation : std::int32_t {
   VolumeMap = 1,
 };
 
+struct LinearGradient;
 struct WallFace;
 
 struct FluidModelView {
@@ -66,9 +67,11 @@ struct FluidModelView {
   NeighborhoodData neighborhood;
 
   // Faces of particle i: wall_faces[wall_face_offsets[i] ... [i + 1]). Set only
-  // for methods that use them (see TimeStepDFSPH::usesWallFaces).
+  // by the divergence_free scheme.
   const std::int64_t *wall_face_offsets = nullptr;
   const WallFace *wall_faces = nullptr;
+  // Set by the divergence_free scheme.
+  const LinearGradient *linear_gradient = nullptr;
   // Whether computeNonPressureForces adds the hydrostatic part of the mirrored
   // wall pressure (Adami et al. 2012, Eq. 27).
   bool wall_hydrostatic_term = true;

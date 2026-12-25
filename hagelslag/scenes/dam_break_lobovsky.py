@@ -66,7 +66,7 @@ def build_configuration(
     three_d: bool = False,
     gate: bool = True,
     scheme: str = "divergence_free",
-    viscosity_method: str = "morris1997",
+    viscosity_method: str = "weiler2018",
     boundary_method: str = "bender2019",
     output_dir: str = "outputs/dam_break_lobovsky",
 ) -> DamBreakConfig:
@@ -356,7 +356,7 @@ def main() -> None:
     parser.add_argument(
         "--scheme", choices=("dfsph", "divergence_free"), default="divergence_free"
     )
-    parser.add_argument("--viscosity-model", default="morris1997")
+    parser.add_argument("--viscosity-model", default="weiler2018")
     parser.add_argument("--precision", choices=("f32", "f64"), default="f64")
     parser.add_argument("--output-dir", type=Path,
                         default=Path("outputs/dam_break_lobovsky"))

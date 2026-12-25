@@ -43,15 +43,9 @@
 
 #include "hagelslag/solvers/dfsph/_face_areas.h"
 #include "hagelslag/solvers/sph/_fluid_model.h"
+#include "hagelslag/solvers/sph/_linear_gradient.h"
 
 namespace hagelslag {
-
-// Symmetric 3x3 stored as xx yy zz xy xz yz.
-inline void multiplySymmetric(const Real *m, const Real *x, Real *out) {
-  out[0] = m[0] * x[0] + m[3] * x[1] + m[4] * x[2];
-  out[1] = m[3] * x[0] + m[1] * x[1] + m[5] * x[2];
-  out[2] = m[4] * x[0] + m[5] * x[1] + m[2] * x[2];
-}
 
 class CorrectedProjection final {
 public:
@@ -124,6 +118,12 @@ public:
   Operator plain(const FluidModelView &fluid) const {
     return {&fluid, nullptr, plain_wall_.data(), plain_wall_motion_.data(),
             gradient_sum_.data(), edge_scale_, plain_diagonal_.data()};
+  }
+  // The velocity gradient whose trace is the divergence of the exact pair.
+  LinearGradient linearGradient() const {
+    if (enclosed_)
+      return {areas_.edges(), areas_.walls(), nullptr};
+    return {nullptr, nullptr, correction_.data()};
   }
   Real *stress() { return stress_.data(); }
 

@@ -485,6 +485,8 @@ void TimeStepDFSPH::stepDivergenceFree() {
   boundary_model.updateNoSlipVelocities(simulation_.fluidModelView());
   FluidModelView fluid = simulation_.fluidModelView();
   work.projection.update(fluid, !bounded);
+  const LinearGradient gradient = work.projection.linearGradient();
+  fluid.linear_gradient = &gradient;
   fluid.wall_hydrostatic_term = false; // added below, consistent with G
   // Between walls gravity only adds the hydrostatic pressure g.x, so it is
   // taken out of the balance and added to the pressure below. A fluid at rest

@@ -121,8 +121,9 @@ class DamBreakConfig:
     # Kinematic viscosity, in m^2/s. The default is far above water's ~1e-6: at
     # coarse resolution it acts as numerical damping.
     # boundary_viscosity / viscosity scales the tangential wall coupling of
-    # "takahashi2015" and "morris1997": 1 is no-slip, 0 free-slip. "standard"
-    # and "weiler2018" hold no-slip at the fluid viscosity and ignore it.
+    # "takahashi2015", and of "weiler2018" with scheme="divergence_free": 1 is
+    # no-slip, 0 free-slip. "standard", and "weiler2018" with scheme="dfsph",
+    # hold no-slip at the fluid viscosity and ignore it.
     viscosity: float = 1.0e-2
     boundary_viscosity: float = 0.0
     viscosity_method: str = "standard"
@@ -230,7 +231,6 @@ class DamBreakConfig:
             "bender2017",
             "weiler2018",
             "takahashi2015",
-            "morris1997",
         }:
             raise ValueError(f"Unsupported viscosity_method: {self.viscosity_method}")
         self.vorticity_method = self.vorticity_method.lower()

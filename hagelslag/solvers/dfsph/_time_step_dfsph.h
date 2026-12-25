@@ -116,7 +116,6 @@ private:
   bool sortParticles();
   void updateDensityAndFactor();
   void stepDivergenceFree();
-  bool usesWallFaces() const;
   // 2 |g| H over the fluid's height H: the square of the Torricelli speed. A
   // fluid at rest under a deep column needs a small step although nothing
   // moves yet, because particle arrangements under pressure react at

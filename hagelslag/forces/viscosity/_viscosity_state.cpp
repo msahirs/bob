@@ -3,10 +3,10 @@
 #include <variant>
 
 #include "hagelslag/forces/viscosity/_viscosity_bender2017.h"
-#include "hagelslag/forces/viscosity/_viscosity_morris1997.h"
 #include "hagelslag/forces/viscosity/_viscosity_standard.h"
 #include "hagelslag/forces/viscosity/_viscosity_takahashi2015.h"
 #include "hagelslag/forces/viscosity/_viscosity_weiler2018.h"
+#include "hagelslag/forces/viscosity/_viscosity_weiler2018_corrected.h"
 
 namespace hagelslag {
 
@@ -15,9 +15,10 @@ public:
   ViscosityMethod method = ViscosityMethod::Disabled;
   std::int64_t particle_count = -1;
   std::variant<std::monostate, ViscosityBender2017State,
-               ViscosityWeiler2018State, ViscosityTakahashi2015State,
-               ViscosityMorris1997State>
+               ViscosityWeiler2018State, ViscosityTakahashi2015State>
       storage;
+  // Weiler for the divergence_free scheme; allocates when first applied.
+  CorrectedWeiler corrected_weiler;
 };
 
 ViscosityState::ViscosityState(ViscosityMethod method,
@@ -56,12 +57,6 @@ void ViscosityState::select(ViscosityMethod method,
         .resize(particle_count);
     return;
   }
-  case ViscosityMethod::Morris1997: {
-    implementation_->storage.emplace<ViscosityMorris1997State>();
-    std::get<ViscosityMorris1997State>(implementation_->storage)
-        .resize(particle_count);
-    return;
-  }
   case ViscosityMethod::Disabled:
   case ViscosityMethod::Standard:
     implementation_->storage.emplace<std::monostate>();
@@ -76,12 +71,10 @@ std::int64_t ViscosityState::allocatedRealCount() const {
     return state->allocatedRealCount();
   if (const auto *state =
           std::get_if<ViscosityWeiler2018State>(&implementation_->storage))
-    return state->allocatedRealCount();
+    return state->allocatedRealCount() +
+           implementation_->corrected_weiler.allocatedRealCount();
   if (const auto *state =
           std::get_if<ViscosityTakahashi2015State>(&implementation_->storage))
-    return state->allocatedRealCount();
-  if (const auto *state =
-          std::get_if<ViscosityMorris1997State>(&implementation_->storage))
     return state->allocatedRealCount();
   return 0;
 }
@@ -160,6 +153,10 @@ std::int64_t applySelectedViscosity(const FluidModelView &fluid,
                                     selected.velocityEstimate());
   }
   case ViscosityMethod::Weiler2018:
+    if (fluid.linear_gradient != nullptr)
+      return state.implementation_->corrected_weiler.apply(
+          fluid, parameters, time_step_size, accelerations,
+          state.historyValues());
     return applyViscosityWeiler2018(
         fluid, parameters, time_step_size, accelerations,
         std::get<ViscosityWeiler2018State>(state.implementation_->storage)
@@ -169,10 +166,6 @@ std::int64_t applySelectedViscosity(const FluidModelView &fluid,
         fluid, parameters, time_step_size, accelerations,
         std::get<ViscosityTakahashi2015State>(state.implementation_->storage)
             .workspace());
-  case ViscosityMethod::Morris1997:
-    return applyViscosityMorris1997(
-        fluid, parameters, time_step_size, accelerations,
-        std::get<ViscosityMorris1997State>(state.implementation_->storage));
   }
   __builtin_unreachable();
 }
@@ -207,9 +200,6 @@ std::int64_t applySelectedViscosityReplay(
     return applyViscosityTakahashi2015Replay(fluid, parameters, time_step_size,
                                              accelerations, workspace);
   }
-  case ViscosityMethod::Morris1997:
-    // recordStep() rejects it.
-    return 0;
   }
   __builtin_unreachable();
 }

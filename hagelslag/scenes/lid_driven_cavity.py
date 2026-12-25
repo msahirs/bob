@@ -6,7 +6,7 @@ velocity. Sampling, boundary volumes, neighbourhood search and all solver work
 remain native C++.
 
 The defaults contain no model beyond the Navier-Stokes equations: the
-divergence_free scheme, exactly integrated walls and Morris viscosity.
+divergence_free scheme, exactly integrated walls and Weiler viscosity.
 
 Run the smoke case:
 
@@ -51,7 +51,7 @@ def build_configuration(
     particles_per_axis: int = PARTICLES_PER_AXIS,
     vorticity_method: str = "none",
     vorticity_kinematic_viscosity: float = 0.05,
-    viscosity_method: str = "morris1997",
+    viscosity_method: str = "weiler2018",
     viscosity: float = 1.0e-3,
     kernel_method: str = "cubic",
     boundary_method: str = "bender2019",
@@ -141,7 +141,7 @@ def create_simulation(
     particles_per_axis: int = PARTICLES_PER_AXIS,
     vorticity_method: str = "none",
     vorticity_kinematic_viscosity: float = 0.05,
-    viscosity_method: str = "morris1997",
+    viscosity_method: str = "weiler2018",
     kernel_method: str = "cubic",
     boundary_method: str = "bender2019",
     gradient_correction: bool = False,
@@ -244,9 +244,8 @@ def main() -> None:
             "weiler2018",
             "bender2017",
             "takahashi2015",
-            "morris1997",
         ),
-        default="morris1997",
+        default="weiler2018",
     )
     parser.add_argument(
         "--kernel", choices=("cubic", "precomputed_cubic"), default="cubic"

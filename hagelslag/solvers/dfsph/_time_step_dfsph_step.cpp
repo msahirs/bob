@@ -41,9 +41,8 @@ void TimeStepDFSPH::step() {
   diagnostics[3] =
       std::max(Real{0}, static_cast<Real>(omp_get_wtime() - density_start) -
                             diagnostics[0]);
-  if (usesWallFaces())
-    simulation_.updateWallFaces();
   if (parameters_.divergence_free_scheme) {
+    simulation_.updateWallFaces();
     stepDivergenceFree();
     return;
   }
@@ -166,12 +165,6 @@ Real *TimeStepDFSPH::physicalPressure() {
   return pressure;
 }
 
-bool TimeStepDFSPH::usesWallFaces() const {
-  return parameters_.divergence_free_scheme ||
-         simulation_.parameters().viscosity_method ==
-             ViscosityMethod::Morris1997;
-}
-
 Real TimeStepDFSPH::gravitySpeedSquared() const {
   const FluidModel &model = simulation_.fluidModel();
   const std::int64_t count = model.activeParticleCount();
@@ -199,11 +192,6 @@ std::unique_ptr<StepRecord> TimeStepDFSPH::recordStep() {
   if (parameters_.divergence_free_scheme) {
     throw std::logic_error(
         "record_step is only differentiable for scheme='dfsph'");
-  }
-  if (simulation_.parameters().viscosity_method ==
-      ViscosityMethod::Morris1997) {
-    throw std::logic_error(
-        "record_step does not support viscosity_method='morris1997'");
   }
   if (simulation_.parameters().gradient_correction_enabled) {
     throw std::logic_error(
