@@ -11,6 +11,9 @@ Poiseuille flow, an exact solution of the Navier-Stokes equations:
 Both are measured, the pressure gradient included: nothing drives the flow but
 the walls, so the gradient is an outcome of the pressure projection.
 
+With `width` the channel is three-dimensional, a rectangular duct whose side walls
+slide with the other two.
+
 Run:
     python -m hagelslag.scenes.channel_flow --resolution 20 40
 """
@@ -51,19 +54,31 @@ def create_simulation(
     reynolds: float = REYNOLDS,
     viscosity_method: str = "weiler2018",
     precision: str = "f64",
+    length: float = LENGTH,
+    width: float | None = None,
 ) -> DFSPH:
     """`resolution` is the number of elements over the height."""
     d = HEIGHT / resolution
+    flat = width is None
+    z = (-0.5 * d, 0.5 * d) if flat else (0.0, width)
     viscosity = MEAN_SPEED * HEIGHT / reynolds
     dt = 0.4 * d / MEAN_SPEED  # The walls are the fastest.
     configuration = DamBreakConfig(
-        domain_min=(0.0, 0.0, -0.5 * d),
-        domain_max=(LENGTH, HEIGHT, 0.5 * d),
+        domain_min=(0.0, 0.0, z[0]),
+        domain_max=(length, HEIGHT, z[1]),
         fluid_min=(-0.5 * d, -0.5 * d, -0.5 * d),
-        fluid_max=(LENGTH + 0.5 * d, HEIGHT + 0.5 * d, 0.5 * d),
-        fluid_counts=(round(LENGTH / d), resolution, 1),
+        fluid_max=(
+            length + 0.5 * d,
+            HEIGHT + 0.5 * d,
+            0.5 * d if flat else width + 0.5 * d,
+        ),
+        fluid_counts=(
+            round(length / d),
+            resolution,
+            1 if flat else round(width / d),
+        ),
         particle_diameter=d,
-        sim2d=True,
+        sim2d=flat,
         density0=DENSITY,
         gravity=(0.0, 0.0, 0.0),
         dt=dt,
@@ -89,7 +104,7 @@ def create_simulation(
             )
 
         pistons = surface([1, 1, 0, 0, 0, 0])
-        plates = surface([2, 2, 1, 1, 0, 0])  # 2: the pistons continue there.
+        plates = surface([2, 2, 1, 1, *((0, 0) if flat else (1, 1))])  # 2: the pistons continue there.
         plates.animated = True
         plates.velocity = (-MEAN_SPEED, 0.0, 0.0)
         return [pistons, plates]
